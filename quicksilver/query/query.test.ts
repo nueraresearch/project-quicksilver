@@ -10,7 +10,7 @@ import {
   getEvidenceForMetric,
   getObjectiveTree,
   getWorkflowDAG,
-} from './index.ts'
+} from './ontology.ts'
 import { IDS, OTHER_TENANT_ID, seedOntology, seedScope } from '../testing/fixtures.ts'
 
 const at = new Date('2026-09-01T00:00:00.000Z')

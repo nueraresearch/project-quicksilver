@@ -28,7 +28,7 @@ import {
   getEvidenceForMetric,
   getObjectiveTree,
   getWorkflowDAG,
-} from '../query/index.ts'
+} from '../query/ontology.ts'
 import {
   DEFAULT_MAX_BODY_BYTES,
   DEFAULT_NATIVE_HOST,
