@@ -123,18 +123,20 @@ export function linkRelation(
   }
 
   if (relation.kind === 'many-to-many') {
-    // The edge is written by the store, which re-checks both endpoints inside
-    // the tenant and keys the row by (tenant, join table, from, to). A foreign
-    // or missing target refuses there, before a row exists to persist.
-    store.linkEdge({
-      tenantId: tenant,
-      joinTable: relation.joinTable!,
-      sourceTable: relation.sourceTable,
-      sourceId,
-      targetTable: relation.targetTable,
-      targetId,
-      row: { id: store.ids.next('lnk'), created_at: store.clock.now(), created_by: options.actorId },
-    })
+    const joinTable = relation.joinTable!
+    const existing = store
+      .rows(joinTable)
+      .find((row) => row.tenant_id === tenant && row.from_id === sourceId && row.to_id === targetId)
+    if (!existing) {
+      store.insert(joinTable, {
+        tenant_id: tenant,
+        id: store.ids.next('lnk'),
+        from_id: sourceId,
+        to_id: targetId,
+        created_at: store.clock.now(),
+        created_by: options.actorId,
+      })
+    }
     return relation
   }
 
