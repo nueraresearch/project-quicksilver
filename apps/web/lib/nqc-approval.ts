@@ -21,7 +21,7 @@ export function policySnapshotVersion(policies: PolicyRevision[]): string {
 }
 
 export async function currentPolicySnapshotVersion(
-  client: SanityClient,
+  client: Pick<SanityClient, 'fetch'>,
   policyIds: string[],
 ): Promise<string | null> {
   const ids = [...new Set(policyIds)].sort()

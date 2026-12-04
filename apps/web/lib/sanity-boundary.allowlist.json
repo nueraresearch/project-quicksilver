@@ -1,0 +1,90 @@
+{
+  "note": "Every apps/web file that imports the Sanity client. New imports fail the boundary test; a file removed from here must also stop importing Sanity. Shrinking this list is how the migration finishes.",
+  "maxEntries": 21,
+  "entries": [
+    {
+      "path": "app/api/dashboard/finance/route.ts",
+      "reason": "Finance overview still reads ledger, revenue and cost documents directly from Sanity; the host serves none of them."
+    },
+    {
+      "path": "app/api/dashboard/overview/route.ts",
+      "reason": "The business dashboard joins decisions, experiments and operating metrics; only decisions have a native route so far."
+    },
+    {
+      "path": "app/api/decisions/[id]/action/route.ts",
+      "reason": "Approval writes to Sanity with a policy-revision and fingerprint recheck; the native write path is not wired to this route yet."
+    },
+    {
+      "path": "app/api/decisions/[id]/audit/route.ts",
+      "reason": "The audit export reads the Sanity document's recorded checks; the host does not serve an audit export yet."
+    },
+    {
+      "path": "app/api/decisions/[id]/execute/route.ts",
+      "reason": "Execution records effects and rechecks live policies in Sanity; no native execute transition exists yet."
+    },
+    {
+      "path": "app/api/decisions/[id]/observe/route.ts",
+      "reason": "Observation writes measured outcomes against Sanity metrics and evidence; the native routes stop at approve and rollback."
+    },
+    {
+      "path": "app/api/decisions/[id]/resume/route.ts",
+      "reason": "Resume continues a paused Sanity decision; the lifecycle has no native resume transition yet."
+    },
+    {
+      "path": "app/api/decisions/[id]/rollback/route.ts",
+      "reason": "The console rollback route still writes Sanity even though the native host has a rollback transition; porting it belongs to the write-path phase."
+    },
+    {
+      "path": "app/api/inbox/route.ts",
+      "reason": "The inbox joins decisions, commitments and attention items; commitments have no native collection yet."
+    },
+    {
+      "path": "app/api/memory/route.ts",
+      "reason": "It checks that a source decision exists in Sanity before accepting a governed memory write."
+    },
+    {
+      "path": "app/api/operator/calendar/route.ts",
+      "reason": "Scheduled items and calendar state live only in Sanity."
+    },
+    {
+      "path": "app/api/operator/queue/route.ts",
+      "reason": "The operator queue joins decisions, commitments and scheduled items from Sanity."
+    },
+    {
+      "path": "app/api/operator/reviews/route.ts",
+      "reason": "Reviews and their source records are Sanity documents; the host has no review collection."
+    },
+    {
+      "path": "app/api/plan/route.ts",
+      "reason": "The planner reads entities, capabilities and policies from Sanity and writes the resulting decision there."
+    },
+    {
+      "path": "lib/agent-catalog-store.ts",
+      "reason": "Agent definitions and publication heads are Sanity-only; the ontology has no agent-definition type."
+    },
+    {
+      "path": "lib/authorization-audit-store.ts",
+      "reason": "The Sanity-backed audit sink remains for deployments that have not configured the local JSONL sink."
+    },
+    {
+      "path": "lib/evaluation-store.ts",
+      "reason": "NQC evaluation records are written to Sanity; the host has no evaluation collection yet."
+    },
+    {
+      "path": "lib/oidc-session-store.ts",
+      "reason": "Durable browser sessions are stored in Sanity; there is no native session store yet."
+    },
+    {
+      "path": "lib/telemetry-store.ts",
+      "reason": "Telemetry traces and spans are Sanity documents."
+    },
+    {
+      "path": "lib/workflow-publication-store.ts",
+      "reason": "Workflow drafts, publications and rollback heads are Sanity-only."
+    },
+    {
+      "path": "lib/sanity-company-reads.ts",
+      "reason": "The read seam's Sanity adapter: the one place the console's decisions and entity directory still use GROQ, kept so both sources can be compared."
+    }
+  ]
+}

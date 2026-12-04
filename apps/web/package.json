@@ -14,6 +14,7 @@
     "@quicksilver/agent": "*",
     "@quicksilver/kernel": "*",
     "@quicksilver/operator": "*",
+    "@quicksilver/strapi-plugin-quicksilver": "*",
     "@sanity/client": "^8.9.0",
     "@sanity/image-url": "^1.1.0",
     "jose": "^6.1.3",

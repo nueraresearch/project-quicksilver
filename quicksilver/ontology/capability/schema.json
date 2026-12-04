@@ -9,6 +9,12 @@
     "description": { "type": "text" },
     "resource": { "type": "string" },
     "action": { "type": "string" },
+    "baseRiskLevel": { "type": "integer", "min": 0, "max": 5 },
+    "reversible": { "type": "boolean" },
+    "operationalImpact": { "type": "integer", "min": 0, "max": 5 },
+    "uncertainty": { "type": "integer", "min": 0, "max": 5 },
+    "financialExposure": { "type": "decimal" },
+    "customerFacing": { "type": "boolean" },
     "entities": { "type": "relation", "relation": "manyToMany", "target": "plugin::quicksilver.entity", "inversedBy": "capabilities" },
     "policies": { "type": "relation", "relation": "manyToMany", "target": "plugin::quicksilver.policy", "mappedBy": "capabilities" }
   }

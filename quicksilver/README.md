@@ -18,7 +18,8 @@ approves or executes privileged work on its own.
 | Contradiction engine | `engine/contradictionEngine.ts` | Allow-vs-deny policy conflicts with an explicit priority rule (equal top priority is an unresolved, blocking conflict; a higher priority names the winner), disagreeing measurements with the provenance of each, and metric drift against the latest measurement. Metrics without a current value or without a measurement are reported as such; no value is invented. |
 | Decision lifecycle | `engine/decisionLifecycle.ts` | Propose → approve → propose rollback. Approval requires **both** an injected kernel authorization that permits the action and a verified human who did not propose or submit it. A missing, malformed or throwing authorization refuses. A refused approval is written to the audit trail before the refusal is thrown. Rollback requires an observed deviation, a different human from the approver, and an approved or executed decision. |
 | Context | `context/contextBuilder.ts` | Deterministic, bounded context in a fixed section order, with per-type limits, an explicit `truncated` flag, and a `provenance` list of exactly the records included. |
-| Host | `host/` | Registers the plugin's content types and serves the repository over HTTP, bound to loopback by default. Bearer tokens are stored as digests only; the tenant and principal come from the matched token. Routes cover repository reads and writes, queries, context, decision history, and approval/rollback. Approval answers **501** unless the host is given a kernel `AuthorizeFn`; the host never authorizes by itself. |
+| Host | Kernel adapter | `host/kernel-authorize.ts` | Maps native entities, capabilities, policies and evidence onto the kernel's types and calls its `authorize()`. It fails closed: a capability without risk inputs is treated as maximum risk, `review` becomes `require-approval`, and a native `allow` policy carrying rule keys the kernel cannot evaluate becomes a review requirement, so an unevaluated condition never loosens a restriction. |
+| `host/` | Registers the plugin's content types and serves the repository over HTTP, bound to loopback by default. Static bearer tokens are stored as digests only; the tenant and principal come from the matched token. A console instead sends a short-lived HMAC assertion per signed-in person (`host/assertion.ts`, shared with the console), bound to one method and path, so two users are two principals and an approval names a real person. Routes cover repository reads and writes, queries, context, decision history, the console's paged decision list (`/api/decisions/recent`), and approval/rollback. `npm run cms:host` wires the kernel adapter (`host/kernel-authorize.ts`), so approvals are evaluated by the kernel against the native company model; a host constructed without an adapter answers **501** rather than inventing authority. |
 
 The `ontology/` directory holds the ten collection-type schemas with a required
 `tenantId`, and `server/src/` is the thin Strapi plugin registration that
@@ -44,7 +45,7 @@ publishes those schemas as `plugin::quicksilver.<type>`.
 
 ```bash
 npm ci
-npm run cms:test        # 42 tests, credential-free
+npm run cms:test        # 53 tests, credential-free
 npm run typecheck       # includes this workspace
 npm run cms:host        # local host; needs QUICKSILVER_NATIVE_CONFIG (see host/main.ts)
 ```
@@ -54,9 +55,10 @@ workspace, so the credential-free type check covers it too.
 
 ## What remains before this replaces Sanity
 
-- A kernel authorization adapter for the host. Approval and the approved
-  lifecycle are implemented, but `npm run cms:host` wires no adapter, so approval
-  answers 501 rather than inventing authority.
+- Capability risk inputs. The kernel adapter maps `baseRiskLevel`, `reversible`,
+  `operationalImpact`, `uncertainty`, `financialExposure` and `customerFacing`,
+  but a capability that omits them is treated as maximum risk, so the
+  autonomous lane stays closed until the catalog states them.
 - An admin surface. The plugin registers its content types and the host serves
   them over HTTP; there is no Strapi chassis and no Studio-equivalent editor.
 - Data migration and a parity rehearsal against the current Sanity project,

@@ -141,13 +141,42 @@ const TOKEN_PATHS: ReadonlySet<string> = new Set([
   '/api/workflows/rollback',
 ])
 
+/**
+ * The decision list's own query, in any parameter order the page builds it:
+ * `limit` (1-2 digits), an optional comma-separated `status` list of up to
+ * four, and an optional `before` cursor. No other parameter is accepted. This
+ * was a single regex that only admitted status-before-limit, while the page
+ * sends limit first and percent-encodes the commas, so the console dropped its
+ * token and the list answered 401.
+ */
+function isDecisionListPath(url: string): boolean {
+  if (url === '/api/decisions') return true
+  if (!url.startsWith('/api/decisions?')) return false
+  let parsed: URL
+  try {
+    parsed = new URL(url, 'http://console.local')
+  } catch {
+    return false
+  }
+  if (parsed.pathname !== '/api/decisions') return false
+  const allowed = new Set(['limit', 'status', 'before'])
+  if ([...parsed.searchParams.keys()].some((key) => !allowed.has(key))) return false
+  const limit = parsed.searchParams.get('limit')
+  if (limit !== null && !/^[0-9]{1,2}$/.test(limit)) return false
+  const status = parsed.searchParams.get('status')
+  if (status !== null && !/^[a-z-]{1,30}(?:,[a-z-]{1,30}){0,3}$/.test(status)) return false
+  const before = parsed.searchParams.get('before')
+  if (before !== null && (before === '' || before.length > 40)) return false
+  return true
+}
+
 /** The only paths the console token is ever sent to: this app's own API routes, listed exactly. */
 export function mayCarryConsoleToken(url: string): boolean {
   if (/^\/api\/agents\/definitions\?agentId=nuera-quicksilver(?:%3A|:)[a-z][a-z0-9-]{0,62}$/i.test(url)) return true
   if (/^\/api\/workflows\/publications\?workflowId=[a-zA-Z0-9._:%-]{1,256}$/.test(url)) return true
   if (/^\/api\/workflows\/executions\?workflowId=[a-zA-Z0-9._:%-]{1,256}(?:&limit=[0-9]{1,3})?$/.test(url)) return true
   if (/^\/api\/workflows\/diff\?workflowId=[a-zA-Z0-9._:%-]{1,256}&from=[0-9]{1,9}&to=[0-9]{1,9}$/.test(url)) return true
-  if (/^\/api\/decisions(?:\?(?:status=[a-z-]{1,30}&)?limit=[0-9]{1,2})?$/.test(url)) return true
+  if (isDecisionListPath(url)) return true
   if (/^\/api\/decisions\/[A-Za-z0-9._:-]{1,200}$/.test(url)) return true
   return /^\/api\/decisions\/[^/?#]+\/(action|execute|observe|resume|rollback|audit)$/.test(url) || TOKEN_PATHS.has(url)
 }

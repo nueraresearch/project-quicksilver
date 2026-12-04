@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto'
 
 import { isPlainObject, refuse } from '../utils/refusal.ts'
 import { TENANT_ID_PATTERN } from '../utils/types.ts'
+import { ASSERTION_MAX_KEY_LENGTH, ASSERTION_MIN_KEY_LENGTH } from './assertion.ts'
 
 export interface NativeHostToken {
   /** `sha256:` followed by 64 lowercase hex characters. */
@@ -26,6 +27,12 @@ export interface NativeHostConfig {
   host?: string
   port?: number
   maxBodyBytes?: number
+  /**
+   * Shared with the console, which mints a short-lived assertion per signed-in
+   * person. Without it the host accepts only the static bearer tokens above,
+   * so every console caller would collapse into one principal.
+   */
+  assertionKey?: string
 }
 
 export const DEFAULT_NATIVE_HOST = '127.0.0.1'
@@ -87,11 +94,22 @@ export function parseNativeHostConfig(value: unknown): NativeHostConfig {
     refuse('invalid-input', 'The native host maxBodyBytes must be a positive integer.')
   }
 
+  const assertionKey = value.assertionKey
+  if (assertionKey !== undefined) {
+    if (typeof assertionKey !== 'string') refuse('invalid-input', 'The native host assertionKey must be a string.')
+    if (assertionKey.length < ASSERTION_MIN_KEY_LENGTH || assertionKey.length > ASSERTION_MAX_KEY_LENGTH) {
+      refuse(
+        'invalid-input',
+        `The native host assertionKey must be ${ASSERTION_MIN_KEY_LENGTH}-${ASSERTION_MAX_KEY_LENGTH} characters; store it only in the console and host environment.`,
+      )
+    }
+  }
   return {
     dataDir: dataDir.trim(),
     tokens,
     ...(host === undefined ? {} : { host: host.trim() }),
     ...(port === undefined ? {} : { port }),
     ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }),
+    ...(assertionKey === undefined ? {} : { assertionKey }),
   }
 }

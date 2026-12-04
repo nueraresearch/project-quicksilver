@@ -7,6 +7,8 @@ import { mayCarryConsoleToken } from './console-auth.ts'
 
 const route = readFileSync(new URL('../app/api/entities/route.ts', import.meta.url), 'utf8')
 const directory = readFileSync(new URL('./entity-directory.ts', import.meta.url), 'utf8')
+// The route reads through the seam; the Sanity adapter is what builds the read client.
+const reads = readFileSync(new URL('./sanity-company-reads.ts', import.meta.url), 'utf8')
 const page = readFileSync(new URL('../app/entities/page.tsx', import.meta.url), 'utf8')
 
 test('company directory is discoverable, read-only, and exposes relationships', () => {
@@ -14,8 +16,9 @@ test('company directory is discoverable, read-only, and exposes relationships', 
   for (const field of ['"department": department->name', '"reportsTo": reportsTo->', '"capabilities": capabilities[]->', 'availability', 'riskProfile', 'costProfile']) {
     assert.ok(directory.includes(field), `directory should include ${field}`)
   }
-  assert.match(route, /getSanityClient\('read'\)/)
-  assert.doesNotMatch(route + directory, /getSanityClient\('write'\)|\.create\(|\.patch\(/)
+  assert.match(route, /companyModelReads/)
+  assert.match(reads, /getSanityClient\('read'\)/)
+  assert.doesNotMatch(route + directory + reads, /getSanityClient\('write'\)|\.create\(|\.patch\(/)
   assert.match(page, /href="\/studio"/)
   assert.match(page, /intent=edit&id=/)
 })

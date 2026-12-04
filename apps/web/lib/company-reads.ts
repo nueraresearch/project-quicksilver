@@ -1,0 +1,65 @@
+/**
+ * The console's read seam.
+ *
+ * Exactly one source is chosen per request, from the environment, and the
+ * routes never branch on it: they call the interface and map a failure with
+ * `readRefusal`. A half-configured or unreachable native host is a refusal, not
+ * a reason to quietly read Sanity or to fall back to a shared token.
+ */
+import type { CompanyModelReads, ReadSourceName } from './company-model.ts'
+import { NativeHostError, nativeHostFor, readSource, type NativeCaller } from './native-host.ts'
+import { nativeCompanyReads } from './native-company-reads.ts'
+import { createSanityCompanyReads } from './sanity-company-reads.ts'
+
+export interface ReadsRefusal {
+  ok: false
+  status: number
+  body: { error: string; code: string }
+}
+
+export type ReadsResult = { ok: true; reads: CompanyModelReads } | ReadsRefusal
+
+export function companyModelReads(
+  caller: NativeCaller,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): ReadsResult {
+  const source = readSource(env)
+  if (source.kind === 'invalid') {
+    return { ok: false, status: 503, body: { error: source.error, code: 'misconfigured' } }
+  }
+  if (source.kind === 'native') {
+    return { ok: true, reads: nativeCompanyReads(nativeHostFor(source, caller)) }
+  }
+  try {
+    return { ok: true, reads: createSanityCompanyReads() }
+  } catch (error) {
+    console.error('[reads] Sanity client is not configured', error instanceof Error ? error.name : 'UnknownError')
+    return { ok: false, status: 503, body: { error: 'The Quicksilver read data source is not configured.', code: 'unavailable' } }
+  }
+}
+
+/** A read failure as the console's refusal shape, without leaking a credential. */
+export function readRefusal(
+  source: ReadSourceName,
+  error: unknown,
+  options: { notFound?: string } = {},
+): ReadsRefusal {
+  if (options.notFound !== undefined && error instanceof NativeHostError && error.status === 404) {
+    return { ok: false, status: 404, body: { error: options.notFound, code: 'not-found' } }
+  }
+  if (source === 'native') {
+    return {
+      ok: false,
+      status: 503,
+      body: {
+        error: error instanceof NativeHostError ? error.message : 'Could not reach the native Quicksilver host.',
+        code: 'native-unavailable',
+      },
+    }
+  }
+  return {
+    ok: false,
+    status: 503,
+    body: { error: 'Could not load the requested records. Check the configured Quicksilver read data source.', code: 'unavailable' },
+  }
+}

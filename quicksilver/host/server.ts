@@ -17,7 +17,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 import { isPlainObject, QuicksilverRefusal, refuse, type RefusalCode } from '../utils/refusal.ts'
-import type { OntologyType, TenantScope } from '../utils/types.ts'
+import type { OntologyRecord, OntologyType, TenantScope } from '../utils/types.ts'
 import { FileStore, TenantRepository, type OntologyRepository } from '../repository/index.ts'
 import { DecisionLifecycle, type AuthorizeFn } from '../engine/decisionLifecycle.ts'
 import { CONTEXT_ORDER, buildContextForTenant, type ContextType } from '../context/contextBuilder.ts'
@@ -94,6 +94,25 @@ function queryParam(url: URL, name: string): string | undefined {
   return value === null || value === '' ? undefined : value
 }
 
+/** The statuses the console groups decisions by; counts always report all of them. */
+const DECISION_LIST_STATUSES = [
+  'proposed',
+  'awaiting-approval',
+  'approved',
+  'executed',
+  'failed',
+  'rejected',
+  'rollback-proposed',
+  'rolled-back',
+] as const
+
+type DecisionListStatus = (typeof DECISION_LIST_STATUSES)[number]
+
+function decisionStatusOf(record: OntologyRecord): string {
+  const value = record.fields.status
+  return typeof value === 'string' && value !== '' ? value : 'proposed'
+}
+
 async function readBody(request: IncomingMessage, maxBytes: number): Promise<string> {
   const chunks: Buffer[] = []
   let size = 0
@@ -124,6 +143,7 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
   const repository: OntologyRepository = options.repository ?? new TenantRepository(new FileStore(config.dataDir))
   const contentTypes = registerPluginContentTypes()
   const maxBodyBytes = config.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+  const allowedTenants = [...new Set(config.tokens.map((token) => token.tenantId))]
   const lifecycle = new DecisionLifecycle({
     repository,
     authorize:
@@ -145,7 +165,16 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
 
     if (segments[0] !== 'api') return fail(response, 404, 'not-found', 'Unknown route.')
 
-    const auth = authenticate(request.headers.authorization, config.tokens)
+    const assertionContext =
+      config.assertionKey === undefined
+        ? undefined
+        : {
+          assertionKey: config.assertionKey,
+          method: request.method ?? 'GET',
+          path: url.pathname,
+          allowedTenants,
+        }
+    const auth = authenticate(request.headers.authorization, config.tokens, assertionContext)
     if (!auth.ok) {
       return fail(
         response,
@@ -217,6 +246,46 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
         deviation: { detected: true, ...(evidenceId === undefined ? {} : { evidenceId }) },
       })
       return send(response, 200, { decision })
+    }
+
+    // The console's decision list: newest first, paged, with per-status counts.
+    // It reads the same repository as every other route; the store is never
+    // handed to a client.
+    if (segments.length === 3 && segments[1] === 'decisions' && segments[2] === 'recent') {
+      if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+      const rawStatuses = queryParam(url, 'status')
+      const statuses = rawStatuses === undefined ? [] : rawStatuses.split(',').map((value) => value.trim()).filter(Boolean)
+      if (statuses.length > 4) refuse('invalid-input', 'status may name at most four statuses.')
+      for (const status of statuses) {
+        if (!(DECISION_LIST_STATUSES as readonly string[]).includes(status)) {
+          refuse('invalid-input', `Unknown decision status ${status}.`)
+        }
+      }
+      const rawLimit = queryParam(url, 'limit')
+      const limit = rawLimit === undefined ? 25 : Number(rawLimit)
+      if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+        refuse('invalid-input', 'limit must be a whole number from 1 to 50.')
+      }
+      const before = queryParam(url, 'before')
+      if (before !== undefined && (before.length > 40 || Number.isNaN(Date.parse(before)))) {
+        refuse('invalid-input', 'before must be a date and time.')
+      }
+
+      const records = await repository.list(scope, 'decision')
+      const counts = Object.fromEntries(DECISION_LIST_STATUSES.map((status) => [status, 0])) as Record<DecisionListStatus, number>
+      for (const record of records) {
+        const status = decisionStatusOf(record)
+        if (status in counts) counts[status as DecisionListStatus] += 1
+      }
+      const matching = statuses.length === 0 ? records : records.filter((record) => statuses.includes(decisionStatusOf(record)))
+      const ordered = [...matching].sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id))
+      const window = before === undefined ? ordered : ordered.filter((record) => record.createdAt < before)
+      return send(response, 200, {
+        observedAt: repository.now().toISOString(),
+        hasMore: window.length > limit,
+        counts,
+        decisions: window.slice(0, limit),
+      })
     }
 
     if (segments.length === 3 && segments[1] === 'decisions') {

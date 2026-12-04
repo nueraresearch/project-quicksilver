@@ -30,6 +30,7 @@ export interface SeedIds {
   metric: string
   measurement: string
   otherMeasurement: string
+  benchmarkEvidence: string
 }
 
 export const IDS: SeedIds = {
@@ -49,6 +50,7 @@ export const IDS: SeedIds = {
   metric: 'metric-downtime-minutes',
   measurement: 'evidence-line-measurement',
   otherMeasurement: 'evidence-seal-measurement',
+  benchmarkEvidence: 'evidence-line-benchmark',
 }
 
 function record(id: string, type: OntologyType, fields: Record<string, unknown>): NewOntologyRecord {
@@ -63,20 +65,34 @@ export function baselineRecords(): NewOntologyRecord[] {
       name: 'Production',
       organization: IDS.organization,
     }),
-    record(IDS.founder, 'entity', { name: 'Founder', kind: 'human', departments: [IDS.department] }),
+    record(IDS.founder, 'entity', { name: 'Founder', kind: 'human', departments: [IDS.department], capabilities: [IDS.capability] }),
     record(IDS.operationsLead, 'entity', { name: 'Operations Lead', kind: 'human', departments: [IDS.department] }),
     record(IDS.qualityLead, 'entity', { name: 'Quality Lead', kind: 'human', departments: [IDS.department] }),
-    record(IDS.engineeringAgent, 'entity', { name: 'Engineering Agent', kind: 'agent', departments: [IDS.department] }),
+    record(IDS.engineeringAgent, 'entity', {
+      name: 'Engineering Agent',
+      kind: 'agent',
+      departments: [IDS.department],
+      capabilities: [IDS.capability, IDS.readOnlyCapability],
+    }),
     record(IDS.capability, 'capability', {
       name: 'Process parameter change',
       resource: 'process',
       action: 'parameter-change',
+      baseRiskLevel: 3,
+      reversible: false,
+      operationalImpact: 4,
+      uncertainty: 4,
+      financialExposure: 25000,
       entities: [IDS.engineeringAgent, IDS.founder],
     }),
     record(IDS.readOnlyCapability, 'capability', {
       name: 'Read-only diagnostics',
       resource: 'process',
       action: 'read',
+      baseRiskLevel: 0,
+      reversible: true,
+      operationalImpact: 1,
+      uncertainty: 1,
       entities: [IDS.engineeringAgent],
     }),
     record(IDS.denyPolicy, 'policy', {
@@ -142,6 +158,12 @@ export function baselineRecords(): NewOntologyRecord[] {
       metric: IDS.metric,
       observedAt: '2026-08-31T00:00:00.000Z',
       content: { value: 18 },
+    }),
+    record(IDS.benchmarkEvidence, 'evidence', {
+      title: 'Line benchmark',
+      kind: 'document',
+      observedAt: '2026-08-29T00:00:00.000Z',
+      content: { value: 3, confidence: 0.9 },
     }),
   ]
 }

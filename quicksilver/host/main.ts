@@ -15,12 +15,16 @@
  * Store only token digests. Generate one with:
  *   node -e "console.log('sha256:'+require('node:crypto').createHash('sha256').update(process.argv[1]).digest('hex'))" '<token>'
  *
- * No kernel authorization adapter is wired here, so approval routes answer
- * 501 until a host supplies one.
+ * The host is wired to the NQC Kernel through `createKernelAuthorizer`, so
+ * approvals run through the kernel's own `authorize()` against the native
+ * company model.
  */
 
 import { readFile } from 'node:fs/promises'
 
+import { FileStore, TenantRepository } from '../repository/index.ts'
+import { parseNativeHostConfig } from './config.ts'
+import { createKernelAuthorizer } from './kernel-authorize.ts'
 import { createNativeHost } from './server.ts'
 
 async function main(): Promise<void> {
@@ -52,7 +56,13 @@ async function main(): Promise<void> {
   }
 
   try {
-    const host = createNativeHost({ config: parsed })
+    const config = parseNativeHostConfig(parsed)
+    const repository = new TenantRepository(new FileStore(config.dataDir))
+    const host = createNativeHost({
+      config,
+      repository,
+      authorize: createKernelAuthorizer({ repository }),
+    })
     const { url } = await host.listen(port)
     console.log(`Quicksilver native host listening on ${url} (${host.contentTypes.length} content types, loopback by default).`)
   } catch (error) {

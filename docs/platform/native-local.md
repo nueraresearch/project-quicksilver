@@ -125,18 +125,68 @@ serves that repository over HTTP, bound to loopback by default. Bearer tokens ar
 configured as SHA-256 digests and compared in constant time; the tenant and
 principal come from the matched token, never from the request. Routes cover
 repository reads and writes, the ontology queries, bounded context, decision
-history, and approval/rollback. Approval answers 501 unless the host is given a
-kernel authorization adapter, so the host cannot grant authority the kernel did
-not.
+history, and approval/rollback. `npm run cms:host` wires the kernel adapter
+(`host/kernel-authorize.ts`), which maps the native company model onto the
+kernel's own types and calls `authorize()`; the host still never authorizes by
+itself, and a host constructed without an adapter answers 501.
 
-The coverage runs credential-free as `npm run cms:test` (42 tests) inside
+Capabilities can now carry the kernel's risk inputs (`baseRiskLevel`,
+`reversible`, `operationalImpact`, `uncertainty`, `financialExposure`,
+`customerFacing`). Missing risk inputs are treated as maximum risk, native
+`review` becomes `require-approval`, and an `allow` policy with rule keys the
+kernel cannot evaluate becomes a review requirement, because an unevaluated
+condition must never loosen a restriction.
+
+The coverage runs credential-free as `npm run cms:test` (53 tests) inside
 `npm run verify`, and the workspace type check covers it.
 
+## Implemented: console read path
+
+With `QUICKSILVER_NATIVE_API_URL` and `QUICKSILVER_NATIVE_ASSERTION_KEY` set on
+the web app, the console's decision list, decision detail, entity directory and
+capability catalog read the host's HTTP API instead of Sanity. The host serves
+the list from `GET /api/decisions/recent` (newest first, paged, with per-status
+counts) and the directory from `GET /api/entity`, `/api/capability` and
+`/api/department`, all through the same repository as every other route. A
+half-configured or unreachable host is an error the page shows; it never falls
+back to Sanity. Responses carry `source: 'native' | 'sanity'`, and both pages
+say which source answered.
+
+Reads go through one seam (`apps/web/lib/company-reads.ts`) with a Sanity
+adapter and a native adapter, and a conformance suite runs the same assertions
+against both (`apps/web/lib/company-reads.test.ts`). The routes no longer branch
+on the source. `apps/web/lib/sanity-boundary.test.ts` compares every Sanity
+import in `apps/web` against `sanity-boundary.allowlist.json`: a new import
+fails CI, and a file that stops importing Sanity must be removed from the list,
+so the allowlist can only shrink and doubles as the cutover ledger.
+
+Each console request proves **the signed-in person**, not a shared service
+identity. The console mints a short-lived HMAC assertion for the principal
+`guardWebRoute` already authenticated, bound to one method and one path, and the
+host derives the tenant, principal and human flag from the verified claim. The
+shared `QUICKSILVER_NATIVE_API_TOKEN` is no longer used for console reads: a
+console without the assertion key refuses instead of collapsing every user into
+one principal. That is what makes approval attribution and separation of duties
+provable on the native path; `quicksilver/host/host.test.ts` exercises both
+through assertions, and `quicksilver/host/assertion.test.ts` covers tampering,
+expiry, audience, tenant, method and path binding.
+
+The request guard appends one authorization-audit record per guarded call and
+fails closed without it. On the native path that record goes to the append-only
+JSONL file named by `QUICKSILVER_AUTHORIZATION_AUDIT_PATH`, so the read does not
+reach Sanity for its audit trail either. An unset path refuses the request.
+
+Still Sanity-only on those screens, and labelled as such in the UI: approve,
+reject, execute and rollback actions; the policy snapshot and action
+fingerprint; the kernel's risk arithmetic and explanation; measured evidence
+titles; the audit export; and Studio record editing. Console pages outside the
+decision and company-data views (agent catalog, workflows, monitoring, memory)
+still read their existing sources.
+
 This is the native domain layer with a local HTTP surface, not the chassis.
-Still missing from the stages above: a kernel authorization adapter in the host,
-an admin surface, a Strapi chassis if one is chosen, data migration and parity
-rehearsal, local identity, and the owner sign-off that changes the default
-backend. Sanity remains the source of truth for the running console until then.
+Still missing from the stages above: an admin surface, a Strapi chassis if one
+is chosen, data migration and parity rehearsal, local identity, and the owner
+sign-off that changes the default backend. Sanity remains the source of truth for the running console until then.
 
 ## Implemented First Increment: SMTP
 

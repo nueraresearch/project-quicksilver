@@ -6,6 +6,7 @@ import { join } from 'node:path'
 
 import { createNativeHost } from './server.ts'
 import { digestToken, parseNativeHostConfig } from './config.ts'
+import { mintAssertion } from './assertion.ts'
 import { registerPluginContentTypes } from './plugin.ts'
 import { FileStore, MemoryStore, TenantRepository, type OntologyRepository } from '../repository/index.ts'
 import { QuicksilverRefusal } from '../utils/refusal.ts'
@@ -29,6 +30,7 @@ interface HostOptions {
   maxBodyBytes?: number
   repository?: OntologyRepository
   seed?: boolean
+  assertionKey?: string
 }
 
 async function makeHost(options: HostOptions = {}) {
@@ -53,6 +55,7 @@ async function makeHost(options: HostOptions = {}) {
         { digest: digestToken(TOKENS.other), tenantId: OTHER_TENANT_ID, principalId: 'entity-other', human: true },
       ],
       ...(options.maxBodyBytes === undefined ? {} : { maxBodyBytes: options.maxBodyBytes }),
+      ...(options.assertionKey === undefined ? {} : { assertionKey: options.assertionKey }),
     },
     repository,
     ...(options.authorize === undefined ? {} : { authorize: options.authorize }),
@@ -282,6 +285,71 @@ test('approval is refused without a kernel adapter, without a human, or by the s
   }
 })
 
+test('a per-person assertion is the principal: separation of duties holds without a shared token', async () => {
+  const authorize: AuthorizeFn = () => ({ authorized: true, recommendation: 'request-approval' })
+  const assertionKey = `host-assertion-key-${'k'.repeat(32)}`
+  const { host, url, repository } = await makeHost({ authorize, assertionKey })
+  try {
+    await proposedDecision(repository)
+    await proposedDecision(repository, 'decision-sod')
+
+    const APPROVE = '/api/decisions/decision-host/approve'
+    const tokenFor = (principalId: string, human: boolean, overrides: Record<string, unknown> = {}): string =>
+      mintAssertion({
+        key: assertionKey,
+        tenantId: TENANT_ID,
+        principalId,
+        human,
+        method: 'POST',
+        path: APPROVE,
+        ...overrides,
+      })
+
+    const approve = (token: string, id = 'decision-host') =>
+      fetch(`${url}/api/decisions/${id}/approve`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: '{}',
+      })
+
+    const approved = await approve(tokenFor(IDS.qualityLead, true))
+    assert.equal(approved.status, 200)
+    assert.equal(
+      ((await approved.json()) as { decision: { fields: { approvedBy: string } } }).decision.fields.approvedBy,
+      IDS.qualityLead,
+    )
+
+    // The submitter is refused when the identity comes from an assertion too.
+    const self = await approve(
+      tokenFor(IDS.founder, true, { path: '/api/decisions/decision-sod/approve' }),
+      'decision-sod',
+    )
+    assert.equal(self.status, 403)
+    assert.equal(((await self.json()) as { code: string }).code, 'separation-of-duties')
+
+    // A principal the console did not verify as human cannot approve.
+    assert.equal((await approve(tokenFor(IDS.engineeringAgent, false))).status, 403)
+
+    // The claim is bound to one method and one path, so a read cannot become an approval.
+    assert.equal((await approve(tokenFor(IDS.qualityLead, true, { method: 'GET', path: '/api/decisions/decision-host' }))).status, 401)
+    assert.equal((await approve(tokenFor(IDS.qualityLead, true, { path: '/api/decisions/decision-sod/approve' }))).status, 401)
+    assert.equal((await approve(tokenFor(IDS.qualityLead, true, { now: new Date(Date.now() - 10 * 60_000) }))).status, 401)
+    assert.equal((await approve(tokenFor(IDS.qualityLead, true, { tenantId: 'tenant-unknown' }))).status, 401)
+    const tampered = tokenFor(IDS.qualityLead, true)
+    assert.equal((await approve(`${tampered.slice(0, -2)}xx`)).status, 401)
+
+    // Reads work with the same per-person credential.
+    const read = await fetch(`${url}/api/decisions/decision-host`, {
+      headers: {
+        authorization: `Bearer ${tokenFor(IDS.qualityLead, true, { method: 'GET', path: '/api/decisions/decision-host' })}`,
+      },
+    })
+    assert.equal(read.status, 200)
+  } finally {
+    await host.close()
+  }
+})
+
 test('rollback is proposed through the host by a different human after a deviation', async () => {
   const authorize: AuthorizeFn = () => ({ authorized: true, recommendation: 'request-approval' })
   const { host, url, repository } = await makeHost({ authorize })
@@ -339,6 +407,12 @@ test('config and plugin registration refuse an unsafe host', async () => {
     () => parseNativeHostConfig({ dataDir: 'data', tokens: [token, token] }),
     refuseCode('invalid-input'),
   )
+  assert.throws(
+    () => parseNativeHostConfig({ dataDir: 'data', tokens: [token], assertionKey: 'too-short' }),
+    refuseCode('invalid-input'),
+    'a short assertion key would let a console collapse everyone into one identity',
+  )
+
   assert.throws(() => createNativeHost({ config: { dataDir: 'data', tokens: [] } }), refuseCode('invalid-input'))
   assert.equal(registerPluginContentTypes().length, 10)
 })
@@ -363,6 +437,60 @@ test('the default file store persists what the host writes', async () => {
     const reloaded = await new TenantRepository(new FileStore(dataDir)).get(seedScope(), 'policy', 'policy-disk')
     assert.equal(reloaded?.fields.name, 'Disk policy')
     assert.equal(reloaded?.tenantId, TENANT_ID)
+  } finally {
+    await host.close()
+  }
+})
+
+test('the console reads a paged, counted decision list from the host repository', async () => {
+  const { host, url, repository } = await makeHost()
+  try {
+    const decision = (id: string, status: string, title: string) => ({
+      id,
+      type: 'decision' as const,
+      fields: {
+        title,
+        description: 'Drift on the line',
+        status,
+        kind: 'plan',
+        proposedBy: IDS.engineeringAgent,
+        submittedBy: IDS.founder,
+        proposal: { actorId: IDS.engineeringAgent, capabilityId: IDS.capability, policyIds: [IDS.denyPolicy], evidenceIds: [IDS.measurement] },
+        policyIds: [IDS.denyPolicy],
+        evidenceIds: [IDS.measurement],
+        authorization: null,
+        audit: [],
+      },
+    })
+    await repository.put(seedScope(), decision('decision-a', 'proposed', 'First proposal'))
+    await repository.put(seedScope(), decision('decision-b', 'proposed', 'Second proposal'))
+    await repository.put(seedScope(), decision('decision-c', 'approved', 'Approved change'))
+
+    const anonymous = await fetch(`${url}/api/decisions/recent`)
+    assert.equal(anonymous.status, 401)
+
+    const page = await fetch(`${url}/api/decisions/recent?limit=1`, { headers: bearer(TOKENS.founder) })
+    const pageBody = (await page.json()) as { hasMore: boolean; counts: Record<string, number>; decisions: Array<{ id: string }> }
+    assert.equal(page.status, 200)
+    assert.equal(pageBody.decisions.length, 1)
+    assert.equal(pageBody.hasMore, true)
+    assert.equal(pageBody.counts.proposed, 2)
+    assert.equal(pageBody.counts.approved, 1)
+    assert.equal(pageBody.counts['awaiting-approval'], 0)
+
+    const filtered = await fetch(`${url}/api/decisions/recent?status=approved`, { headers: bearer(TOKENS.founder) })
+    const filteredBody = (await filtered.json()) as { decisions: Array<{ id: string; fields: { title: string } }>; counts: Record<string, number> }
+    assert.deepEqual(filteredBody.decisions.map((record) => record.id), ['decision-c'])
+    assert.equal(filteredBody.decisions[0]!.fields.title, 'Approved change')
+    assert.equal(filteredBody.counts.proposed, 2, 'counts cover every status, not only the filter')
+
+    const before = await fetch(`${url}/api/decisions/recent?before=2026-08-01T00:00:00.000Z`, { headers: bearer(TOKENS.founder) })
+    assert.deepEqual(((await before.json()) as { decisions: unknown[] }).decisions, [])
+
+    for (const search of ['status=bogus', 'status=proposed,approved,executed,failed,rejected', 'limit=0', 'limit=51', 'before=not-a-date']) {
+      const refused = await fetch(`${url}/api/decisions/recent?${search}`, { headers: bearer(TOKENS.founder) })
+      assert.equal(refused.status, 400, `${search} should be refused`)
+    }
   } finally {
     await host.close()
   }
