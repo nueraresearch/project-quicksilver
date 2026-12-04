@@ -7,6 +7,7 @@ const commands = [
   ['qcs:test', 'Communications substrate regression suite'],
   ['operator:test', 'Operator regression suite'],
   ['aura:test', 'Aura regression suite'],
+  ['cms:test', 'Native Quicksilver CMS suite'],
   ['seed:test', 'Seed and web security suite'],
   ['sdk:test', 'TypeScript SDK contract suite'],
   ['parity:test', 'Release parity matrix integrity suite'],

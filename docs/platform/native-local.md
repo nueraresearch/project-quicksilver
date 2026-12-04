@@ -96,6 +96,39 @@ actions similarly require the relevant external account when explicitly used;
 they must not become prerequisites for unrelated local features. Public web
 research still requires a network/source even without a paid search API.
 
+## Implemented: native domain layer
+
+The `quicksilver/` workspace now implements the provider-independent core the
+migration needs, without a Strapi host and without Sanity credentials:
+
+- **Tenant-scoped repository.** `TenantRepository` takes the tenant from the
+authenticated scope, never from a record or request body. It refuses foreign
+tenant writes before a store is reached, refuses any record a store returns for
+another tenant, validates ids before they become paths, and keeps an existing
+`audit` array append-only. `MemoryStore` and `FileStore` are provided; the file
+store writes one owner-only JSON file per record with an atomic rename.
+- **Queries and analysis.** Capability graph, workflow DAG validation
+(duplicates, dangling states, cycles, unreachable states), objective hierarchy,
+evidence for a metric, deterministic decision history, allow-vs-deny policy
+conflicts with an explicit priority rule, disagreeing measurements with
+provenance, and metric drift that reports missing inputs instead of inventing
+values.
+- **Decision lifecycle.** Approval requires an injected kernel authorization
+that permits the action **and** a verified human who did not propose or submit
+it; a refused approval is still written to the audit trail. Rollback requires an
+observed deviation and a human other than the approver.
+- **Context.** Bounded, deterministic, with an explicit truncation flag and a
+provenance list of exactly the records included.
+
+The coverage runs credential-free as `npm run cms:test` (34 tests) inside
+`npm run verify`, and the workspace type check covers it.
+
+This is the native domain layer, not the chassis. Still missing from the stages
+above: the Strapi or local host that registers the plugin, admin and API
+surfaces, data migration and parity rehearsal, local identity, and the owner
+sign-off that changes the default backend. Sanity remains the source of truth
+for the running console until then.
+
 ## Implemented First Increment: SMTP
 
 The host's governed `notification.send` action now supports a built-in SMTP

@@ -6,7 +6,8 @@
   "description": "Nuera Quicksilver: intent-driven company operating system governed by the deterministic NQC Kernel (inspired by the Quicksilver Sanity Challenge submission)",
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "packages/*",
+    "quicksilver"
   ],
   "overrides": {
     "sharp": "0.35.5",
@@ -18,6 +19,7 @@
     "dev:studio": "npm run dev --workspace=@quicksilver/studio",
     "host": "npm run start --workspace=@quicksilver/host --",
     "qcs:test": "node --experimental-strip-types --no-warnings --test packages/qcs/tests/qcs.test.ts",
+    "cms:test": "node --experimental-strip-types --no-warnings --test quicksilver/repository/repository.test.ts quicksilver/query/query.test.ts quicksilver/engine/contradictionEngine.test.ts quicksilver/engine/decisionLifecycle.test.ts quicksilver/context/contextBuilder.test.ts",
     "onboard": "npm run onboard --workspace=@quicksilver/host --",
     "build": "npm run build --workspaces --if-present",
     "verify": "node scripts/verify.mjs",

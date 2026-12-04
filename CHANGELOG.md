@@ -30,7 +30,26 @@ that tests alone are not the 1.0.0 bar; operational evidence is.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **Native Quicksilver CMS module** (`quicksilver/`), the Quicksilver-owned
+  backend intended to replace Sanity once the parity and cutover gate in
+  [native local operation](docs/platform/native-local.md) passes. A
+  tenant-scoped repository (in-memory and owner-only file stores, atomic
+  writes, append-only audit trails), capability/workflow/objective/evidence/
+  decision queries, policy-conflict, evidence-consistency and metric-drift
+  analysis, a decision lifecycle that requires an injected kernel
+  authorization plus a separate human approver, and bounded deterministic
+  context. 34 credential-free tests run as `npm run cms:test` inside
+  `npm run verify`; the workspace type check covers it. It is not a running
+  backend yet: there is no Strapi host, no migrated data, and the console does
+  not read it. The module is versioned at `0.1.0` and, like Aura, is not part
+  of the 0.8.0 release line.
+
+### Changed
+
+- `quicksilver` is now an npm workspace (`@quicksilver/strapi-plugin-quicksilver`)
+  so the shared type check and the test-registration guard cover it.
 
 ## [0.8.0] — 2026-10-09
 
