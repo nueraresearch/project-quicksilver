@@ -15,20 +15,20 @@
     "@quicksilver/kernel": "*",
     "@quicksilver/operator": "*",
     "@quicksilver/strapi-plugin-quicksilver": "*",
-    "@sanity/client": "^8.9.0",
+    "@sanity/client": "^8.17.0",
     "@sanity/image-url": "^1.1.0",
-    "jose": "^6.1.3",
-    "next": "^16.4.0",
-    "react": "^19.2.2",
-    "react-dom": "^19.2.2"
+    "jose": "^6.2.19",
+    "next": "^16.4.6",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",
-    "@types/react": "^19.0.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.0.0",
     "ajv": "^8.20.0",
-    "autoprefixer": "^10.4.20",
-    "postcss": "^8.4.49",
+    "autoprefixer": "^10.7.1",
+    "postcss": "^8.5.34",
     "tailwindcss": "^3.4.14",
     "typescript": "^7.0.2"
   }
