@@ -56,6 +56,12 @@ export interface Approval {
   /** Must be true, set by the caller from a verified principal — never by a model. */
   human?: boolean
   justification?: string
+  /**
+   * True only when the host has configured this principal as the sole operator
+   * of the tenant. It permits a self-approval, but only with a written
+   * justification, which is stamped into the record as an override.
+   */
+  soleOperator?: boolean
 }
 
 export interface RollbackRequest {
@@ -64,6 +70,32 @@ export interface RollbackRequest {
   reason: string
   deviation: { detected: boolean; evidenceId?: string }
 }
+
+export interface RejectionRequest {
+  rejectedBy: string
+  human?: boolean
+  reason: string
+}
+
+export interface ExecutionRequest {
+  executedBy: string
+  human?: boolean
+}
+
+export interface ObservationRequest {
+  observedBy: string
+  human?: boolean
+  note: string
+  deviation?: boolean
+}
+
+export interface ResumptionRequest {
+  resumedBy: string
+  human?: boolean
+}
+
+/** A self-approval needs at least this many characters of justification. */
+export const SOLE_OPERATOR_JUSTIFICATION_MIN = 20
 
 export interface DecisionLifecycleDeps {
   repository: OntologyRepository
@@ -184,8 +216,20 @@ export class DecisionLifecycle {
     }
     const proposedBy = stringField(decision, 'proposedBy')
     const submittedBy = stringField(decision, 'submittedBy')
-    if (approverId === proposedBy || approverId === submittedBy) {
-      refuse('separation-of-duties', `Entity ${approverId} proposed or submitted decision ${decision.id} and cannot approve it.`)
+    const justification = typeof approval.justification === 'string' ? approval.justification.trim() : ''
+    const selfApproval = approverId === proposedBy || approverId === submittedBy
+    if (selfApproval) {
+      // Separation of duties is the default. The only door through it is a
+      // tenant configured with a single operator, who must still write down why.
+      if (approval.soleOperator !== true) {
+        refuse('separation-of-duties', `Entity ${approverId} proposed or submitted decision ${decision.id} and cannot approve it.`)
+      }
+      if (justification.length < SOLE_OPERATOR_JUSTIFICATION_MIN) {
+        refuse(
+          'invalid-input',
+          `A sole operator approving their own decision must record a justification of at least ${SOLE_OPERATOR_JUSTIFICATION_MIN} characters.`,
+        )
+      }
     }
 
     const request: AuthorizationRequest = {
@@ -216,7 +260,8 @@ export class DecisionLifecycle {
       approval: {
         at,
         approvedBy: approverId,
-        ...(approval.justification === undefined ? {} : { justification: approval.justification }),
+        ...(justification === '' ? {} : { justification }),
+        ...(selfApproval ? { override: 'sole-operator' } : {}),
       },
       authorization: {
         at,
@@ -305,6 +350,192 @@ export class DecisionLifecycle {
     })
 
     return rollback
+  }
+
+  /** Reject a proposed decision, or a proposal to roll one back. */
+  async reject(scope: TenantScope, decisionId: string, request: RejectionRequest): Promise<OntologyRecord> {
+    const decision = await this.requireDecision(scope, decisionId)
+    const status = stringField(decision, 'status') ?? 'unknown'
+    if (status !== 'proposed' && status !== 'awaiting-approval' && status !== 'rollback-proposed') {
+      refuse('conflict', `Decision ${decision.id} is ${status}; only a proposed decision can be rejected.`)
+    }
+    const rejectedBy = assertId(requiredText(request.rejectedBy, 'A rejecter id'), 'rejecter id')
+    await this.requireHuman(scope, rejectedBy)
+    if (request.human !== true) refuse('unauthorized', 'A rejection must be marked as coming from a verified human principal.')
+    const reason = requiredText(request.reason, 'A rejection reason')
+
+    const at = this.repository.now().toISOString()
+    const rejected = await this.repository.put(scope, {
+      id: decision.id,
+      type: 'decision',
+      fields: {
+        ...decision.fields,
+        status: 'rejected' satisfies DecisionStatus,
+        rejection: { at, rejectedBy, reason },
+        audit: [
+          ...auditTrail(decision),
+          { at, event: 'rejected', actorId: rejectedBy, status: 'rejected', detail: reason } satisfies AuditEntry,
+        ],
+      },
+    })
+
+    // Rejecting a rollback proposal leaves the original decision approved: the
+    // rollback was considered and declined, not performed.
+    const parentId = stringField(decision, 'rollbackOf')
+    if (stringField(decision, 'kind') === 'rollback' && parentId !== undefined) {
+      const parent = await this.repository.get(scope, 'decision', parentId)
+      if (parent !== undefined && stringField(parent, 'status') === 'rollback-proposed') {
+        await this.repository.put(scope, {
+          id: parent.id,
+          type: 'decision',
+          fields: {
+            ...parent.fields,
+            status: 'approved' satisfies DecisionStatus,
+            audit: [
+              ...auditTrail(parent),
+              { at, event: 'rollback-rejected', actorId: rejectedBy, status: 'approved', detail: reason } satisfies AuditEntry,
+            ],
+          },
+        })
+      }
+    }
+    return rejected
+  }
+
+  /** Mark an approved decision as carried out. Executing a rollback closes the parent. */
+  async execute(scope: TenantScope, decisionId: string, request: ExecutionRequest): Promise<OntologyRecord> {
+    const decision = await this.requireDecision(scope, decisionId)
+    const status = stringField(decision, 'status') ?? 'unknown'
+    if (status !== 'approved') refuse('conflict', `Decision ${decision.id} is ${status}; only an approved decision can be executed.`)
+    const executedBy = assertId(requiredText(request.executedBy, 'An executor id'), 'executor id')
+    await this.requireHuman(scope, executedBy)
+    if (request.human !== true) refuse('unauthorized', 'An execution must be recorded by a verified human principal.')
+
+    const at = this.repository.now().toISOString()
+    const parentId = stringField(decision, 'rollbackOf')
+    if (stringField(decision, 'kind') === 'rollback') {
+      if (parentId === undefined) refuse('invalid-input', `Rollback decision ${decision.id} names no decision to roll back.`)
+      const parent = await this.repository.get(scope, 'decision', parentId)
+      if (parent === undefined) refuse('unknown-record', `Decision ${parentId} is not in tenant ${scope.tenantId}.`)
+      const parentStatus = stringField(parent, 'status') ?? 'unknown'
+      if (parentStatus !== 'approved' && parentStatus !== 'executed') {
+        refuse('conflict', `Decision ${parentId} is ${parentStatus} and cannot be rolled back.`)
+      }
+      await this.repository.put(scope, {
+        id: parent.id,
+        type: 'decision',
+        fields: {
+          ...parent.fields,
+          status: 'rolled-back' satisfies DecisionStatus,
+          rolledBackAt: at,
+          audit: [
+            ...auditTrail(parent),
+            { at, event: 'rolled-back', actorId: executedBy, status: 'rolled-back', detail: decision.id } satisfies AuditEntry,
+          ],
+        },
+      })
+    }
+
+    return this.repository.put(scope, {
+      id: decision.id,
+      type: 'decision',
+      fields: {
+        ...decision.fields,
+        status: 'executed' satisfies DecisionStatus,
+        executedBy,
+        executedAt: at,
+        audit: [
+          ...auditTrail(decision),
+          { at, event: 'executed', actorId: executedBy, status: 'executed' } satisfies AuditEntry,
+        ],
+      },
+    })
+  }
+
+  /** Record an observation against an approved, executed or rolled-back decision. */
+  async observe(scope: TenantScope, decisionId: string, request: ObservationRequest): Promise<OntologyRecord> {
+    const decision = await this.requireDecision(scope, decisionId)
+    const status = stringField(decision, 'status') ?? 'unknown'
+    if (status !== 'approved' && status !== 'executed' && status !== 'rolled-back') {
+      refuse('conflict', `Decision ${decision.id} is ${status}; only an approved, executed or rolled-back decision can be observed.`)
+    }
+    const observedBy = assertId(requiredText(request.observedBy, 'An observer id'), 'observer id')
+    await this.requireHuman(scope, observedBy)
+    if (request.human !== true) refuse('unauthorized', 'An observation must be recorded by a verified human principal.')
+    const note = requiredText(request.note, 'An observation note')
+    if (request.deviation !== undefined && typeof request.deviation !== 'boolean') {
+      refuse('invalid-input', 'deviation must be a boolean when given.')
+    }
+
+    const at = this.repository.now().toISOString()
+    const observations = Array.isArray(decision.fields.observations)
+      ? decision.fields.observations.filter(isPlainObject)
+      : []
+    const deviation = request.deviation === true
+    return this.repository.put(scope, {
+      id: decision.id,
+      type: 'decision',
+      fields: {
+        ...decision.fields,
+        observations: [...observations, { at, observedBy, note, ...(deviation ? { deviation: true } : {}) }],
+        audit: [
+          ...auditTrail(decision),
+          {
+            at,
+            event: deviation ? 'deviation-observed' : 'observed',
+            actorId: observedBy,
+            status,
+            detail: note,
+          } satisfies AuditEntry,
+        ],
+      },
+    })
+  }
+
+  /** Withdraw a rollback proposal and put the original decision back in force. */
+  async resume(scope: TenantScope, decisionId: string, request: ResumptionRequest): Promise<OntologyRecord> {
+    const decision = await this.requireDecision(scope, decisionId)
+    const status = stringField(decision, 'status') ?? 'unknown'
+    if (status !== 'rollback-proposed') {
+      refuse('conflict', `Decision ${decision.id} is ${status}; only a decision with a proposed rollback can be resumed.`)
+    }
+    const resumedBy = assertId(requiredText(request.resumedBy, 'A resumer id'), 'resumer id')
+    await this.requireHuman(scope, resumedBy)
+    if (request.human !== true) refuse('unauthorized', 'A resumption must be recorded by a verified human principal.')
+
+    const at = this.repository.now().toISOString()
+    const rollbackId = `rollback-${decision.id}`
+    const rollback = await this.repository.get(scope, 'decision', rollbackId)
+    if (rollback !== undefined && stringField(rollback, 'proposedBy') === resumedBy) {
+      refuse('separation-of-duties', `Entity ${resumedBy} proposed the rollback and cannot also withdraw it.`)
+    }
+    const resumed = await this.repository.put(scope, {
+      id: decision.id,
+      type: 'decision',
+      fields: {
+        ...decision.fields,
+        status: 'approved' satisfies DecisionStatus,
+        audit: [
+          ...auditTrail(decision),
+          { at, event: 'resumed', actorId: resumedBy, status: 'approved' } satisfies AuditEntry,
+        ],
+      },
+    })
+    if (rollback !== undefined && stringField(rollback, 'status') === 'proposed') {
+      await this.repository.put(scope, {
+        id: rollback.id,
+        type: 'decision',
+        fields: {
+          ...rollback.fields,
+          status: 'rejected' satisfies DecisionStatus,
+          audit: [
+            ...auditTrail(rollback),
+            { at, event: 'rollback-withdrawn', actorId: resumedBy, status: 'rejected' } satisfies AuditEntry,
+          ],
+        },
+      })
+    }
+    return resumed
   }
 
   private async requireDecision(scope: TenantScope, decisionId: string): Promise<OntologyRecord> {

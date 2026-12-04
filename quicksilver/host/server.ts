@@ -14,6 +14,7 @@
  * self-hosted surface over the native module, bound to loopback by default.
  */
 
+import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 import { isPlainObject, QuicksilverRefusal, refuse, type RefusalCode } from '../utils/refusal.ts'
@@ -113,6 +114,34 @@ function decisionStatusOf(record: OntologyRecord): string {
   return typeof value === 'string' && value !== '' ? value : 'proposed'
 }
 
+/**
+ * A record revision is the digest of its id, type and fields. It is derived, not
+ * stored, so every writer agrees on it without a counter to coordinate.
+ */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (isPlainObject(value)) {
+    const entries = Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
+    return `{${entries.join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+function recordRev(record: OntologyRecord): string {
+  return createHash('sha256').update(stableJson({ id: record.id, type: record.type, fields: record.fields }), 'utf8').digest('hex')
+}
+
+function headerValue(request: IncomingMessage, name: string): string | undefined {
+  const raw = request.headers[name]
+  return Array.isArray(raw) ? raw[0] : raw
+}
+
+/** An idempotency key is scoped to one decision and kept with it. */
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/
+const IDEMPOTENCY_KEYS_KEPT = 20
+
 async function readBody(request: IncomingMessage, maxBytes: number): Promise<string> {
   const chunks: Buffer[] = []
   let size = 0
@@ -144,11 +173,64 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
   const contentTypes = registerPluginContentTypes()
   const maxBodyBytes = config.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
   const allowedTenants = [...new Set(config.tokens.map((token) => token.tenantId))]
+  const soleOperatorId = config.soleOperatorId
   const lifecycle = new DecisionLifecycle({
     repository,
     authorize:
       options.authorize ?? (() => refuse('unauthorized', 'No kernel authorization adapter is configured.')),
   })
+
+  /**
+   * Run one decision transition with the two protections every writer needs:
+   * an optional `If-Match` revision check against lost updates, and an optional
+   * `Idempotency-Key` so a retry after a dropped response does not repeat it.
+   * The key is recorded on the decision itself; a replay returns the current
+   * record without calling the lifecycle again.
+   */
+  async function runTransition(
+    request: IncomingMessage,
+    response: ServerResponse,
+    scope: TenantScope,
+    decisionId: string,
+    run: () => Promise<OntologyRecord>,
+  ): Promise<void> {
+    const key = headerValue(request, 'idempotency-key')
+    if (key !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(key)) {
+      refuse('invalid-input', 'Idempotency-Key must be 8-128 characters of letters, digits, ".", "_", ":" or "-".')
+    }
+
+    const existing = await repository.get(scope, 'decision', decisionId)
+    if (existing !== undefined) {
+      if (key !== undefined) {
+        const recorded = isPlainObject(existing.fields.idempotency) ? existing.fields.idempotency : {}
+        if (Object.prototype.hasOwnProperty.call(recorded, key)) {
+          request.resume()
+          return send(response, 200, { decision: existing, rev: recordRev(existing), replay: true })
+        }
+      }
+      const ifMatch = headerValue(request, 'if-match')
+      if (ifMatch !== undefined && ifMatch.trim() !== '*') {
+        const expected = ifMatch.replace(/^W\//, '').replaceAll('"', '').trim()
+        if (expected !== recordRev(existing)) {
+          request.resume()
+          return fail(response, 412, 'precondition-failed', 'The decision changed since it was read; re-read it and retry.')
+        }
+      }
+    }
+
+    const decision = await run()
+    if (key === undefined) return send(response, 200, { decision, rev: recordRev(decision) })
+
+    const recorded = isPlainObject(decision.fields.idempotency) ? { ...decision.fields.idempotency } : {}
+    recorded[key] = { at: repository.now().toISOString(), status: decisionStatusOf(decision) }
+    const kept = Object.fromEntries(Object.entries(recorded).slice(-IDEMPOTENCY_KEYS_KEPT))
+    const stored = await repository.put(scope, {
+      id: decision.id,
+      type: 'decision',
+      fields: { ...decision.fields, idempotency: kept },
+    })
+    return send(response, 200, { decision: stored, rev: recordRev(stored) })
+  }
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'native.local'}`)
@@ -220,15 +302,81 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
         return fail(response, 501, 'not-configured', 'No kernel authorization adapter is configured, so no approval can be granted.')
       }
       if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may approve.')
-      const body = await readJson(request, maxBodyBytes, true)
-      if (!isPlainObject(body)) refuse('invalid-input', 'The approval body must be an object.')
-      const justification = typeof body.justification === 'string' ? body.justification : undefined
-      const decision = await lifecycle.approve(scope, segments[2] ?? '', {
-        approvedBy: principal.principalId,
-        human: true,
-        ...(justification === undefined ? {} : { justification }),
+      const decisionId = segments[2] ?? ''
+      await runTransition(request, response, scope, decisionId, async () => {
+        const body = await readJson(request, maxBodyBytes, true)
+        if (!isPlainObject(body)) refuse('invalid-input', 'The approval body must be an object.')
+        const justification = typeof body.justification === 'string' ? body.justification : undefined
+        return lifecycle.approve(scope, decisionId, {
+          approvedBy: principal.principalId,
+          human: true,
+          soleOperator: soleOperatorId !== undefined && soleOperatorId === principal.principalId,
+          ...(justification === undefined ? {} : { justification }),
+        })
       })
-      return send(response, 200, { decision })
+      return
+    }
+
+    if (segments.length === 4 && segments[1] === 'decisions' && segments[3] === 'reject') {
+      if (request.method !== 'POST') return methodNotAllowed(response, ['POST'])
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may reject a decision.')
+      const decisionId = segments[2] ?? ''
+      await runTransition(request, response, scope, decisionId, async () => {
+        const body = await readJson(request, maxBodyBytes)
+        if (!isPlainObject(body) || typeof body.reason !== 'string') {
+          refuse('invalid-input', 'A rejection body is required: { reason }.')
+        }
+        return lifecycle.reject(scope, decisionId, {
+          rejectedBy: principal.principalId,
+          human: true,
+          reason: body.reason,
+        })
+      })
+      return
+    }
+
+    if (segments.length === 4 && segments[1] === 'decisions' && segments[3] === 'execute') {
+      if (request.method !== 'POST') return methodNotAllowed(response, ['POST'])
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may record an execution.')
+      const decisionId = segments[2] ?? ''
+      await runTransition(request, response, scope, decisionId, async () => {
+        await readJson(request, maxBodyBytes, true)
+        return lifecycle.execute(scope, decisionId, { executedBy: principal.principalId, human: true })
+      })
+      return
+    }
+
+    if (segments.length === 4 && segments[1] === 'decisions' && segments[3] === 'observe') {
+      if (request.method !== 'POST') return methodNotAllowed(response, ['POST'])
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may record an observation.')
+      const decisionId = segments[2] ?? ''
+      await runTransition(request, response, scope, decisionId, async () => {
+        const body = await readJson(request, maxBodyBytes)
+        if (!isPlainObject(body) || typeof body.note !== 'string') {
+          refuse('invalid-input', 'An observation body is required: { note, deviation? }.')
+        }
+        if (body.deviation !== undefined && typeof body.deviation !== 'boolean') {
+          refuse('invalid-input', 'deviation must be a boolean when given.')
+        }
+        return lifecycle.observe(scope, decisionId, {
+          observedBy: principal.principalId,
+          human: true,
+          note: body.note,
+          ...(body.deviation === undefined ? {} : { deviation: body.deviation }),
+        })
+      })
+      return
+    }
+
+    if (segments.length === 4 && segments[1] === 'decisions' && segments[3] === 'resume') {
+      if (request.method !== 'POST') return methodNotAllowed(response, ['POST'])
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may resume a decision.')
+      const decisionId = segments[2] ?? ''
+      await runTransition(request, response, scope, decisionId, async () => {
+        await readJson(request, maxBodyBytes, true)
+        return lifecycle.resume(scope, decisionId, { resumedBy: principal.principalId, human: true })
+      })
+      return
     }
 
     if (segments.length === 4 && segments[1] === 'decisions' && segments[3] === 'rollback') {
@@ -292,7 +440,17 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
       if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
       const record = await repository.get(scope, 'decision', segments[2] ?? '')
       if (record === undefined) return fail(response, 404, 'not-found', `No decision ${segments[2] ?? ''} in this tenant.`)
-      return send(response, 200, { record })
+      const rev = recordRev(record)
+      return send(
+        response,
+        200,
+        {
+          record,
+          rev,
+          viewer: { id: principal.principalId, soleOperator: soleOperatorId !== undefined && soleOperatorId === principal.principalId },
+        },
+        { etag: `"${rev}"` },
+      )
     }
 
     if (segments.length >= 2 && segments[1] === 'queries') {

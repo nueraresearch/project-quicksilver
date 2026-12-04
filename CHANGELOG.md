@@ -32,6 +32,16 @@ that tests alone are not the 1.0.0 bar; operational evidence is.
 
 ### Added
 
+- **Native decision writes.** The local host now serves reject, execute,
+  observe and resume alongside approve and rollback. Each requires a verified
+  human, records the acting principal in the audit trail, and returns the
+  updated record. Reads expose a derived revision (`rev`, plus an `ETag`); a
+  transition accepts `If-Match` and refuses a stale one with 412 before
+  writing. `Idempotency-Key` records the key on the decision (last 20 kept) and
+  replays the current record instead of repeating the transition. A host
+  configured with `soleOperatorId` lets that one principal approve their own
+  proposal only with a 20-character written justification, stamped as
+  `override: 'sole-operator'`.
 - **Native Quicksilver CMS module** (`quicksilver/`), the Quicksilver-owned
   backend intended to replace Sanity once the parity and cutover gate in
   [native local operation](docs/platform/native-local.md) passes. A

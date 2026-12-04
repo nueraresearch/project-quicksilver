@@ -45,7 +45,7 @@ publishes those schemas as `plugin::quicksilver.<type>`.
 
 ```bash
 npm ci
-npm run cms:test        # 53 tests, credential-free
+npm run cms:test        # 66 tests, credential-free
 npm run typecheck       # includes this workspace
 npm run cms:host        # local host; needs QUICKSILVER_NATIVE_CONFIG (see host/main.ts)
 ```

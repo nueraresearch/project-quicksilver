@@ -116,7 +116,11 @@ values.
 - **Decision lifecycle.** Approval requires an injected kernel authorization
 that permits the action **and** a verified human who did not propose or submit
 it; a refused approval is still written to the audit trail. Rollback requires an
-observed deviation and a human other than the approver.
+observed deviation and a human other than the approver. The one exception is a
+host configured with a single operator (`soleOperatorId`): that principal may
+approve their own proposal only with a written justification of at least 20
+characters, and the record is stamped `override: 'sole-operator'` so the
+exception is never silent.
 - **Context.** Bounded, deterministic, with an explicit truncation flag and a
 provenance list of exactly the records included.
 
@@ -137,7 +141,7 @@ Capabilities can now carry the kernel's risk inputs (`baseRiskLevel`,
 kernel cannot evaluate becomes a review requirement, because an unevaluated
 condition must never loosen a restriction.
 
-The coverage runs credential-free as `npm run cms:test` (53 tests) inside
+The coverage runs credential-free as `npm run cms:test` (66 tests) inside
 `npm run verify`, and the workspace type check covers it.
 
 ## Implemented: console read path
@@ -151,6 +155,42 @@ counts) and the directory from `GET /api/entity`, `/api/capability` and
 half-configured or unreachable host is an error the page shows; it never falls
 back to Sanity. Responses carry `source: 'native' | 'sanity'`, and both pages
 say which source answered.
+
+## Implemented: decision writes
+
+A decision moves through `proposed → approved → executed`, with `rejected`,
+`rollback-proposed → rolled-back` and `resumed` as the alternatives. The host
+exposes one route per move — `POST /api/decisions/:id/reject`, `/execute`,
+`/observe`, `/resume` — and every one requires a verified human, writes an audit
+entry with the acting principal and returns the updated record.
+
+- **Reject** works on a proposed decision (or a proposed rollback) and records
+the reason. Rejecting a rollback proposal returns the original decision to
+`approved` instead of leaving it stranded.
+- **Execute** works only on an approved decision. Executing a rollback closes
+the decision it names as `rolled-back`.
+- **Observe** appends a note (and an optional deviation) to an approved,
+executed or rolled-back decision without changing its status; a deviation is its
+own audit event.
+- **Resume** withdraws a proposed rollback, returns the decision to `approved`
+and marks the rollback decision rejected. The person who proposed the rollback
+cannot also withdraw it.
+
+Reads and writes share one revision: `GET /api/decisions/:id` returns `rev` (a
+SHA-256 digest of the record) and an `ETag`. A transition accepts `If-Match`; a
+stale revision is refused with `412` before anything is written, so two readers
+cannot silently overwrite each other. `Idempotency-Key` is accepted on the same
+routes: the key is recorded on the decision, the last 20 keys are kept, and a
+replay returns the current record with `replay: true` without repeating the
+transition.
+
+### Trust boundary
+
+The assertion key is a root credential: the host derives the tenant, principal
+and human flag from it, so anyone holding it can act as any person the console
+will mint for. Keep the host on loopback (the default) and never expose it to a
+browser; rotating the key means updating the host and every console process
+together, because there is no overlap window yet.
 
 Reads go through one seam (`apps/web/lib/company-reads.ts`) with a Sanity
 adapter and a native adapter, and a conformance suite runs the same assertions

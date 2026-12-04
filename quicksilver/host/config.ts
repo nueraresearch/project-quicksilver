@@ -33,6 +33,11 @@ export interface NativeHostConfig {
    * so every console caller would collapse into one principal.
    */
   assertionKey?: string
+  /**
+   * The one principal in this tenant who may approve their own decisions, with
+   * a written justification. Unset means separation of duties always holds.
+   */
+  soleOperatorId?: string
 }
 
 export const DEFAULT_NATIVE_HOST = '127.0.0.1'
@@ -104,6 +109,11 @@ export function parseNativeHostConfig(value: unknown): NativeHostConfig {
       )
     }
   }
+  const soleOperatorId = value.soleOperatorId
+  if (soleOperatorId !== undefined && (typeof soleOperatorId !== 'string' || soleOperatorId.trim() === '' || soleOperatorId.length > 128)) {
+    refuse('invalid-input', 'The native host soleOperatorId must be a non-empty id of at most 128 characters.')
+  }
+
   return {
     dataDir: dataDir.trim(),
     tokens,
@@ -111,5 +121,6 @@ export function parseNativeHostConfig(value: unknown): NativeHostConfig {
     ...(port === undefined ? {} : { port }),
     ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }),
     ...(assertionKey === undefined ? {} : { assertionKey }),
+    ...(soleOperatorId === undefined ? {} : { soleOperatorId: soleOperatorId.trim() }),
   }
 }

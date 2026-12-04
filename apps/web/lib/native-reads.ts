@@ -78,7 +78,7 @@ export function toDecisionRow(record: unknown): DecisionRow {
 }
 
 /** One decision record as the console's detail body. */
-export function toDecisionDetail(record: unknown, viewerId: string): DecisionDetail {
+export function toDecisionDetail(record: unknown, viewerId: string, soleOperator = false): DecisionDetail {
   const { outer, fields, proposal, status, recommendation, requiredApproval } = decisionFacts(record)
   return {
     id: recordId(record),
@@ -109,9 +109,9 @@ export function toDecisionDetail(record: unknown, viewerId: string): DecisionDet
     processHistory: null,
     approvalFingerprint: null,
     policyChanged: false,
-    // The native lifecycle has no sole-operator override, so this stays false
-    // rather than claiming an authority the host would refuse.
-    viewer: { id: viewerId, soleOperator: false },
+    // The host decides this from its own configuration, so the console never
+    // infers who may approve on its own.
+    viewer: { id: viewerId, soleOperator },
     source: NATIVE_SOURCE,
   }
 }
@@ -147,7 +147,8 @@ export async function loadNativeDecision(
   fetcher: Fetcher = fetch,
 ): Promise<DecisionDetail> {
   const body = asRecord(await nativeGet<unknown>(host, `/api/decisions/${encodeURIComponent(id)}`, fetcher))
-  return toDecisionDetail(body.record, viewerId)
+  const viewer = asRecord(body.viewer)
+  return toDecisionDetail(body.record, viewerId, viewer.soleOperator === true)
 }
 
 /** The entity directory and capability catalog, joined from host records. */

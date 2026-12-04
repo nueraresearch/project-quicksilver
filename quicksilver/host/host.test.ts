@@ -11,6 +11,7 @@ import { registerPluginContentTypes } from './plugin.ts'
 import { FileStore, MemoryStore, TenantRepository, type OntologyRepository } from '../repository/index.ts'
 import { QuicksilverRefusal } from '../utils/refusal.ts'
 import type { AuthorizeFn } from '../engine/decisionLifecycle.ts'
+import { createKernelAuthorizer } from './kernel-authorize.ts'
 import { IDS, OTHER_TENANT_ID, TENANT_ID, seedOntology, seedScope } from '../testing/fixtures.ts'
 
 const at = new Date('2026-09-01T00:00:00.000Z')
@@ -31,6 +32,7 @@ interface HostOptions {
   repository?: OntologyRepository
   seed?: boolean
   assertionKey?: string
+  soleOperatorId?: string
 }
 
 async function makeHost(options: HostOptions = {}) {
@@ -56,6 +58,7 @@ async function makeHost(options: HostOptions = {}) {
       ],
       ...(options.maxBodyBytes === undefined ? {} : { maxBodyBytes: options.maxBodyBytes }),
       ...(options.assertionKey === undefined ? {} : { assertionKey: options.assertionKey }),
+      ...(options.soleOperatorId === undefined ? {} : { soleOperatorId: options.soleOperatorId }),
     },
     repository,
     ...(options.authorize === undefined ? {} : { authorize: options.authorize }),
@@ -491,6 +494,193 @@ test('the console reads a paged, counted decision list from the host repository'
       const refused = await fetch(`${url}/api/decisions/recent?${search}`, { headers: bearer(TOKENS.founder) })
       assert.equal(refused.status, 400, `${search} should be refused`)
     }
+  } finally {
+    await host.close()
+  }
+})
+
+test('a real kernel authorization permits an approval and the record keeps the reasoning', async () => {
+  const repository = new TenantRepository(new MemoryStore(), { now: () => at })
+  const { host, url } = await makeHost({ repository, authorize: createKernelAuthorizer({ repository }) })
+  try {
+    await repository.put(seedScope(), {
+      id: 'decision-kernel',
+      type: 'decision',
+      fields: {
+        title: 'Kernel reviewed change',
+        description: 'Drift on the line',
+        status: 'proposed',
+        kind: 'plan',
+        proposedBy: IDS.engineeringAgent,
+        submittedBy: IDS.founder,
+        proposal: {
+          actorId: IDS.engineeringAgent,
+          capabilityId: IDS.capability,
+          policyIds: [IDS.allowPolicy, IDS.reviewPolicy],
+          evidenceIds: [IDS.benchmarkEvidence],
+        },
+        policyIds: [IDS.allowPolicy, IDS.reviewPolicy],
+        evidenceIds: [IDS.benchmarkEvidence],
+        authorization: null,
+        audit: [],
+      },
+    })
+
+    const approved = await fetch(`${url}/api/decisions/decision-kernel/approve`, {
+      method: 'POST',
+      headers: bearer(TOKENS.quality),
+    })
+    assert.equal(approved.status, 200)
+    const body = (await approved.json()) as {
+      decision: { fields: { status: string; authorization: { authorized: boolean; recommendation: string } } }
+    }
+    assert.equal(body.decision.fields.status, 'approved')
+    assert.equal(body.decision.fields.authorization.authorized, true)
+    assert.equal(body.decision.fields.authorization.recommendation, 'request-approval')
+  } finally {
+    await host.close()
+  }
+})
+
+test('only the configured sole operator may approve their own decision, and only in writing', async () => {
+  const repository = new TenantRepository(new MemoryStore(), { now: () => at })
+  const authorize: AuthorizeFn = () => ({ authorized: true, recommendation: 'request-approval' })
+  const { host, url } = await makeHost({ repository, authorize, soleOperatorId: IDS.founder })
+  try {
+    await proposedDecision(repository, 'decision-sole')
+    const approve = (id: string, body?: unknown) =>
+      fetch(`${url}/api/decisions/${id}/approve`, {
+        method: 'POST',
+        headers: bearer(TOKENS.founder),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+
+    // Being the sole operator is not enough: the written justification is required.
+    const silent = await approve('decision-sole')
+    assert.equal(silent.status, 400)
+    assert.equal(((await silent.json()) as { code: string }).code, 'invalid-input')
+
+    const short = await approve('decision-sole', { justification: 'because I said so' })
+    assert.equal(short.status, 400)
+
+    const written = await approve('decision-sole', { justification: 'I am the only operator and I accept this risk in writing.' })
+    assert.equal(written.status, 200)
+    const writtenBody = (await written.json()) as { decision: { fields: { approval: { override?: string } } } }
+    assert.equal(writtenBody.decision.fields.approval.override, 'sole-operator')
+
+    // A different approver is still ordinary separation of duties, with no override.
+    await proposedDecision(repository, 'decision-sole-2')
+    const second = await fetch(`${url}/api/decisions/decision-sole-2/approve`, { method: 'POST', headers: bearer(TOKENS.quality) })
+    assert.equal(second.status, 200)
+    const secondBody = (await second.json()) as { decision: { fields: { approval: { override?: string } } } }
+    assert.equal(secondBody.decision.fields.approval.override, undefined)
+  } finally {
+    await host.close()
+  }
+})
+
+test('a transition checks If-Match and replays an Idempotency-Key once', async () => {
+  const authorize: AuthorizeFn = () => ({ authorized: true, recommendation: 'request-approval' })
+  const { host, url, repository } = await makeHost({ authorize })
+  try {
+    await proposedDecision(repository, 'decision-rev')
+    const detail = await fetch(`${url}/api/decisions/decision-rev`, { headers: bearer(TOKENS.quality) })
+    const { rev } = (await detail.json()) as { rev: string }
+    assert.match(rev, /^[0-9a-f]{64}$/)
+    assert.equal(detail.headers.get('etag'), `"${rev}"`)
+
+    const approveUrl = `${url}/api/decisions/decision-rev/approve`
+    const stale = await fetch(approveUrl, {
+      method: 'POST',
+      headers: { ...bearer(TOKENS.quality), 'if-match': '"stale"', 'idempotency-key': 'approve-key-0001' },
+      body: JSON.stringify({ justification: 'Reviewed the evidence.' }),
+    })
+    assert.equal(stale.status, 412)
+
+    const headers = { ...bearer(TOKENS.quality), 'if-match': `"${rev}"`, 'idempotency-key': 'approve-key-0001' }
+    const approved = await fetch(approveUrl, { method: 'POST', headers, body: '{}' })
+    assert.equal(approved.status, 200)
+    const approvedBody = (await approved.json()) as {
+      decision: { fields: { status: string; audit: unknown[] } }
+      rev: string
+    }
+    assert.equal(approvedBody.decision.fields.status, 'approved')
+    const auditLength = approvedBody.decision.fields.audit.length
+
+    const replay = await fetch(approveUrl, { method: 'POST', headers, body: '{}' })
+    assert.equal(replay.status, 200)
+    const replayBody = (await replay.json()) as { replay?: boolean; decision: { fields: { status: string; audit: unknown[] } } }
+    assert.equal(replayBody.replay, true)
+    assert.equal(replayBody.decision.fields.audit.length, auditLength, 'a replay must not append audit entries')
+
+    const executeUrl = `${url}/api/decisions/decision-rev/execute`
+    const staleExecute = await fetch(executeUrl, {
+      method: 'POST',
+      headers: { ...bearer(TOKENS.quality), 'if-match': `"${rev}"` },
+    })
+    assert.equal(staleExecute.status, 412)
+
+    const executed = await fetch(executeUrl, {
+      method: 'POST',
+      headers: { ...bearer(TOKENS.quality), 'if-match': `"${approvedBody.rev}"` },
+    })
+    assert.equal(executed.status, 200)
+
+    const observed = await fetch(`${url}/api/decisions/decision-rev/observe`, {
+      method: 'POST',
+      headers: bearer(TOKENS.quality),
+      body: JSON.stringify({ note: 'The line held steady for one shift.', deviation: false }),
+    })
+    assert.equal(observed.status, 200)
+    const observedBody = (await observed.json()) as {
+      decision: { fields: { observations: unknown[]; audit: Array<{ event: string }> } }
+    }
+    assert.equal(observedBody.decision.fields.observations.length, 1)
+    assert.ok(observedBody.decision.fields.audit.some((entry) => entry.event === 'observed'))
+
+    const again = await fetch(executeUrl, { method: 'POST', headers: bearer(TOKENS.quality) })
+    assert.equal(again.status, 409)
+  } finally {
+    await host.close()
+  }
+})
+
+test('rejecting a rollback proposal restores the decision, and resume withdraws one', async () => {
+  const authorize: AuthorizeFn = () => ({ authorized: true, recommendation: 'request-approval' })
+  const { host, url, repository } = await makeHost({ authorize })
+  try {
+    const statusOf = async (id: string): Promise<string> => {
+      const response = await fetch(`${url}/api/decisions/${id}`, { headers: bearer(TOKENS.quality) })
+      return ((await response.json()) as { record: { fields: { status: string } } }).record.fields.status
+    }
+    const rollbackRequest = (id: string) =>
+      fetch(`${url}/api/decisions/${id}/rollback`, {
+        method: 'POST',
+        headers: bearer(TOKENS.operations),
+        body: JSON.stringify({ reason: 'A deviation was observed on the line.' }),
+      })
+
+    await proposedDecision(repository, 'decision-rb')
+    await fetch(`${url}/api/decisions/decision-rb/approve`, { method: 'POST', headers: bearer(TOKENS.quality) })
+    assert.equal((await rollbackRequest('decision-rb')).status, 200)
+    assert.equal(await statusOf('decision-rb'), 'rollback-proposed')
+
+    const rejected = await fetch(`${url}/api/decisions/rollback-decision-rb/reject`, {
+      method: 'POST',
+      headers: bearer(TOKENS.quality),
+      body: JSON.stringify({ reason: 'The measurement is within tolerance.' }),
+    })
+    assert.equal(rejected.status, 200)
+    assert.equal(await statusOf('decision-rb'), 'approved')
+    assert.equal(await statusOf('rollback-decision-rb'), 'rejected')
+
+    await proposedDecision(repository, 'decision-rb-2')
+    await fetch(`${url}/api/decisions/decision-rb-2/approve`, { method: 'POST', headers: bearer(TOKENS.quality) })
+    assert.equal((await rollbackRequest('decision-rb-2')).status, 200)
+    const resumed = await fetch(`${url}/api/decisions/decision-rb-2/resume`, { method: 'POST', headers: bearer(TOKENS.quality) })
+    assert.equal(resumed.status, 200)
+    assert.equal(await statusOf('decision-rb-2'), 'approved')
+    assert.equal(await statusOf('rollback-decision-rb-2'), 'rejected')
   } finally {
     await host.close()
   }
