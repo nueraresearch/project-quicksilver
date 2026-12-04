@@ -1,13 +1,13 @@
-import capability from './capability/schema.json'
-import decision from './decision/schema.json'
-import department from './department/schema.json'
-import entity from './entity/schema.json'
-import evidence from './evidence/schema.json'
-import metric from './metric/schema.json'
-import objective from './objective/schema.json'
-import organization from './organization/schema.json'
-import policy from './policy/schema.json'
-import workflow from './workflow/schema.json'
+import capability from './capability/schema.json' with { type: 'json' }
+import decision from './decision/schema.json' with { type: 'json' }
+import department from './department/schema.json' with { type: 'json' }
+import entity from './entity/schema.json' with { type: 'json' }
+import evidence from './evidence/schema.json' with { type: 'json' }
+import metric from './metric/schema.json' with { type: 'json' }
+import objective from './objective/schema.json' with { type: 'json' }
+import organization from './organization/schema.json' with { type: 'json' }
+import policy from './policy/schema.json' with { type: 'json' }
+import workflow from './workflow/schema.json' with { type: 'json' }
 
 export const ontologySchemas = {
   organization,

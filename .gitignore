@@ -26,6 +26,8 @@ apps/studio/backups/
 # Hosted runtime: local config and data (vault file, file store)
 quicksilver.host.json
 deploy/quicksilver.host.json
+# Native host config: token digests and the data directory.
+quicksilver.native.json
 # Local approved-actions policy: holds the real recipient allow-list.
 deploy/actions/actions.local.json
 data/

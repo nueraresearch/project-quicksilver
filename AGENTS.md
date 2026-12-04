@@ -44,7 +44,7 @@ These are the invariants. They are not preferences.
 | `packages/operator` | Operator CLI, channel adapters, automations, web search | Bypass the kernel through a channel |
 | `apps/web` | Console and API routes | Expose data a caller is not authorized to see |
 | `apps/studio` | Sanity schemas and seed tooling | Become a source of authority |
-| `quicksilver` | Native Quicksilver CMS module: tenant-scoped repository, ontology queries, contradiction analysis, decision lifecycle, bounded context | Authorize or approve work itself; become the default backend before the parity gate passes |
+| `quicksilver` | Native Quicksilver CMS module: tenant-scoped repository, ontology queries, contradiction analysis, decision lifecycle, bounded context, local HTTP host | Authorize or approve work itself; become the default backend before the parity gate passes |
 | `packages/sdk`, `sdk-go`, `sdk-python` | Client surfaces | Weaken a server-side guarantee |
 
 ## Where the truth lives

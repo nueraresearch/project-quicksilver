@@ -40,11 +40,19 @@ that tests alone are not the 1.0.0 bar; operational evidence is.
   decision queries, policy-conflict, evidence-consistency and metric-drift
   analysis, a decision lifecycle that requires an injected kernel
   authorization plus a separate human approver, and bounded deterministic
-  context. 34 credential-free tests run as `npm run cms:test` inside
+  context. 42 credential-free tests run as `npm run cms:test` inside
   `npm run verify`; the workspace type check covers it. It is not a running
-  backend yet: there is no Strapi host, no migrated data, and the console does
-  not read it. The module is versioned at `0.1.0` and, like Aura, is not part
-  of the 0.8.0 release line.
+  backend yet: there is no migrated data and the console does not read it. The
+  module is versioned at `0.1.0` and, like Aura, is not part of the 0.8.0
+  release line.
+- **Local native host** (`quicksilver/host/`), started with `npm run cms:host`.
+  It registers the plugin's content types and serves the tenant-scoped
+  repository over HTTP, loopback by default. Bearer tokens are configured as
+  SHA-256 digests and compared in constant time; the tenant and principal come
+  from the matched token, never from the request. Routes cover repository reads
+  and writes, the ontology queries, bounded context, decision history, and
+  approval/rollback. Approval refuses with 501 unless the host is given a kernel
+  authorization adapter, so the host cannot grant authority the kernel did not.
 
 ### Changed
 

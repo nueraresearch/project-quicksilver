@@ -18,6 +18,7 @@ approves or executes privileged work on its own.
 | Contradiction engine | `engine/contradictionEngine.ts` | Allow-vs-deny policy conflicts with an explicit priority rule (equal top priority is an unresolved, blocking conflict; a higher priority names the winner), disagreeing measurements with the provenance of each, and metric drift against the latest measurement. Metrics without a current value or without a measurement are reported as such; no value is invented. |
 | Decision lifecycle | `engine/decisionLifecycle.ts` | Propose → approve → propose rollback. Approval requires **both** an injected kernel authorization that permits the action and a verified human who did not propose or submit it. A missing, malformed or throwing authorization refuses. A refused approval is written to the audit trail before the refusal is thrown. Rollback requires an observed deviation, a different human from the approver, and an approved or executed decision. |
 | Context | `context/contextBuilder.ts` | Deterministic, bounded context in a fixed section order, with per-type limits, an explicit `truncated` flag, and a `provenance` list of exactly the records included. |
+| Host | `host/` | Registers the plugin's content types and serves the repository over HTTP, bound to loopback by default. Bearer tokens are stored as digests only; the tenant and principal come from the matched token. Routes cover repository reads and writes, queries, context, decision history, and approval/rollback. Approval answers **501** unless the host is given a kernel `AuthorizeFn`; the host never authorizes by itself. |
 
 The `ontology/` directory holds the ten collection-type schemas with a required
 `tenantId`, and `server/src/` is the thin Strapi plugin registration that
@@ -35,13 +36,17 @@ publishes those schemas as `plugin::quicksilver.<type>`.
 5. **Human transitions stay human.** A non-human entity, a missing human flag,
    a proposer or submitter approving, or an approver requesting the rollback
    are all refused.
+6. **The host authenticates; it does not authorize.** Tenant identity comes from
+   the matched token digest, and approval is unavailable without an injected
+   kernel adapter.
 
 ## Running the checks
 
 ```bash
 npm ci
-npm run cms:test        # 34 tests, credential-free
+npm run cms:test        # 42 tests, credential-free
 npm run typecheck       # includes this workspace
+npm run cms:host        # local host; needs QUICKSILVER_NATIVE_CONFIG (see host/main.ts)
 ```
 
 `npm run cms:test` is part of `npm run verify`, and this directory is a
@@ -49,8 +54,11 @@ workspace, so the credential-free type check covers it too.
 
 ## What remains before this replaces Sanity
 
-- A Strapi chassis (or an equivalent local host) that registers the plugin and
-  serves the admin/API experience. This repository has no such host.
+- A kernel authorization adapter for the host. Approval and the approved
+  lifecycle are implemented, but `npm run cms:host` wires no adapter, so approval
+  answers 501 rather than inventing authority.
+- An admin surface. The plugin registers its content types and the host serves
+  them over HTTP; there is no Strapi chassis and no Studio-equivalent editor.
 - Data migration and a parity rehearsal against the current Sanity project,
   including counts, digests, rollback and one authoritative writer.
 - Local identity for a single-owner installation, and the console reading this

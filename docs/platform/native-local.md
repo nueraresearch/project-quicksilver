@@ -120,14 +120,23 @@ observed deviation and a human other than the approver.
 - **Context.** Bounded, deterministic, with an explicit truncation flag and a
 provenance list of exactly the records included.
 
-The coverage runs credential-free as `npm run cms:test` (34 tests) inside
+A **local host** (`npm run cms:host`) registers the plugin's content types and
+serves that repository over HTTP, bound to loopback by default. Bearer tokens are
+configured as SHA-256 digests and compared in constant time; the tenant and
+principal come from the matched token, never from the request. Routes cover
+repository reads and writes, the ontology queries, bounded context, decision
+history, and approval/rollback. Approval answers 501 unless the host is given a
+kernel authorization adapter, so the host cannot grant authority the kernel did
+not.
+
+The coverage runs credential-free as `npm run cms:test` (42 tests) inside
 `npm run verify`, and the workspace type check covers it.
 
-This is the native domain layer, not the chassis. Still missing from the stages
-above: the Strapi or local host that registers the plugin, admin and API
-surfaces, data migration and parity rehearsal, local identity, and the owner
-sign-off that changes the default backend. Sanity remains the source of truth
-for the running console until then.
+This is the native domain layer with a local HTTP surface, not the chassis.
+Still missing from the stages above: a kernel authorization adapter in the host,
+an admin surface, a Strapi chassis if one is chosen, data migration and parity
+rehearsal, local identity, and the owner sign-off that changes the default
+backend. Sanity remains the source of truth for the running console until then.
 
 ## Implemented First Increment: SMTP
 
