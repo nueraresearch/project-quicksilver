@@ -112,6 +112,22 @@ never executes in a request-serving process. They are accepted, not ignored.
 | `sanity-plugin-utils` | moderate | via `apps/studio → sanity-plugin-workflow` | Accepted. Studio-only helper library; it is compiled into the static Studio bundle and is not loaded by the serving console or host. |
 | `sanity-plugin-workflow` | moderate | `apps/studio` dependency; Studio kanban plugin | Accepted. Studio-only plugin built into static output; no request path imports it. |
 
+## Remaining advisories after the 2026-12-04 refresh
+
+Six advisories surfaced by the refresh are all build-time tooling under
+`apps/studio` (Sanity Studio / `@sanity/cli` and its transitive build tools).
+They are accepted with the same rationale as the other Studio-only rows above;
+none is in a serving workspace's production tree.
+
+| Package | Severity | Class | Decision |
+|---|---|---|---|
+| `@module-federation/dts-plugin` | high | `apps/studio` via `sanity → @sanity/cli → @sanity/workbench-cli → @module-federation/vite → @module-federation/dts-plugin → ws` | Accepted. Studio build tooling only; the console and host do not load Module Federation. Residual: none in a request-serving path. |
+| `@module-federation/vite` | high | `apps/studio` via `sanity → @sanity/cli → @sanity/workbench-cli → @module-federation/vite` | Accepted. Studio build tooling only; not bundled into the serving console or host. Residual: none in a request-serving path. |
+| `@sanity/cli-setup` | moderate | `apps/studio` via `sanity → @sanity/cli → @sanity/cli-setup → @sanity/blueprints` | Accepted. Schema deploy and local Studio setup only. Residual: none in a request-serving path. |
+| `skills` | high | `apps/studio` via `sanity → @sanity/cli → skills → tar` | Accepted. Studio CLI helper; runs only during schema deploy and local Studio work. Residual: none in a request-serving path. |
+| `tar` | high | `apps/studio` via `sanity → @sanity/cli → skills → tar` | Accepted. Archive extraction in Studio CLI tooling only. Residual: a crafted archive could only affect a local Studio command, not a request. |
+| `ws` | high | `apps/studio` via `sanity → @sanity/cli → @sanity/workbench-cli → @module-federation/vite → @module-federation/dts-plugin → ws` | Accepted. WebSocket helper in Studio build tooling only. Residual: none in a request-serving path. |
+
 ## Re-audit
 
 `npm run audit:deps` fails when any advisory lacks a row above, so this table
