@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import { closeSync, fsyncSync, mkdirSync, openSync, writeSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { buildEvaluationRecord, type EvaluationRecordInput } from '@quicksilver/kernel'
-import { getSanityClient } from '@/lib/sanity-client'
 import { safeErrorName } from './safe-log.ts'
 
 export interface PersistResult {
@@ -38,12 +40,25 @@ export async function persistEvaluationRecords(
   }
 }
 
+export function resolveEvaluationStorePath(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const configured = env.QUICKSILVER_EVALUATION_STORE_PATH?.trim()
+  if (configured) return configured
+  if (process.env.NODE_TEST_CONTEXT) return join(tmpdir(), `quicksilver-web-evaluation-${process.pid}.jsonl`)
+  throw new Error('Set QUICKSILVER_EVALUATION_STORE_PATH or configure file-backed storage so evaluation records have durable storage.')
+}
+
+async function nativeEvaluationWriter(docs: ReturnType<typeof buildEvaluationRecord>[]): Promise<void> {
+  const path = resolveEvaluationStorePath()
+  mkdirSync(dirname(path), { recursive: true })
+  const fd = openSync(path, 'a')
+  try {
+    for (const doc of docs) writeSync(fd, `${JSON.stringify(doc)}\n`, undefined, 'utf8')
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
 export function persistEvaluations(records: PendingEvaluation[]): Promise<PersistResult> {
-  return persistEvaluationRecords(records, async (docs) => {
-    // Evaluation records are writes: SANITY_WRITE_TOKEN (A-7).
-    const client = getSanityClient('write')
-    const tx = client.transaction()
-    for (const doc of docs) tx.create(doc)
-    await tx.commit()
-  })
+  return persistEvaluationRecords(records, nativeEvaluationWriter)
 }
