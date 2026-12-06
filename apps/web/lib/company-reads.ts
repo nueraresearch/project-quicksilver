@@ -9,6 +9,7 @@
 import type { CompanyModelReads, ReadSourceName } from './company-model.ts'
 import { NativeHostError, nativeHostFor, readSource, type NativeCaller } from './native-host.ts'
 import { nativeCompanyReads } from './native-company-reads.ts'
+import { nativeLocalCompanyReads } from './native-decision-store.ts'
 import { createSanityCompanyReads } from './sanity-company-reads.ts'
 
 export interface ReadsRefusal {
@@ -29,6 +30,9 @@ export function companyModelReads(
   }
   if (source.kind === 'native') {
     return { ok: true, reads: nativeCompanyReads(nativeHostFor(source, caller)) }
+  }
+  if (source.kind === 'native-local') {
+    return { ok: true, reads: nativeLocalCompanyReads(caller) }
   }
   try {
     return { ok: true, reads: createSanityCompanyReads() }

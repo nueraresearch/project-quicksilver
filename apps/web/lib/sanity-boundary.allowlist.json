@@ -1,6 +1,6 @@
 {
   "note": "Every apps/web file that imports the Sanity client. New imports fail the boundary test; a file removed from here must also stop importing Sanity. Shrinking this list is how the migration finishes.",
-  "maxEntries": 18,
+  "maxEntries": 17,
   "entries": [
     {
       "path": "app/api/dashboard/finance/route.ts",
@@ -12,15 +12,11 @@
     },
     {
       "path": "app/api/decisions/[id]/action/route.ts",
-      "reason": "Approval writes to Sanity with a policy-revision and fingerprint recheck; the native write path is not wired to this route yet."
-    },
-    {
-      "path": "app/api/decisions/[id]/audit/route.ts",
-      "reason": "The audit export reads the Sanity document's recorded checks; the host does not serve an audit export yet."
+      "reason": "Explicit non-default adapter: the native action path is the default, and this Sanity body runs only when QUICKSILVER_DECISION_SOURCE=sanity (or the Sanity-mock harness) is selected."
     },
     {
       "path": "app/api/decisions/[id]/execute/route.ts",
-      "reason": "Execution records effects and rechecks live policies in Sanity; no native execute transition exists yet."
+      "reason": "Explicit non-default adapter: native execution with its fingerprint check is the default; this Sanity body is retained only for callers that select the Sanity source."
     },
     {
       "path": "app/api/decisions/[id]/observe/route.ts",
@@ -32,7 +28,7 @@
     },
     {
       "path": "app/api/decisions/[id]/rollback/route.ts",
-      "reason": "The console rollback route still writes Sanity even though the native host has a rollback transition; porting it belongs to the write-path phase."
+      "reason": "Explicit non-default adapter: rollback is native by default; this Sanity body remains for deployments that still select the Sanity decision source."
     },
     {
       "path": "app/api/inbox/route.ts",

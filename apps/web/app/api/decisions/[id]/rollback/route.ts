@@ -21,6 +21,8 @@ import { authorizeTransition, nextAutomaticTransition } from '@quicksilver/kerne
 import { verifySupervisorCredential } from '@/lib/nqc-approval'
 import { takeWebRateLimit } from '@/lib/route-guard'
 import { proposeLegacyRollback } from '@/lib/rollback-proposal'
+import { decisionStorageSource, openNativeDecisionDomain, rollbackNativeDecision } from '@/lib/native-decision-store'
+import { nativeDecisionRefusal } from '@/lib/native-decision-http'
 import {
   KERNEL_ACTOR,
   commitTransition,
@@ -63,6 +65,22 @@ export async function POST(
     return NextResponse.json({ error: 'Validation failed', code: 'invalid-request', issues: parsed.error.issues }, { status: 400 })
   }
   const { summary } = parsed.data
+
+  if (decisionStorageSource() === 'native') {
+    const domain = openNativeDecisionDomain({ principalId: supervisor.supervisorId, principalKind: 'human' })
+    try {
+      const rollback = await rollbackNativeDecision(domain, id, summary)
+      const parent = await domain.repository.get(domain.scope, 'decision', id)
+      return NextResponse.json({
+        rollbackDecisionId: rollback.id,
+        parentDecisionId: id,
+        parentStatus: parent?.fields.status ?? null,
+        source: 'native',
+      })
+    } catch (error) {
+      return nativeDecisionRefusal(error)
+    }
+  }
 
   if (!process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {
     return NextResponse.json({ error: 'Sanity not configured', code: 'internal-error' }, { status: 500 })

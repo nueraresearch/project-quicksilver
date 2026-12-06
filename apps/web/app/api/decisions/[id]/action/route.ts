@@ -25,6 +25,8 @@ import { DecisionActionBody, separationRefusal } from '@/lib/decision-action-bod
 import { authorizeTransition, checkSeparationOfDuties } from '@quicksilver/kernel'
 import { approvalFingerprintWasReviewed, currentPolicySnapshotVersion, decisionActionFingerprint, soleOperatorId, verifySupervisorCredential } from '@/lib/nqc-approval'
 import { takeWebRateLimit } from '@/lib/route-guard'
+import { applyNativeDecisionAction, decisionStorageSource, openNativeDecisionDomain } from '@/lib/native-decision-store'
+import { nativeDecisionRefusal } from '@/lib/native-decision-http'
 import {
   commitTransition,
   factsFromDecision,
@@ -67,6 +69,34 @@ export async function POST(
     return NextResponse.json({ error: 'Validation failed', code: 'invalid-request', issues: parsed.error.issues }, { status: 400 })
   }
   const { action, comment, expectedActionFingerprint } = parsed.data
+
+  // The native decision store is the default. Sanity is an explicit adapter;
+  // its body below is unchanged for callers that still select it.
+  if (decisionStorageSource() === 'native') {
+    const domain = openNativeDecisionDomain({ principalId: supervisor.supervisorId, principalKind: 'human' })
+    try {
+      const record = await applyNativeDecisionAction(domain, {
+        decisionId: id,
+        action,
+        comment,
+        expectedActionFingerprint,
+      })
+      const approvalRecord = record.fields.approvalRecord
+      const approval = typeof approvalRecord === 'object' && approvalRecord !== null ? approvalRecord as Record<string, unknown> : {}
+      return NextResponse.json({
+        id,
+        status: record.fields.status,
+        supervisorId: supervisor.supervisorId,
+        approvalId: typeof approval.id === 'string' ? approval.id : null,
+        approvalFingerprint: typeof approval.actionFingerprint === 'string' ? approval.actionFingerprint : null,
+        comment,
+        at: record.updatedAt,
+        source: 'native',
+      })
+    } catch (error) {
+      return nativeDecisionRefusal(error)
+    }
+  }
 
   if (!process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {
     return NextResponse.json({ error: 'Sanity not configured', code: 'internal-error' }, { status: 500 })
