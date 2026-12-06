@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { buildTraceSpan, type TraceSpan, type TraceSpanDocument, type TraceSpanInput } from './telemetry.ts'
-import { getSanityClient } from './sanity-client.ts'
 
 export interface TraceWriteResult { persisted: boolean; count: number }
 type TraceWriter = (documents: TraceSpanDocument[]) => Promise<void>
@@ -24,16 +24,39 @@ export async function persistTraceSpanBatch(
   }
 }
 
-export function persistTraceSpans(records: TraceSpanInput[]): Promise<TraceWriteResult> {
-  return persistTraceSpanBatch(records, async (documents) => {
-    const client = getSanityClient('write')
-    const transaction = client.transaction()
-    for (const document of documents) transaction.createIfNotExists(document)
-    await transaction.commit()
-  })
+/**
+ * Resolve the durable JSONL path for web telemetry trace spans.
+ *
+ * Mirrors the host's `resolveTraceSpanPath` so the web and host share one
+ * configuration surface (`QUICKSILVER_TRACE_SPAN_PATH`, falling back to
+ * `QUICKSILVER_DATA_DIR/trace-spans.jsonl`). When no path can be resolved
+ * and we are not in a test runner, fail closed rather than silently dropping
+ * spans.
+ */
+export function resolveTelemetryStorePath(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const configured = env.QUICKSILVER_TRACE_SPAN_PATH?.trim()
+  if (configured) return configured
+  const dataDir = env.QUICKSILVER_DATA_DIR?.trim()
+  if (dataDir) return join(dataDir, 'trace-spans.jsonl')
+  if (process.env.NODE_TEST_CONTEXT) return join(tmpdir(), `quicksilver-web-telemetry-${process.pid}.jsonl`)
+  throw new Error('Set QUICKSILVER_TRACE_SPAN_PATH or QUICKSILVER_DATA_DIR so telemetry trace spans have durable storage.')
 }
 
-const SPAN_FIELDS = '_id,tenantId,traceId,spanId,parentSpanId,source,kind,name,status,startedAt,completedAt,durationMs,requestedBy,runId,workflowId,decisionId,agentId,modelId,toolName,toolSucceeded,inputTokens,outputTokens,totalTokens,estimatedCostUsd,safetyDecision'
+async function nativeTelemetryWriter(docs: TraceSpanDocument[]): Promise<void> {
+  const path = resolveTelemetryStorePath()
+  mkdirSync(dirname(path), { recursive: true })
+  const fd = openSync(path, 'a')
+  try {
+    for (const doc of docs) writeSync(fd, `${JSON.stringify(doc)}\n`, undefined, 'utf8')
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+export function persistTraceSpans(records: TraceSpanInput[]): Promise<TraceWriteResult> {
+  return persistTraceSpanBatch(records, nativeTelemetryWriter)
+}
 
 /** Convert Sanity datetime strings to epoch milliseconds for alerting and UI consumers. */
 export function normalizeTraceSpanDocuments(documents: TraceSpanDocument[]): TraceSpan[] {
@@ -75,35 +98,19 @@ export async function listRecentTraceSpans(limit = 200): Promise<TraceSpan[]> {
   const tenantId = process.env.QUICKSILVER_TENANT_ID?.trim() || 'default'
   const boundedLimit = Math.max(1, Math.min(500, Math.floor(limit)))
 
-  // 1. Fetch from Sanity store if available
-  let sanityDocs: TraceSpanDocument[] = []
-  let sanityError: unknown
-  try {
-    const client = getSanityClient('read')
-    sanityDocs = await client.fetch<TraceSpanDocument[]>(
-      `*[_type == "telemetryTraceSpan" && tenantId == $tenantId] | order(startedAt desc)[0...$limit]{${SPAN_FIELDS}}`,
-      { tenantId, limit: boundedLimit },
-    ) ?? []
-  } catch (error) {
-    sanityError = error
-    sanityDocs = []
-  }
+  // Read native file store (migrated default). Sanity is no longer consulted.
+  // Fail closed when no durable path is configured: a missing store is not an
+  // empty one, so callers see "unavailable" rather than a silent zero.
+  const configured = process.env.QUICKSILVER_TRACE_SPAN_PATH?.trim()
+  const dataDir = process.env.QUICKSILVER_DATA_DIR?.trim()
+  const configuredSpanPath = configured || (dataDir ? join(dataDir, 'trace-spans.jsonl') : undefined)
+  if (!configuredSpanPath) throw new Error('Telemetry trace span storage is not configured.')
+  const hostDocs = readHostLocalTraceSpans(configuredSpanPath, tenantId, boundedLimit)
 
-  // 2. Read host-persisted JSONL trace spans if configured or present
-  const configuredSpanPath = process.env.QUICKSILVER_TRACE_SPAN_PATH?.trim() ||
-    (process.env.QUICKSILVER_DATA_DIR?.trim() ? join(process.env.QUICKSILVER_DATA_DIR.trim(), 'trace-spans.jsonl') : undefined)
-  const hostDocs = configuredSpanPath ? readHostLocalTraceSpans(configuredSpanPath, tenantId, boundedLimit) : []
-
-  // If Sanity failed and there are no host trace spans available, surface the error
-  // so health probes and inbox know the store is unavailable rather than empty.
-  if (sanityError && hostDocs.length === 0 && !configuredSpanPath) {
-    throw sanityError
-  }
-
-  // 3. Deduplicate by spanId / _id and sort descending by timestamp
+  // Deduplicate by spanId / _id and sort descending by timestamp
   const seenIds = new Set<string>()
   const merged: TraceSpanDocument[] = []
-  for (const doc of [...sanityDocs, ...hostDocs]) {
+  for (const doc of hostDocs) {
     const key = doc.spanId || doc._id
     if (key && !seenIds.has(key)) {
       seenIds.add(key)

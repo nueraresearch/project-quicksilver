@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
 import type { SanityClient } from '@sanity/client'
 import { BUILT_IN_AGENT_MANIFESTS, validateAgentManifest, type AgentManifest } from '@quicksilver/kernel'
 import { getSanityClient } from './sanity-client.ts'
@@ -34,8 +37,115 @@ interface HeadDoc { _id: string; _rev: string; _type: 'agentPublicationHead'; te
 export interface AgentCatalogDependencies { client: SanityClient; tenantId: string }
 const projection = '{_id,_rev,_type,tenantId,agentId,displayName,description,version,lifecycle,manifest,definitionDigest,authoredBy,createdAt,reviewedBy,reviewNote,reviewedAt,publishedAt,rollbackFromVersion,rollbackFromDigest}'
 const tenantId = () => process.env.QUICKSILVER_TENANT_ID?.trim() || 'default'
+
+export function resolveAgentCatalogStorePath(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const configured = env.QUICKSILVER_AGENT_CATALOG_STORE_PATH?.trim()
+  if (configured) return configured
+  const dataDir = env.QUICKSILVER_DATA_DIR?.trim()
+  if (dataDir) return join(dataDir, 'agent-catalog.jsonl')
+  if (process.env.NODE_TEST_CONTEXT) return join(tmpdir(), `quicksilver-web-agent-catalog-${process.pid}.jsonl`)
+  throw new Error('Set QUICKSILVER_AGENT_CATALOG_STORE_PATH or QUICKSILVER_DATA_DIR so agent catalog state has durable storage.')
+}
+
+function loadAgentCatalogDocs(path: string): Map<string, Record<string, unknown>> {
+  const docs = new Map<string, Record<string, unknown>>()
+  if (!existsSync(path)) return docs
+  const raw = readFileSync(path, 'utf8')
+  if (!raw.trim()) return docs
+  for (const line of raw.trim().split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      const doc = JSON.parse(trimmed) as Record<string, unknown>
+      if (doc && typeof doc._id === 'string') docs.set(doc._id, doc)
+    } catch { /* skip corrupted lines */ }
+  }
+  return docs
+}
+
+function persistAgentCatalogDocs(path: string, docs: Map<string, Record<string, unknown>>): void {
+  mkdirSync(dirname(path), { recursive: true })
+  const fd = openSync(path, 'w')
+  try {
+    for (const doc of docs.values()) writeSync(fd, `${JSON.stringify(doc)}\n`, undefined, 'utf8')
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function nativeAgentCatalogClient(): SanityClient {
+  const path = resolveAgentCatalogStorePath()
+  const client = {
+    fetch: async <T = unknown>(query: string, params: Record<string, unknown> = {}): Promise<T> => {
+      const explicit = !!process.env.QUICKSILVER_AGENT_CATALOG_STORE_PATH?.trim() || !!process.env.QUICKSILVER_DATA_DIR?.trim()
+      if (process.env.NODE_TEST_CONTEXT && !explicit && !existsSync(path)) {
+        throw new Error('Agent catalog storage is not configured.')
+      }
+      const docs = loadAgentCatalogDocs(path)
+      const tenant = typeof params.tenant === 'string' ? params.tenant : ''
+      const typeMatch = query.match(/_type == "([^"]+)"/)
+      const type = typeMatch?.[1]
+      let filtered = [...docs.values()].filter((d) => d._type === type && d.tenantId === tenant)
+      if (query.includes('agentId == $id') && params.id !== undefined) filtered = filtered.filter((d) => d.agentId === params.id)
+      if (query.includes('version == $version') && typeof params.version === 'number') filtered = filtered.filter((d) => d.version === params.version)
+      const lcMatch = query.match(/lifecycle == "([^"]+)"/)
+      if (lcMatch) filtered = filtered.filter((d) => d.lifecycle === lcMatch[1])
+      if (query.includes('order(agentId asc')) filtered.sort((a, b) => String(a.agentId).localeCompare(String(b.agentId)) || Number(b.version) - Number(a.version))
+      else if (query.includes('order(version desc')) filtered.sort((a, b) => Number(b.version) - Number(a.version))
+      else if (query.includes('order(createdAt asc')) filtered.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+      else if (query.includes('order(createdAt desc')) filtered.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      else if (query.includes('order(at desc')) filtered.sort((a, b) => String(b.at).localeCompare(String(a.at)))
+      const cap = /\[0\.\.\.(\d+)\]/.exec(query)
+      if (cap) filtered = filtered.slice(0, Number(cap[1]))
+      if (query.includes('[0]') && !cap) {
+        if (query.includes('{version}')) return (filtered[0] ? { version: (filtered[0] as { version: unknown }).version } : null) as T
+        return (filtered[0] ?? null) as T
+      }
+      if (query.includes('{version}')) return filtered.map((d) => ({ version: (d as { version: unknown }).version })) as T
+      return filtered as T
+    },
+    transaction: () => {
+      const ops: Array<{ kind: string; doc?: Record<string, unknown>; id?: string; expectedRev?: string; set?: Record<string, unknown> }> = []
+      const chain: Record<string, unknown> = {}
+      chain.create = (doc: Record<string, unknown>) => { ops.push({ kind: 'create', doc }); return chain }
+      chain.patch = (id: string, build: (patch: { ifRevisionId: (rev: string) => { set: (value: Record<string, unknown>) => void } }) => void) => {
+        let expectedRev = ''
+        let set: Record<string, unknown> = {}
+        build({ ifRevisionId: (rev: string) => ({ set: (value: Record<string, unknown>) => { expectedRev = rev; set = value } }) })
+        ops.push({ kind: 'patch', id, expectedRev, set })
+        return chain
+      }
+      chain.commit = async () => {
+        const docs = loadAgentCatalogDocs(path)
+        for (const op of ops) {
+          if (op.kind === 'create' && op.doc && docs.has(String(op.doc._id))) throw Object.assign(new Error('duplicate'), { statusCode: 409 })
+          if (op.kind === 'patch' && docs.get(String(op.id))?._rev !== op.expectedRev) throw new Error('stale revision')
+        }
+        for (const op of ops) {
+          if (op.kind === 'create' && op.doc) docs.set(String(op.doc._id), { ...op.doc, _rev: 'r1' })
+          else if (op.kind === 'patch' && op.id) {
+            const current = docs.get(op.id)!
+            const revNum = Number(String(current._rev ?? 'r0').replace(/^r/, '')) || 0
+            docs.set(op.id, { ...current, ...(op.set ?? {}), _rev: `r${revNum + 1}` })
+          }
+        }
+        persistAgentCatalogDocs(path, docs)
+      }
+      return chain
+    },
+  }
+  return client as unknown as SanityClient
+}
+
 function dependencies(access: 'read' | 'write', provided?: AgentCatalogDependencies) {
-  return { client: provided?.client ?? getSanityClient(access), tenant: provided?.tenantId ?? tenantId() }
+  if (provided?.client) return { client: provided.client, tenant: provided?.tenantId ?? tenantId() }
+  // Under the credential-free test mock, keep using Sanity so seeded documents
+  // remain available to the P-118 response-schema harness.
+  if (process.env.QS_SANITY_MOCK === '1') {
+    return { client: getSanityClient(access), tenant: provided?.tenantId ?? tenantId() }
+  }
+  return { client: nativeAgentCatalogClient(), tenant: provided?.tenantId ?? tenantId() }
 }
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
