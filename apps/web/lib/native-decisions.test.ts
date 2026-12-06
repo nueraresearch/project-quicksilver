@@ -1,0 +1,348 @@
+/**
+ * The native decision domain is the default store.
+ *
+ * These cases prove the storage facts the capability matrix claims:
+ * - a policy snapshot and process definition are written with the decision;
+ * - approval is bound to the exact action/policy fingerprint and the kernel;
+ * - a mismatch or a kernel refusal refuses before any approval is stored;
+ * - execution records the approved fingerprint and the policy snapshot;
+ * - rollback and the local read adapter stay in the native store.
+ */
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+
+import { DecisionLifecycle, decisionActionFingerprint, type AuthorizeFn } from '@quicksilver/strapi-plugin-quicksilver/engine/decisionLifecycle.ts'
+import { MemoryStore, TenantRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
+import type { OntologyRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
+import type { TenantScope } from '@quicksilver/strapi-plugin-quicksilver/utils/types.ts'
+
+import {
+  applyNativeDecisionAction,
+  DECISION_LIFECYCLE_PROCESS,
+  ensureDecisionProcess,
+  executeNativeDecision,
+  expectedActionFingerprint,
+  nativeLocalCompanyReads,
+  openNativeDecisionDomain,
+  rollbackNativeDecision,
+} from './native-decision-store.ts'
+
+const roots: string[] = []
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true })
+})
+
+const TENANT = 'tenant-decisions'
+const PROPOSER = 'entity-founder'
+const APPROVER = 'entity-operator'
+const EXECUTOR = 'entity-executor'
+const ROLLBACKER = 'entity-auditor'
+
+interface Fixture {
+  repository: OntologyRepository
+  lifecycle: DecisionLifecycle
+  scope: TenantScope
+}
+
+const allow: AuthorizeFn = () => ({ authorized: true, recommendation: 'request-approval' })
+
+async function fixture(authorize: AuthorizeFn = allow): Promise<Fixture> {
+  const repository = new TenantRepository(new MemoryStore())
+  const scope: TenantScope = { tenantId: TENANT, principalId: PROPOSER }
+  for (const [id, kind] of [
+    [PROPOSER, 'human'],
+    [APPROVER, 'human'],
+    [EXECUTOR, 'human'],
+    [ROLLBACKER, 'human'],
+  ] as const) {
+    await repository.put(scope, {
+      id,
+      type: 'entity',
+      fields: { kind, name: id, capabilities: ['capability-deploy'] },
+    })
+  }
+  await repository.put(scope, {
+    id: 'capability-deploy',
+    type: 'capability',
+    fields: {
+      name: 'Deploy a parameter change',
+      baseRiskLevel: 1,
+      reversible: true,
+      operationalImpact: 1,
+      uncertainty: 1,
+      customerFacing: false,
+      entities: [PROPOSER],
+    },
+  })
+  await repository.put(scope, {
+    id: 'policy-deploy',
+    type: 'policy',
+    fields: { name: 'Deploy policy', effect: 'allow', priority: 10, rules: { scope: 'deploy' }, capabilities: ['capability-deploy'] },
+  })
+  await repository.put(scope, {
+    id: 'evidence-benchmark',
+    type: 'evidence',
+    fields: { title: 'Downtime benchmark', content: { confidence: 0.95 } },
+  })
+  const lifecycle = new DecisionLifecycle({ repository, authorize })
+  await lifecycle.defineProcess(scope, DECISION_LIFECYCLE_PROCESS)
+  return { repository, lifecycle, scope }
+}
+
+async function proposed(fixtureValue: Fixture, id = 'decision-1') {
+  return fixtureValue.lifecycle.propose(fixtureValue.scope, {
+    id,
+    title: 'Change the controller parameter',
+    description: 'Reduce weekly downtime by changing the controller parameter.',
+    selectedAction: 'Set controller batch size to 250',
+    actorId: PROPOSER,
+    capabilityId: 'capability-deploy',
+    policyIds: ['policy-deploy'],
+    evidenceIds: ['evidence-benchmark'],
+    riskLevel: 2,
+    requiredApproval: true,
+    policyChecks: [{ policy: 'policy-deploy', result: 'pass' }],
+    processDefinitionId: DECISION_LIFECYCLE_PROCESS.id,
+  })
+}
+
+test('the native store writes a policy snapshot, process definition and audit trail with a decision', async () => {
+  const domain = openNativeDecisionDomain(
+    { principalId: PROPOSER, principalKind: 'human' },
+    { ...process.env, QUICKSILVER_NATIVE_DECISION_STORE_DIR: undefined },
+  )
+  const definition = await ensureDecisionProcess(domain)
+  assert.equal(definition.fields.kind, 'decision-process')
+  assert.equal(definition.fields.version, 1)
+
+  const policy = await domain.repository.put(domain.scope, {
+    id: 'policy-native-snapshot',
+    type: 'policy',
+    fields: { name: 'Snapshot policy', effect: 'allow', priority: 5, rules: { scope: 'deploy' }, capabilities: ['capability-native-snapshot'] },
+  })
+  await domain.repository.put(domain.scope, {
+    id: 'entity-native-founder',
+    type: 'entity',
+    fields: { kind: 'human', name: 'Founder', capabilities: ['capability-native-snapshot'] },
+  })
+  await domain.repository.put(domain.scope, {
+    id: 'capability-native-snapshot',
+    type: 'capability',
+    fields: { name: 'Deploy', baseRiskLevel: 1, reversible: true, entities: ['entity-native-founder'] },
+  })
+  const record = await domain.lifecycle.propose(domain.scope, {
+    id: 'decision-native-snapshot',
+    title: 'Native snapshot',
+    selectedAction: 'Deploy snapshot',
+    actorId: 'entity-native-founder',
+    capabilityId: 'capability-native-snapshot',
+    policyIds: [policy.id],
+    processDefinitionId: DECISION_LIFECYCLE_PROCESS.id,
+    policyChecks: [{ policy: policy.id, result: 'pass' }],
+  })
+  assert.match(String(record.fields.policySnapshotVersion), /^sha256:[0-9a-f]{64}$/)
+  const snapshot = record.fields.policySnapshot as Record<string, unknown>
+  assert.deepEqual(snapshot.revisions, [{ id: policy.id, revision: policy.updatedAt }])
+  assert.deepEqual(snapshot.checks, [{ policy: policy.id, result: 'pass' }])
+  assert.deepEqual(record.fields.process, {
+    id: DECISION_LIFECYCLE_PROCESS.id,
+    name: DECISION_LIFECYCLE_PROCESS.name,
+    version: DECISION_LIFECYCLE_PROCESS.version,
+  })
+  assert.equal((record.fields.audit as unknown[]).length, 1)
+})
+
+test('a kernel refusal refuses approval and records approval-refused in the native audit trail', async () => {
+  const value = await fixture(() => ({ authorized: false, recommendation: 'reject', reasons: ['policy denies deploy'] }))
+  const decision = await proposed(value)
+  await assert.rejects(
+    value.lifecycle.approve(value.scope, decision.id, { approvedBy: APPROVER, human: true }),
+    /kernel did not authorize/,
+  )
+  const stored = await value.repository.get(value.scope, 'decision', decision.id)
+  assert.equal(stored?.fields.status, 'proposed')
+  const audit = stored?.fields.audit as Array<{ event: string; detail?: string }>
+  assert.equal(audit.at(-1)?.event, 'approval-refused')
+  assert.match(audit.at(-1)?.detail ?? '', /policy denies deploy/)
+  assert.equal(stored?.fields.approvalRecord, undefined)
+})
+
+test('approval refuses a fingerprint that does not cover the stored action and policy snapshot', async () => {
+  const value = await fixture()
+  const decision = await proposed(value)
+  const current = expectedActionFingerprint(decision)
+  assert.notEqual(current, null)
+  await assert.rejects(
+    value.lifecycle.approve(value.scope, decision.id, {
+      approvedBy: APPROVER,
+      human: true,
+      expectedFingerprint: current!,
+      expectedPolicySnapshotVersion: 'sha256:different',
+    }),
+    /policy versions changed/,
+  )
+  const unapproved = await value.repository.get(value.scope, 'decision', decision.id)
+  assert.equal(unapproved?.fields.status, 'proposed')
+  assert.equal((unapproved?.fields.audit as unknown[]).length, 2)
+})
+
+test('execution refuses a changed decision and a mismatched approval fingerprint', async () => {
+  const value = await fixture()
+  const decision = await proposed(value)
+  const fingerprint = expectedActionFingerprint(decision)
+  const approved = await value.lifecycle.approve(value.scope, decision.id, {
+    approvedBy: APPROVER,
+    human: true,
+    expectedFingerprint: decisionActionFingerprint({
+      decisionId: decision.id,
+      selectedAction: String(decision.fields.selectedAction),
+      policySnapshotVersion: String(decision.fields.policySnapshotVersion),
+      riskLevel: 2,
+      requiredApproval: true,
+    }),
+  })
+  assert.equal(approved.fields.status, 'approved')
+  const approvalRecord = approved.fields.approvalRecord as Record<string, unknown>
+  assert.match(String(approvalRecord.actionFingerprint), /^sha256:[0-9a-f]{64}$/)
+
+  await assert.rejects(
+    value.lifecycle.execute(value.scope, decision.id, {
+      executedBy: EXECUTOR,
+      human: true,
+      expectedFingerprint: 'sha256:not-the-approval',
+    }),
+    /does not match the stored binding/,
+  )
+
+  // Change the action after approval. The stored approval no longer covers it.
+  await value.repository.put(value.scope, {
+    id: decision.id,
+    type: 'decision',
+    fields: { ...approved.fields, selectedAction: 'Set controller batch size to 900' },
+  })
+  await assert.rejects(
+    value.lifecycle.execute(value.scope, decision.id, { executedBy: EXECUTOR, human: true }),
+    /approval fingerprint no longer covers it/,
+  )
+  assert.ok(fingerprint !== null)
+})
+
+test('execution records the approved fingerprint, policy snapshot and outcome in the native store', async () => {
+  const value = await fixture()
+  const decision = await proposed(value)
+  await value.lifecycle.approve(value.scope, decision.id, {
+    approvedBy: APPROVER,
+    human: true,
+    expectedFingerprint: expectedActionFingerprint(decision)!,
+  })
+  const executed = await value.lifecycle.execute(value.scope, decision.id, {
+    executedBy: EXECUTOR,
+    human: true,
+  })
+  assert.equal(executed.fields.status, 'executed')
+  const audit = executed.fields.executionAudit as Record<string, unknown>
+  assert.equal(audit.executorId, EXECUTOR)
+  assert.equal(audit.policySnapshotVersion, decision.fields.policySnapshotVersion)
+  assert.match(String(audit.actionFingerprint), /^sha256:[0-9a-f]{64}$/)
+  assert.equal(audit.outcome, 'succeeded')
+  assert.ok(typeof audit.startedAt === 'string' && typeof audit.completedAt === 'string')
+})
+
+test('the default console actions and reads use the native store end to end', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'qs-native-decisions-'))
+  roots.push(root)
+  const env = { ...process.env, QUICKSILVER_NATIVE_DECISION_STORE_DIR: root, NODE_TEST_CONTEXT: '1' }
+  const domain = openNativeDecisionDomain({ principalId: PROPOSER, principalKind: 'human' }, env)
+  await ensureDecisionProcess(domain)
+  const fighter = await fixture()
+  for (const record of await fighter.repository.list(fighter.scope, 'entity')) {
+    await domain.repository.put(domain.scope, { id: record.id, type: 'entity', fields: record.fields })
+  }
+  for (const record of await fighter.repository.list(fighter.scope, 'capability')) {
+    await domain.repository.put(domain.scope, { id: record.id, type: 'capability', fields: record.fields })
+  }
+  for (const record of await fighter.repository.list(fighter.scope, 'policy')) {
+    await domain.repository.put(domain.scope, { id: record.id, type: 'policy', fields: record.fields })
+  }
+  for (const record of await fighter.repository.list(fighter.scope, 'evidence')) {
+    await domain.repository.put(domain.scope, { id: record.id, type: 'evidence', fields: record.fields })
+  }
+  const decision = await proposed({ ...fighter, repository: domain.repository, lifecycle: domain.lifecycle, scope: domain.scope }, 'decision-native-e2e')
+  const fingerprint = expectedActionFingerprint(decision)!
+  const approver = openNativeDecisionDomain({ principalId: APPROVER, principalKind: 'human' }, env)
+  const executor = openNativeDecisionDomain({ principalId: EXECUTOR, principalKind: 'human' }, env)
+
+  const approved = await applyNativeDecisionAction(approver, {
+    decisionId: decision.id,
+    action: 'approve',
+    comment: 'Reviewed the deploy plan.',
+    expectedActionFingerprint: fingerprint,
+  })
+  assert.equal(approved.fields.status, 'approved')
+  const executed = await executeNativeDecision(executor, decision.id)
+  assert.equal(executed.fields.status, 'executed')
+
+  const reads = nativeLocalCompanyReads({ principalId: PROPOSER, principalKind: 'human' })
+  // The local adapter opens its own domain from the environment.
+  process.env.QUICKSILVER_NATIVE_DECISION_STORE_DIR = root
+  try {
+    const list = await reads.listDecisions({ statuses: [], limit: 10 })
+    assert.equal(list.source, 'native')
+    assert.equal(list.decisions.some((row) => row.id === decision.id && row.status === 'executed'), true)
+    const detail = await reads.getDecision(decision.id, { id: PROPOSER })
+    assert.equal(detail?.source, 'native')
+    assert.equal(detail?.status, 'executed')
+    assert.match(String(detail?.approvalFingerprint), /^sha256:[0-9a-f]{64}$/)
+    assert.deepEqual(detail?.policyChecks, [{ policy: 'policy-deploy', result: 'pass' }])
+  } finally {
+    delete process.env.QUICKSILVER_NATIVE_DECISION_STORE_DIR
+  }
+})
+
+test('rollback is proposed natively by a different human and keeps the parent in rollback-proposed', async () => {
+  const value = await fixture()
+  const decision = await proposed(value)
+  await value.lifecycle.approve(value.scope, decision.id, {
+    approvedBy: APPROVER,
+    human: true,
+    expectedFingerprint: expectedActionFingerprint(decision)!,
+  })
+  await value.lifecycle.execute(value.scope, decision.id, { executedBy: EXECUTOR, human: true })
+  const rollback = await value.lifecycle.rollback(value.scope, decision.id, {
+    requestedBy: ROLLBACKER,
+    human: true,
+    reason: 'Downtime moved the wrong way after execution.',
+    deviation: { detected: true },
+  })
+  assert.equal(rollback.fields.kind, 'rollback')
+  assert.equal(rollback.fields.status, 'proposed')
+  const parent = await value.repository.get(value.scope, 'decision', decision.id)
+  assert.equal(parent?.fields.status, 'rollback-proposed')
+})
+
+test('the native domain refuses a rollback proposed by the approver (separation of duties intact)', async () => {
+  const value = await fixture()
+  const decision = await proposed(value)
+  await value.lifecycle.approve(value.scope, decision.id, {
+    approvedBy: APPROVER,
+    human: true,
+    expectedFingerprint: expectedActionFingerprint(decision)!,
+  })
+  await assert.rejects(
+    rollbackNativeDecision(
+      {
+        repository: value.repository,
+        lifecycle: value.lifecycle,
+        scope: { ...value.scope, principalId: APPROVER },
+        tenantId: TENANT,
+        soleOperator: false,
+      },
+      decision.id,
+      'Approver tried to roll back their own approval.',
+    ),
+    /cannot also request its rollback/,
+  )
+})

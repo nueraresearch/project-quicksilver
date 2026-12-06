@@ -11,13 +11,15 @@
  * decision, only after an observed deviation, and only by a different human.
  */
 
+import { createHash } from 'node:crypto'
+
 import { isPlainObject, refuse } from '../utils/refusal.ts'
 import type { OntologyRecord, TenantScope } from '../utils/types.ts'
 import { assertId, type OntologyRepository } from '../repository/index.ts'
 
 export type DecisionKind = 'plan' | 'rollback'
 
-export type DecisionStatus = 'proposed' | 'approved' | 'rejected' | 'executed' | 'rolled-back' | 'rollback-proposed'
+export type DecisionStatus = 'proposed' | 'approved' | 'rejected' | 'executed' | 'failed' | 'rolled-back' | 'rollback-proposed'
 
 export interface AuthorizationRequest {
   tenantId: string
@@ -42,6 +44,7 @@ export interface DecisionProposal {
   id: string
   title: string
   description?: string
+  selectedAction?: string
   actorId: string
   capabilityId: string
   objectiveId?: string
@@ -49,6 +52,12 @@ export interface DecisionProposal {
   policyIds?: string[]
   evidenceIds?: string[]
   kind?: DecisionKind
+  riskLevel?: number
+  requiredApproval?: boolean
+  /** Checked policy content recorded with the decision; the snapshot version is derived from the policy revisions. */
+  policyChecks?: unknown[]
+  policyResolutions?: unknown[]
+  processDefinitionId?: string
 }
 
 export interface Approval {
@@ -62,6 +71,10 @@ export interface Approval {
    * justification, which is stamped into the record as an override.
    */
   soleOperator?: boolean
+  /** The exact action fingerprint the approver reviewed; a mismatch refuses the approval. */
+  expectedFingerprint?: string
+  /** The policy snapshot the approver reviewed; a mismatch refuses the approval. */
+  expectedPolicySnapshotVersion?: string
 }
 
 export interface RollbackRequest {
@@ -80,6 +93,10 @@ export interface RejectionRequest {
 export interface ExecutionRequest {
   executedBy: string
   human?: boolean
+  /** The approval fingerprint the executor is acting under; a mismatch refuses execution. */
+  expectedFingerprint?: string
+  outcome?: 'succeeded' | 'failed'
+  startedAt?: string
 }
 
 export interface ObservationRequest {
@@ -92,6 +109,71 @@ export interface ObservationRequest {
 export interface ResumptionRequest {
   resumedBy: string
   human?: boolean
+}
+
+export interface EvidenceRequest {
+  requestedBy: string
+  human?: boolean
+  note: string
+}
+
+/** A structured decision process definition, stored as a native `workflow` record. */
+export interface DecisionProcessDefinition {
+  id: string
+  name: string
+  version: number
+  states: string[]
+  transitions: Array<{ id: string; from: string; to: string; actor: 'human' | 'system' }>
+}
+
+export interface DecisionActionFingerprintInput {
+  decisionId: string
+  selectedAction: string
+  policySnapshotVersion: string
+  riskLevel: number
+  requiredApproval: boolean
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (isPlainObject(value)) {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+/**
+ * The exact approval binding: action, policy snapshot, risk and approval
+ * requirement. Key order is fixed and shared with the console's
+ * `decision-fingerprint.ts`, so an approval granted through either path is
+ * accepted by the other.
+ */
+export function decisionActionFingerprint(input: DecisionActionFingerprintInput): string {
+  const canonical = JSON.stringify({
+    decisionId: input.decisionId,
+    selectedAction: input.selectedAction,
+    policySnapshotVersion: input.policySnapshotVersion,
+    riskLevel: input.riskLevel,
+    requiredApproval: input.requiredApproval,
+  })
+  return `sha256:${createHash('sha256').update(canonical, 'utf8').digest('hex')}`
+}
+
+function decisionFingerprint(record: OntologyRecord): string | undefined {
+  const snapshot = record.fields.policySnapshotVersion
+  const action = record.fields.selectedAction
+  if (typeof snapshot !== 'string' || typeof action !== 'string') return undefined
+  const riskLevel = typeof record.fields.riskLevel === 'number' ? record.fields.riskLevel : 0
+  return decisionActionFingerprint({
+    decisionId: record.id,
+    selectedAction: action,
+    policySnapshotVersion: snapshot,
+    riskLevel,
+    requiredApproval: record.fields.requiredApproval === true,
+  })
 }
 
 /** A self-approval needs at least this many characters of justification. */
@@ -144,6 +226,45 @@ export class DecisionLifecycle {
     this.authorize = deps.authorize
   }
 
+  /** Store a validated process definition; writing the same id and version is idempotent. */
+  async defineProcess(scope: TenantScope, definition: DecisionProcessDefinition): Promise<OntologyRecord> {
+    const id = assertId(definition.id, 'process definition id')
+    if (definition.name.trim() === '') refuse('invalid-input', 'A process definition needs a name.')
+    if (!Number.isInteger(definition.version) || definition.version < 1) refuse('invalid-input', 'A process definition version must be a positive integer.')
+    if (!Array.isArray(definition.states) || definition.states.length === 0 || definition.states.some((state) => typeof state !== 'string' || state.trim() === '')) {
+      refuse('invalid-input', 'A process definition needs non-empty state names.')
+    }
+    const states = new Set(definition.states)
+    for (const transition of definition.transitions) {
+      if (!states.has(transition.from) || !states.has(transition.to)) {
+        refuse('invalid-input', `Process transition ${transition.id} names an unknown state.`)
+      }
+      if (transition.actor !== 'human' && transition.actor !== 'system') refuse('invalid-input', `Process transition ${transition.id} has an unknown actor.`)
+    }
+    const existing = await this.repository.get(scope, 'workflow', `process-${id}`)
+    if (existing !== undefined) {
+      if (existing.fields.version !== definition.version) {
+        refuse('conflict', `Process definition ${id} already exists at version ${String(existing.fields.version)}.`)
+      }
+      return existing
+    }
+    return this.repository.put(scope, {
+      id: `process-${id}`,
+      type: 'workflow',
+      fields: {
+        kind: 'decision-process',
+        name: definition.name,
+        version: definition.version,
+        states: [...definition.states],
+        transitions: definition.transitions.map((transition) => ({ ...transition })),
+      },
+    })
+  }
+
+  async processDefinition(scope: TenantScope, id: string): Promise<OntologyRecord | undefined> {
+    return this.repository.get(scope, 'workflow', `process-${assertId(id, 'process definition id')}`)
+  }
+
   async propose(scope: TenantScope, proposal: DecisionProposal): Promise<OntologyRecord> {
     const id = assertId(proposal.id, 'decision id')
     const title = requiredText(proposal.title, 'A decision title')
@@ -167,15 +288,26 @@ export class DecisionLifecycle {
     if (workflowId !== undefined && (await this.repository.get(scope, 'workflow', workflowId)) === undefined) {
       refuse('unknown-record', `Workflow ${workflowId} is not in tenant ${scope.tenantId}.`)
     }
+    const policyRevisions: Array<{ id: string; revision: string }> = []
     for (const policyId of policyIds) {
-      if ((await this.repository.get(scope, 'policy', policyId)) === undefined) {
+      const policy = await this.repository.get(scope, 'policy', policyId)
+      if (policy === undefined) {
         refuse('unknown-record', `Policy ${policyId} is not in tenant ${scope.tenantId}.`)
       }
+      policyRevisions.push({ id: policyId, revision: policy.updatedAt })
     }
     for (const evidenceId of evidenceIds) {
       if ((await this.repository.get(scope, 'evidence', evidenceId)) === undefined) {
         refuse('unknown-record', `Evidence ${evidenceId} is not in tenant ${scope.tenantId}.`)
       }
+    }
+    const policySnapshotVersion = `sha256:${createHash('sha256').update(stableJson(policyRevisions), 'utf8').digest('hex')}`
+    const riskLevel = proposal.riskLevel ?? 0
+    if (!Number.isInteger(riskLevel) || riskLevel < 0 || riskLevel > 5) refuse('invalid-input', 'A proposal riskLevel must be an integer from 0 to 5.')
+    const processDefinitionId = proposal.processDefinitionId
+    const process = processDefinitionId === undefined ? undefined : await this.processDefinition(scope, processDefinitionId)
+    if (processDefinitionId !== undefined && process === undefined) {
+      refuse('unknown-record', `Process definition ${processDefinitionId} is not in tenant ${scope.tenantId}.`)
     }
 
     const at = this.repository.now().toISOString()
@@ -184,6 +316,20 @@ export class DecisionLifecycle {
       description: proposal.description ?? '',
       status: 'proposed' satisfies DecisionStatus,
       kind,
+      selectedAction: proposal.selectedAction ?? title,
+      riskLevel,
+      requiredApproval: proposal.requiredApproval ?? true,
+      policySnapshotVersion,
+      policySnapshot: {
+        version: policySnapshotVersion,
+        policyIds,
+        revisions: policyRevisions,
+        ...(proposal.policyChecks === undefined ? {} : { checks: proposal.policyChecks }),
+        ...(proposal.policyResolutions === undefined ? {} : { resolutions: proposal.policyResolutions }),
+      },
+      ...(process === undefined
+        ? {}
+        : { process: { id: processDefinitionId, name: process.fields.name, version: process.fields.version } }),
       proposal: {
         actorId,
         capabilityId,
@@ -210,6 +356,24 @@ export class DecisionLifecycle {
     if (status !== 'proposed') refuse('conflict', `Decision ${decision.id} is ${status}; only a proposed decision can be approved.`)
 
     const approverId = assertId(requiredText(approval.approvedBy, 'An approver id'), 'approver id')
+    const currentFingerprint = decisionFingerprint(decision)
+    if (approval.expectedFingerprint !== undefined && approval.expectedFingerprint !== currentFingerprint) {
+      await this.appendAudit(scope, decision, {
+        event: 'approval-refused',
+        actorId: approverId,
+        detail: 'the reviewed action fingerprint does not match the stored decision',
+      })
+      refuse('conflict', 'This action or policy snapshot differs from the version that was reviewed. Reload the decision before approving.')
+    }
+    const snapshotVersion = stringField(decision, 'policySnapshotVersion')
+    if (approval.expectedPolicySnapshotVersion !== undefined && approval.expectedPolicySnapshotVersion !== snapshotVersion) {
+      await this.appendAudit(scope, decision, {
+        event: 'approval-refused',
+        actorId: approverId,
+        detail: 'the reviewed policy snapshot does not match the stored decision',
+      })
+      refuse('conflict', 'The policy versions changed or were not recorded for this decision. Request a fresh plan.')
+    }
     await this.requireHuman(scope, approverId)
     if (approval.human !== true) {
       refuse('unauthorized', 'An approval must be marked as coming from a verified human principal.')
@@ -253,6 +417,13 @@ export class DecisionLifecycle {
     }
 
     const at = this.repository.now().toISOString()
+    const actionFingerprint = currentFingerprint ?? decisionActionFingerprint({
+      decisionId: decision.id,
+      selectedAction: stringField(decision, 'selectedAction') ?? decision.id,
+      policySnapshotVersion: snapshotVersion ?? '',
+      riskLevel: typeof decision.fields.riskLevel === 'number' ? decision.fields.riskLevel : 0,
+      requiredApproval: decision.fields.requiredApproval === true,
+    })
     const fields: OntologyRecord['fields'] = {
       ...decision.fields,
       status: 'approved' satisfies DecisionStatus,
@@ -262,6 +433,14 @@ export class DecisionLifecycle {
         approvedBy: approverId,
         ...(justification === '' ? {} : { justification }),
         ...(selfApproval ? { override: 'sole-operator' } : {}),
+      },
+      approvalRecord: {
+        id: `approval-${decision.id}-${at}`,
+        actionFingerprint,
+        policySnapshotVersion: snapshotVersion ?? null,
+        supervisorId: approverId,
+        grantedAt: at,
+        ...(selfApproval ? { soleOperatorOverride: true, justification } : {}),
       },
       authorization: {
         at,
@@ -411,7 +590,33 @@ export class DecisionLifecycle {
     await this.requireHuman(scope, executedBy)
     if (request.human !== true) refuse('unauthorized', 'An execution must be recorded by a verified human principal.')
 
+    const approvalRecord = isPlainObject(decision.fields.approvalRecord) ? decision.fields.approvalRecord : undefined
+    const boundFingerprint = typeof approvalRecord?.actionFingerprint === 'string' ? approvalRecord.actionFingerprint : undefined
+    if (decision.fields.requiredApproval === true && boundFingerprint === undefined) {
+      refuse('conflict', `Decision ${decision.id} has no approval fingerprint bound to this exact action and policy snapshot.`)
+    }
+    const liveFingerprint = decisionFingerprint(decision)
+    if (boundFingerprint !== undefined && liveFingerprint !== undefined && boundFingerprint !== liveFingerprint) {
+      refuse('conflict', `Decision ${decision.id} changed after approval; the approval fingerprint no longer covers it.`)
+    }
+    if (request.expectedFingerprint !== undefined && request.expectedFingerprint !== boundFingerprint) {
+      refuse('conflict', `The approval fingerprint presented for decision ${decision.id} does not match the stored binding.`)
+    }
+    const outcome = request.outcome ?? 'succeeded'
+    if (outcome !== 'succeeded' && outcome !== 'failed') refuse('invalid-input', 'An execution outcome must be succeeded or failed.')
+
     const at = this.repository.now().toISOString()
+    const startedAt = request.startedAt ?? at
+    const executionAudit = {
+      executionId: `execution-${decision.id}-${at}`,
+      ...(typeof approvalRecord?.id === 'string' ? { approvalId: approvalRecord.id } : {}),
+      actionFingerprint: boundFingerprint ?? null,
+      policySnapshotVersion: stringField(decision, 'policySnapshotVersion') ?? null,
+      executorId: executedBy,
+      startedAt,
+      completedAt: at,
+      outcome,
+    }
     const parentId = stringField(decision, 'rollbackOf')
     if (stringField(decision, 'kind') === 'rollback') {
       if (parentId === undefined) refuse('invalid-input', `Rollback decision ${decision.id} names no decision to roll back.`)
@@ -441,12 +646,44 @@ export class DecisionLifecycle {
       type: 'decision',
       fields: {
         ...decision.fields,
-        status: 'executed' satisfies DecisionStatus,
+        status: (outcome === 'succeeded' ? 'executed' : 'failed') satisfies DecisionStatus,
         executedBy,
         executedAt: at,
+        executionAudit,
         audit: [
           ...auditTrail(decision),
-          { at, event: 'executed', actorId: executedBy, status: 'executed' } satisfies AuditEntry,
+          {
+            at,
+            event: outcome === 'succeeded' ? 'executed' : 'execution-failed',
+            actorId: executedBy,
+            status: outcome === 'succeeded' ? 'executed' : 'failed',
+            detail: outcome === 'succeeded' ? undefined : 'the execution recorded a failed outcome',
+          } satisfies AuditEntry,
+        ],
+      },
+    })
+  }
+
+  /** Record a request for more evidence without changing the decision status. */
+  async requestEvidence(scope: TenantScope, decisionId: string, request: EvidenceRequest): Promise<OntologyRecord> {
+    const decision = await this.requireDecision(scope, decisionId)
+    const status = stringField(decision, 'status') ?? 'unknown'
+    if (status !== 'proposed' && status !== 'awaiting-approval') {
+      refuse('conflict', `Decision ${decision.id} is ${status}; only a decision awaiting approval can be asked for evidence.`)
+    }
+    const requestedBy = assertId(requiredText(request.requestedBy, 'A requester id'), 'requester id')
+    await this.requireHuman(scope, requestedBy)
+    if (request.human !== true) refuse('unauthorized', 'An evidence request must be recorded by a verified human principal.')
+    const note = requiredText(request.note, 'An evidence request note')
+    const at = this.repository.now().toISOString()
+    return this.repository.put(scope, {
+      id: decision.id,
+      type: 'decision',
+      fields: {
+        ...decision.fields,
+        audit: [
+          ...auditTrail(decision),
+          { at, event: 'evidence-requested', actorId: requestedBy, status, detail: note } satisfies AuditEntry,
         ],
       },
     })

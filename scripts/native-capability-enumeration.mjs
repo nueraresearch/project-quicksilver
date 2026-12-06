@@ -27,13 +27,14 @@ import { createReport, labelWithin, listDocs, loadMatrix, parseTargets } from '.
 
 /** The three clause markers the sentence is documented to carry. */
 const ANCHOR = 'A blocked gate is the expected state today:'
-const NATIVE_MARK = 'is the only native core row,'
+const NATIVE_MARK = 'are the native core rows,'
 const PARTIAL_MARK = 'are partial, and'
 const ABSENT_MARK = 'are absent.'
 
 /** How the sentence names each row. One phrase may name a group of rows. */
 const NAMED = [
   { phrase: 'local BYO-model planning', ids: ['inference.local-planning'] },
+  { phrase: 'the native decision store', ids: ['content.decisions'] },
   { phrase: 'the ontology scaffold', ids: ['content.ontology'] },
   { phrase: 'tenant-scoped query contracts', ids: ['content.query.tenant'] },
   { phrase: 'API response contracts', ids: ['content.api-response-contract'] },
@@ -43,7 +44,6 @@ const NAMED = [
   {
     phrase: 'the remaining Sanity content capabilities',
     ids: [
-      'content.decisions',
       'content.agent-catalog',
       'content.workflow-publication',
       'content.chat-inbox',

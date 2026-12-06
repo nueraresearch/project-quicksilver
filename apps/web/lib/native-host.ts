@@ -2,11 +2,12 @@
  * The console's read source, and the client it uses for the native Quicksilver
  * host.
  *
- * Read paths choose exactly one source. When the native host is configured the
- * console reads it over HTTP and never falls back to Sanity: a half-configured
- * or unreachable host is an error the page shows, not a reason to quietly read
- * a different dataset. With neither variable set, the existing Sanity read
- * paths stay in place and the UI labels them as Sanity-backed.
+ * Read paths choose exactly one source. The native store is the default: with
+ * no host configured the console opens the same tenant repository the host
+ * serves, in process. When the native host is configured the console reads it
+ * over HTTP and never falls back to Sanity: a half-configured or unreachable
+ * host is an error the page shows, not a reason to quietly read a different
+ * dataset. Sanity is used only when it is named explicitly.
  *
  * Every host request carries a short-lived assertion for the person the console
  * already authenticated, never one shared service token. That is what makes
@@ -54,6 +55,7 @@ export interface NativeHostConfig {
 
 export type ReadSource =
   | { kind: 'native'; config: NativeHostConfig }
+  | { kind: 'native-local' }
   | { kind: 'sanity' }
   | { kind: 'invalid'; error: string }
 
@@ -63,7 +65,13 @@ export function readSource(env: Readonly<Record<string, string | undefined>> = p
   const assertionKey = env[NATIVE_HOST_ASSERTION_KEY_ENV]?.trim() ?? ''
   const legacyToken = env.QUICKSILVER_NATIVE_API_TOKEN?.trim() ?? ''
 
-  if (url === '' && assertionKey === '' && legacyToken === '') return { kind: 'sanity' }
+  // Sanity is never a fallback. It is selected by name, or by the Sanity-mock
+  // harness the existing route tests use.
+  if (env.QUICKSILVER_READ_SOURCE?.trim().toLowerCase() === 'sanity' || env.QS_SANITY_MOCK === '1') {
+    return { kind: 'sanity' }
+  }
+
+  if (url === '' && assertionKey === '' && legacyToken === '') return { kind: 'native-local' }
 
   if (url === '' || assertionKey === '') {
     const detail = legacyToken !== '' && assertionKey === ''

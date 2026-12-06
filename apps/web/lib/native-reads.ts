@@ -11,6 +11,7 @@
  * Sanity-only surface for decision detail, not values to invent.
  */
 import { nativeGet, type NativeHostSettings } from './native-host.ts'
+import { decisionActionFingerprint } from './decision-fingerprint.ts'
 import { capRows } from './list-bounds.ts'
 import { ENTITY_DIRECTORY_LIMIT } from './entity-directory.ts'
 import type { CapabilityRow, Company, DecisionDetail, DecisionList, DecisionRow, EntityRow } from './company-model.ts'
@@ -65,10 +66,9 @@ export function toDecisionRow(record: unknown): DecisionRow {
   return {
     id: recordId(record),
     title: text(fields.title) ?? text(fields.description) ?? 'Untitled decision',
-    action: text(proposal.description),
+    action: text(fields.selectedAction) ?? text(proposal.description),
     status,
-    // Native decision records do not store the kernel's risk arithmetic yet.
-    riskLevel: null,
+    riskLevel: typeof fields.riskLevel === 'number' && Number.isFinite(fields.riskLevel) ? fields.riskLevel : null,
     requiredApproval,
     safetyDecision: recommendation,
     requestedBy: text(fields.proposedBy),
@@ -80,13 +80,29 @@ export function toDecisionRow(record: unknown): DecisionRow {
 /** One decision record as the console's detail body. */
 export function toDecisionDetail(record: unknown, viewerId: string, soleOperator = false): DecisionDetail {
   const { outer, fields, proposal, status, recommendation, requiredApproval } = decisionFacts(record)
+  const snapshot = asRecord(fields.policySnapshot)
+  const selectedAction = text(fields.selectedAction) ?? text(proposal.description) ?? text(fields.description)
+  const policySnapshotVersion = text(fields.policySnapshotVersion)
+  const riskLevel = typeof fields.riskLevel === 'number' && Number.isFinite(fields.riskLevel) ? fields.riskLevel : null
+  const fingerprint = selectedAction !== null && policySnapshotVersion !== null
+    ? decisionActionFingerprint({
+        decisionId: recordId(record),
+        selectedAction,
+        policySnapshotVersion,
+        riskLevel: riskLevel ?? 0,
+        requiredApproval: fields.requiredApproval === true,
+      })
+    : null
+  const process = asRecord(fields.process)
+  const audit = Array.isArray(fields.audit) ? fields.audit : []
+  const approvalRecord = asRecord(fields.approvalRecord)
   return {
     id: recordId(record),
     question: text(fields.title),
-    selectedAction: text(proposal.description) ?? text(fields.description),
+    selectedAction,
     reasoningSummary: text(fields.description),
     constraints: null,
-    riskLevel: null,
+    riskLevel,
     requiredApproval,
     status,
     safetyDecision: recommendation,
@@ -95,20 +111,35 @@ export function toDecisionDetail(record: unknown, viewerId: string, soleOperator
     actorId: text(proposal.actorId),
     approvedByName: text(asRecord(fields.approval).approvedBy),
     createdAt: text(outer.createdAt),
-    executedAt: null,
+    executedAt: text(fields.executedAt),
     kind: text(fields.kind),
-    observedDeviation: null,
-    policyChecks: null,
-    policyResolutions: null,
+    observedDeviation: fields.deviation ?? null,
+    policyChecks: Array.isArray(snapshot.checks) ? snapshot.checks : null,
+    policyResolutions: Array.isArray(snapshot.resolutions) ? snapshot.resolutions : null,
     evidenceTitles: null,
     reviewerNotes: null,
     evaluation: null,
     why: null,
-    processName: null,
-    processVersion: null,
-    processHistory: null,
-    approvalFingerprint: null,
+    processName: text(process.name),
+    processVersion: typeof process.version === 'number' ? String(process.version) : null,
+    processHistory: audit.length === 0
+      ? null
+      : audit.map((entry) => {
+          const item = asRecord(entry)
+          return {
+            transitionId: text(item.event),
+            from: null,
+            to: text(item.status),
+            actorId: text(item.actorId),
+            actorType: 'human',
+            at: text(item.at),
+            detail: text(item.detail),
+          }
+        }),
+    approvalFingerprint: fingerprint,
     policyChanged: false,
+    approvalRecordFingerprint: text(approvalRecord.actionFingerprint),
+    executionAudit: fields.executionAudit ?? null,
     // The host decides this from its own configuration, so the console never
     // infers who may approve on its own.
     viewer: { id: viewerId, soleOperator },

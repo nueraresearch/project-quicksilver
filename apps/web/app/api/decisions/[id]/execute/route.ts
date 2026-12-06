@@ -35,6 +35,8 @@ import { safeErrorName } from '@/lib/safe-log'
 import { getSanityClient } from '@/lib/sanity-client'
 import { authorizeDecisionRoute, currentPolicySnapshotVersion, evaluateDecisionExecutionGate, type DecisionApprovalRecord } from '@/lib/nqc-approval'
 import { takeWebRateLimit } from '@/lib/route-guard'
+import { decisionStorageSource, executeNativeDecision, openNativeDecisionDomain } from '@/lib/native-decision-store'
+import { nativeDecisionRefusal } from '@/lib/native-decision-http'
 import { z } from 'zod'
 import { authorizeTransition } from '@quicksilver/kernel'
 import { developmentFlagEnabled } from '@quicksilver/kernel/production-flags'
@@ -164,6 +166,24 @@ export async function POST(
   const inject = parsedBody.data?.inject
   if (inject && !faultInjectionAllowed()) {
     return NextResponse.json({ error: 'Fault injection is disabled (QUICKSILVER_ALLOW_FAULT_INJECTION is not on, or NODE_ENV is production).', code: 'forbidden' }, { status: 403 })
+  }
+
+  if (decisionStorageSource() === 'native') {
+    const domain = openNativeDecisionDomain({ principalId: executor.principalId, principalKind: 'human' })
+    try {
+      const outcome = inject === 'failure' ? 'failed' : 'succeeded'
+      const record = await executeNativeDecision(domain, id, { outcome })
+      return NextResponse.json({
+        decisionId: id,
+        status: record.fields.status,
+        outcome: { outcome, executionAudit: record.fields.executionAudit },
+        faultInjection: inject ?? null,
+        at: record.updatedAt,
+        source: 'native',
+      })
+    } catch (error) {
+      return nativeDecisionRefusal(error)
+    }
   }
 
   if (!process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {

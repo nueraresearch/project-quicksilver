@@ -25,14 +25,15 @@ test('editing the exported decision breaks the digest, and key order does not ch
   assert.equal(canonicalJson({ b: 1, a: [2, { d: 1, c: 2 }] }), canonicalJson({ a: [2, { c: 2, d: 1 }], b: 1 }))
 })
 
-test('exporting needs audit:read and the page and the export share one query', () => {
+test('exporting needs audit:read and the page and the export share one read seam', () => {
   assert.deepEqual(WEB_ROUTE_ACCESS['decisions/audit'].permissions, ['audit:read'])
-  // The page reads through the Sanity adapter, so that adapter and the export must share
-  // one query: a decision shown on the page and one exported must not drift apart.
+  // The export goes through the same source the page reads, so a decision shown
+  // on the page and one exported cannot come from different stores.
   const reads = readFileSync(new URL('../lib/sanity-company-reads.ts', import.meta.url), 'utf8')
   const audit = readFileSync(new URL('../app/api/decisions/[id]/audit/route.ts', import.meta.url), 'utf8')
   assert.match(reads, /DECISION_DETAIL_QUERY/)
-  assert.match(audit, /DECISION_DETAIL_QUERY/)
+  assert.match(audit, /companyModelReads/)
+  assert.equal(audit.includes('sanity-client'), false)
   assert.match(audit, /content-disposition/)
   assert.doesNotMatch(audit, /\.(create|createOrReplace|patch|delete)\(/)
 })

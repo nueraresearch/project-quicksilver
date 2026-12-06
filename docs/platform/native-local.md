@@ -92,11 +92,11 @@ Exit codes: `0` the removal gate passes; `1` blocked, with each non-native core
 capability and its gap printed; `2` the matrix itself is missing, empty,
 malformed, references a missing evidence path, or claims `native` without a
 test as evidence. A blocked gate is the expected state today: local BYO-model
-planning is the only native core row, the ontology scaffold, tenant-scoped query
-contracts, API response contracts, tenant isolation, SMTP submission and the
-migration rehearsal harness are partial, and the remaining Sanity content
-capabilities, local identity, model provisioning, inbound email, STARTTLS
-submission and live native delivery are absent.
+planning and the native decision store are the native core rows, the ontology
+scaffold, tenant-scoped query contracts, API response contracts, tenant
+isolation, SMTP submission and the migration rehearsal harness are partial, and
+the remaining Sanity content capabilities, local identity, model provisioning,
+inbound email, STARTTLS submission and live native delivery are absent.
 Sanity, OIDC and Resend stay required for those features; removing any of them
 before its rows are native would violate the gate and R1.
 
