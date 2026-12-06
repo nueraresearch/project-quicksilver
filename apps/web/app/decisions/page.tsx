@@ -11,7 +11,7 @@ import { signInPageHref } from '@/lib/session-control'
 import { riskLabel, riskTone } from '@/lib/risk-words'
 
 interface Row { id: string; title: string; action: string | null; status: string; riskLevel: number | null; requiredApproval: boolean; requestedBy: string | null; createdAt: string | null; kind: string | null }
-interface ListBody { observedAt: string; hasMore: boolean; counts: Record<string, number>; decisions: Row[] }
+interface ListBody { observedAt: string; hasMore: boolean; counts: Record<string, number>; decisions: Row[]; source?: 'sanity' | 'native' }
 
 const TABS = [
   { key: 'needs', label: 'Needs a decision', statuses: ['awaiting-approval', 'proposed', 'rollback-proposed'] },
@@ -50,6 +50,9 @@ function Decisions() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [checkedAt, setCheckedAt] = useState<string | null>(null)
+  // Which dataset answered. `native` means the Quicksilver host served these
+  // records; `sanity` is the labelled legacy read path, not a silent fallback.
+  const [source, setSource] = useState<'sanity' | 'native' | null>(null)
 
   useEffect(() => { void resolveConsoleAccess(undefined, undefined, { withWhoami: true }).then(setAccess) }, [])
 
@@ -69,6 +72,7 @@ function Decisions() {
       setCounts(list.counts)
       setHasMore(list.hasMore)
       setCheckedAt(list.observedAt)
+      setSource(list.source ?? 'sanity')
       setError(null)
     } catch {
       setError('Could not reach the server.')
@@ -102,6 +106,14 @@ function Decisions() {
         <h1>Decisions</h1>
         <p className="qs-page-heading__summary">What Quicksilver proposed, what is waiting for you, and what happened. Open a decision to read why, then approve, reject or run it.</p>
       </header>
+
+      {source && (
+        <p className="qs-helper" role="status" data-source={source}>
+          {source === 'native'
+            ? 'Reading from the native Quicksilver host. Decision actions, policy snapshots and risk arithmetic are still Sanity-only and are labelled where they apply.'
+            : 'Reading from Sanity: QUICKSILVER_NATIVE_API_URL and QUICKSILVER_NATIVE_ASSERTION_KEY are not configured on the console.'}
+        </p>
+      )}
 
       {access && !access.signedIn ? (
         <section className="qs-panel" aria-labelledby="decisions-signin">

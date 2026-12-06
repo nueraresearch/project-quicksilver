@@ -22,7 +22,7 @@ for (const name of ['.env', '.env.local']) {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  transpilePackages: ['@quicksilver/kernel', '@quicksilver/agent'],
+  transpilePackages: ['@quicksilver/kernel', '@quicksilver/agent', '@quicksilver/strapi-plugin-quicksilver'],
   // Planning moved into the chat. Old links and bookmarks go to the decisions they created.
   async redirects() {
     return [{ source: '/planning', destination: '/decisions', permanent: false }]

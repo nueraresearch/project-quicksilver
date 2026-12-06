@@ -27,9 +27,11 @@ test('editing the exported decision breaks the digest, and key order does not ch
 
 test('exporting needs audit:read and the page and the export share one query', () => {
   assert.deepEqual(WEB_ROUTE_ACCESS['decisions/audit'].permissions, ['audit:read'])
-  const detail = readFileSync(new URL('../app/api/decisions/[id]/route.ts', import.meta.url), 'utf8')
+  // The page reads through the Sanity adapter, so that adapter and the export must share
+  // one query: a decision shown on the page and one exported must not drift apart.
+  const reads = readFileSync(new URL('../lib/sanity-company-reads.ts', import.meta.url), 'utf8')
   const audit = readFileSync(new URL('../app/api/decisions/[id]/audit/route.ts', import.meta.url), 'utf8')
-  assert.match(detail, /DECISION_DETAIL_QUERY/)
+  assert.match(reads, /DECISION_DETAIL_QUERY/)
   assert.match(audit, /DECISION_DETAIL_QUERY/)
   assert.match(audit, /content-disposition/)
   assert.doesNotMatch(audit, /\.(create|createOrReplace|patch|delete)\(/)

@@ -268,3 +268,28 @@ test('a page that needs permissions asks who a pasted token belongs to; a reject
   const offline = await resolveConsoleAccess(async () => { throw new Error('offline') }, accessStorage('tok'), { withWhoami: true })
   assert.deepEqual(offline, { token: 'tok', signedIn: true, whoami: null })
 })
+
+test('the decision list query carries the console token in the parameter order the page builds', () => {
+  for (const url of [
+    '/api/decisions',
+    '/api/decisions?limit=25',
+    '/api/decisions?status=proposed&limit=25',
+    // What the page sends: limit first, the status list percent-encoded, and a before cursor on the next page.
+    '/api/decisions?limit=25&status=awaiting-approval%2Cproposed%2Crollback-proposed',
+    '/api/decisions?limit=25&status=awaiting-approval%2Cproposed%2Crollback-proposed&before=2026-09-01T00%3A00%3A00.000Z',
+  ]) {
+    assert.equal(mayCarryConsoleToken(url), true, url)
+    assert.equal(consoleHeaders(url, 'tok').authorization, 'Bearer tok', url)
+  }
+  for (const url of [
+    '/api/decisions?limit=25&other=1',
+    '/api/decisions?limit=abc',
+    '/api/decisions?limit=250',
+    '/api/decisions?status=proposed%2Capproved%2Cexecuted%2Cfailed%2Crejected&limit=25',
+    '/api/decisions?limit=25&before=',
+    'https://evil.example/api/decisions?limit=25',
+    '//evil.example/api/decisions?limit=25',
+  ]) {
+    assert.equal(mayCarryConsoleToken(url), false, url)
+  }
+})

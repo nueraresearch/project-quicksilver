@@ -62,8 +62,11 @@ test('after an action the detail, the list and the shared needs-you list are ref
 
 test('the list route takes up to four statuses, a page boundary and returns counts and whether there is more; both routes only read', () => {
   assert.match(list, /statuses\.length > 4/)
-  assert.match(list, /hasMore/)
-  assert.match(list, /counts/)
+  assert.match(list, /listDecisions\(/)
+  // The page boundary and the per-status counts are computed by the source adapter.
+  const adapter = read('../lib/sanity-company-reads.ts')
+  assert.match(adapter, /hasMore/)
+  assert.match(adapter, /counts/)
   for (const source of [list, one]) {
     assert.equal(/getSanityClient\('write'\)/.test(source), false)
     assert.equal(/export async function (POST|PUT|PATCH|DELETE)/.test(source), false)
@@ -71,9 +74,15 @@ test('the list route takes up to four statuses, a page boundary and returns coun
 })
 
 test('the detail route returns what an approval covers and whether policy moved, computed the way the approve route does, plus whether the viewer is the sole operator', () => {
-  assert.match(one, /currentPolicySnapshotVersion/)
-  assert.match(one, /decisionActionFingerprint/)
-  assert.match(one, /viewer: \{ id: caller\.principalId, soleOperator:/)
+  // The route reads through the seam; the policy recheck and fingerprint live in the
+  // Sanity adapter, which is where the decision document actually comes from.
+  assert.match(one, /companyModelReads/)
+  assert.match(one, /getDecision\(id, \{ id: caller\.principalId \}\)/)
+
+  const adapter = read('../lib/sanity-company-reads.ts')
+  assert.match(adapter, /currentPolicySnapshotVersion/)
+  assert.match(adapter, /decisionActionFingerprint/)
+  assert.match(adapter, /viewer: \{ id: viewer\.id, soleOperator: soleOperatorId\(\)\?\.trim\(\) === viewer\.id \}/)
 })
 
 test('the chat says before you type that Plan needs a permission you lack, and the plan card is disabled with the reason', () => {

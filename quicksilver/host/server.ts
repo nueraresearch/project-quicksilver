@@ -1,0 +1,537 @@
+/**
+ * The local native host.
+ *
+ * It registers the plugin's content types, then serves the tenant-scoped
+ * repository over HTTP with bearer authentication. The tenant and principal
+ * come from the matched token, never from the request, so a caller cannot act
+ * in another tenant by asking.
+ *
+ * Approval is refused unless the host is given a kernel authorization adapter.
+ * That adapter is the only thing that can permit an approval; the host never
+ * authorizes by itself.
+ *
+ * This is not a Strapi server and does not claim to be one. It is the first
+ * self-hosted surface over the native module, bound to loopback by default.
+ */
+
+import { createHash } from 'node:crypto'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+
+import { isPlainObject, QuicksilverRefusal, refuse, type RefusalCode } from '../utils/refusal.ts'
+import type { OntologyRecord, OntologyType, TenantScope } from '../utils/types.ts'
+import { FileStore, TenantRepository, type OntologyRepository } from '../repository/index.ts'
+import { DecisionLifecycle, type AuthorizeFn } from '../engine/decisionLifecycle.ts'
+import { CONTEXT_ORDER, buildContextForTenant, type ContextType } from '../context/contextBuilder.ts'
+import {
+  getCapabilityGraph,
+  getDecisionHistory,
+  getEvidenceForMetric,
+  getObjectiveTree,
+  getWorkflowDAG,
+} from '../query/ontology.ts'
+import {
+  DEFAULT_MAX_BODY_BYTES,
+  DEFAULT_NATIVE_HOST,
+  DEFAULT_NATIVE_PORT,
+  parseNativeHostConfig,
+  type NativeHostConfig,
+} from './config.ts'
+import { authenticate, type AuthenticatedPrincipal } from './auth.ts'
+import { registerPluginContentTypes, type RegisteredContentType } from './plugin.ts'
+
+export interface NativeHostOptions {
+  config: unknown
+  /** Defaults to a file store under `config.dataDir`. */
+  repository?: OntologyRepository
+  /** The kernel port. Without it, approval routes answer 501. */
+  authorize?: AuthorizeFn
+}
+
+export interface NativeHost {
+  server: Server
+  contentTypes: RegisteredContentType[]
+  listen(port?: number, host?: string): Promise<{ port: number; url: string }>
+  close(): Promise<void>
+}
+
+const STATUS_BY_CODE: Record<RefusalCode, number> = {
+  'invalid-input': 400,
+  'invalid-graph': 400,
+  'invalid-workflow': 400,
+  'payload-too-large': 413,
+  'tenant-mismatch': 403,
+  unauthorized: 403,
+  'separation-of-duties': 403,
+  'unknown-record': 404,
+  conflict: 409,
+  'store-failure': 503,
+}
+
+function send(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  const payload = JSON.stringify(body)
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength(payload),
+    ...headers,
+  })
+  response.end(payload)
+}
+
+function fail(response: ServerResponse, status: number, code: string, message: string, headers: Record<string, string> = {}): void {
+  send(response, status, { error: message, code }, headers)
+}
+
+function methodNotAllowed(response: ServerResponse, allow: string[]): void {
+  fail(response, 405, 'method-not-allowed', `Allowed methods: ${allow.join(', ')}.`, { allow: allow.join(', ') })
+}
+
+function tenantScope(principal: AuthenticatedPrincipal): TenantScope {
+  return { tenantId: principal.tenantId, principalId: principal.principalId }
+}
+
+function queryParam(url: URL, name: string): string | undefined {
+  const value = url.searchParams.get(name)
+  return value === null || value === '' ? undefined : value
+}
+
+/** The statuses the console groups decisions by; counts always report all of them. */
+const DECISION_LIST_STATUSES = [
+  'proposed',
+  'awaiting-approval',
+  'approved',
+  'executed',
+  'failed',
+  'rejected',
+  'rollback-proposed',
+  'rolled-back',
+] as const
+
+type DecisionListStatus = (typeof DECISION_LIST_STATUSES)[number]
+
+function decisionStatusOf(record: OntologyRecord): string {
+  const value = record.fields.status
+  return typeof value === 'string' && value !== '' ? value : 'proposed'
+}
+
+/**
+ * A record revision is the digest of its id, type and fields. It is derived, not
+ * stored, so every writer agrees on it without a counter to coordinate.
+ */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (isPlainObject(value)) {
+    const entries = Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
+    return `{${entries.join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+function recordRev(record: OntologyRecord): string {
+  return createHash('sha256').update(stableJson({ id: record.id, type: record.type, fields: record.fields }), 'utf8').digest('hex')
+}
+
+function headerValue(request: IncomingMessage, name: string): string | undefined {
+  const raw = request.headers[name]
+  return Array.isArray(raw) ? raw[0] : raw
+}
+
+/** An idempotency key is scoped to one decision and kept with it. */
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/
+const IDEMPOTENCY_KEYS_KEPT = 20
+
+async function readBody(request: IncomingMessage, maxBytes: number): Promise<string> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of request) {
+    const buffer = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+    size += buffer.length
+    if (size > maxBytes) refuse('payload-too-large', `The request body exceeds ${maxBytes} bytes.`)
+    chunks.push(buffer)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+async function readJson(request: IncomingMessage, maxBytes: number, allowEmpty = false): Promise<unknown> {
+  const text = await readBody(request, maxBytes)
+  if (text.trim() === '') {
+    if (allowEmpty) return {}
+    refuse('invalid-input', 'A JSON body is required.')
+  }
+  try {
+    return JSON.parse(text)
+  } catch {
+    refuse('invalid-input', 'The request body is not valid JSON.')
+  }
+}
+
+export function createNativeHost(options: NativeHostOptions): NativeHost {
+  const config: NativeHostConfig = parseNativeHostConfig(options.config)
+  const repository: OntologyRepository = options.repository ?? new TenantRepository(new FileStore(config.dataDir))
+  const contentTypes = registerPluginContentTypes()
+  const maxBodyBytes = config.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+  const allowedTenants = [...new Set(config.tokens.map((token) => token.tenantId))]
+  const soleOperatorId = config.soleOperatorId
+  const lifecycle = new DecisionLifecycle({
+    repository,
+    authorize:
+      options.authorize ?? (() => refuse('unauthorized', 'No kernel authorization adapter is configured.')),
+  })
+
+  /**
+   * Run one decision transition with the two protections every writer needs:
+   * an optional `If-Match` revision check against lost updates, and an optional
+   * `Idempotency-Key` so a retry after a dropped response does not repeat it.
+   * The key is recorded on the decision itself; a replay returns the current
+   * record without calling the lifecycle again.
+   */
+  async function runTransition(
+    request: IncomingMessage,
+    response: ServerResponse,
+    scope: TenantScope,
+    decisionId: string,
+    run: () => Promise<OntologyRecord>,
+  ): Promise<void> {
+    const key = headerValue(request, 'idempotency-key')
+    if (key !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(key)) {
+      refuse('invalid-input', 'Idempotency-Key must be 8-128 characters of letters, digits, ".", "_", ":" or "-".')
+    }
+
+    const existing = await repository.get(scope, 'decision', decisionId)
+    if (existing !== undefined) {
+      if (key !== undefined) {
+        const recorded = isPlainObject(existing.fields.idempotency) ? existing.fields.idempotency : {}
+        if (Object.prototype.hasOwnProperty.call(recorded, key)) {
+          request.resume()
+          return send(response, 200, { decision: existing, rev: recordRev(existing), replay: true })
+        }
+      }
+      const ifMatch = headerValue(request, 'if-match')
+      if (ifMatch !== undefined && ifMatch.trim() !== '*') {
+        const expected = ifMatch.replace(/^W\//, '').replaceAll('"', '').trim()
+        if (expected !== recordRev(existing)) {
+          request.resume()
+          return fail(response, 412, 'precondition-failed', 'The decision changed since it was read; re-read it and retry.')
+        }
+      }
+    }
+
+    const decision = await run()
+    if (key === undefined) return send(response, 200, { decision, rev: recordRev(decision) })
+
+    const recorded = isPlainObject(decision.fields.idempotency) ? { ...decision.fields.idempotency } : {}
+    recorded[key] = { at: repository.now().toISOString(), status: decisionStatusOf(decision) }
+    const kept = Object.fromEntries(Object.entries(recorded).slice(-IDEMPOTENCY_KEYS_KEPT))
+    const stored = await repository.put(scope, {
+      id: decision.id,
+      type: 'decision',
+      fields: { ...decision.fields, idempotency: kept },
+    })
+    return send(response, 200, { decision: stored, rev: recordRev(stored) })
+  }
+
+  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'native.local'}`)
+    const segments = url.pathname.split('/').filter((segment) => segment !== '')
+
+    if (url.pathname === '/healthz') {
+      if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+      return send(response, 200, { status: 'ok' })
+    }
+    if (url.pathname === '/readyz') {
+      if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+      return send(response, 200, { status: 'ready', contentTypes: contentTypes.length })
+    }
+
+    if (segments[0] !== 'api') return fail(response, 404, 'not-found', 'Unknown route.')
+
+    const assertionContext =
+      config.assertionKey === undefined
+        ? undefined
+        : {
+          assertionKey: config.assertionKey,
+          method: request.method ?? 'GET',
+          path: url.pathname,
+          allowedTenants,
+        }
+    const auth = authenticate(request.headers.authorization, config.tokens, assertionContext)
+    if (!auth.ok) {
+      return fail(
+        response,
+        401,
+        'unauthenticated',
+        auth.reason === 'missing' ? 'A bearer token is required.' : 'The bearer token is not recognised.',
+      )
+    }
+    const principal = auth.principal
+    const scope = tenantScope(principal)
+
+    if (segments.length === 2 && segments[1] === 'content-types') {
+      if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+      return send(response, 200, { plugin: 'quicksilver', contentTypes })
+    }
+
+    if (segments.length === 2 && segments[1] === 'context') {
+      if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+      const limits: Partial<Record<ContextType, number>> = {}
+      for (const type of CONTEXT_ORDER) {
+        const raw = queryParam(url, type)
+        if (raw === undefined) continue
+        const value = Number(raw)
+        if (!Number.isInteger(value) || value < 0) refuse('invalid-input', `The ${type} limit must be a non-negative integer.`)
+        limits[type] = value
+      }
+      return send(response, 200, await buildContextForTenant(repository, scope, { limits }))
+    }
+
+    if (segments.length === 2 && segments[1] === 'decisions') {
+      if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+      const records = await getDecisionHistory(repository, scope, {
+        ...(queryParam(url, 'status') === undefined ? {} : { status: queryParam(url, 'status') as string }),
+        ...(queryParam(url, 'kind') === undefined ? {} : { kind: queryParam(url, 'kind') as string }),
+        ...(queryParam(url, 'objectiveId') === undefined ? {} : { objectiveId: queryParam(url, 'objectiveId') as string }),
+      })
+      return send(response, 200, { decisions: records })
+    }
+
+    if (segments.length === 4 && segments[1] === 'decisions' && segments[3] === 'approve') {
+      if (request.method !== 'POST') return methodNotAllowed(response, ['POST'])
+      if (options.authorize === undefined) {
+        return fail(response, 501, 'not-configured', 'No kernel authorization adapter is configured, so no approval can be granted.')
+      }
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may approve.')
+      const decisionId = segments[2] ?? ''
+      await runTransition(request, response, scope, decisionId, async () => {
+        const body = await readJson(request, maxBodyBytes, true)
+        if (!isPlainObject(body)) refuse('invalid-input', 'The approval body must be an object.')
+        const justification = typeof body.justification === 'string' ? body.justification : undefined
+        return lifecycle.approve(scope, decisionId, {
+          approvedBy: principal.principalId,
+          human: true,
+          soleOperator: soleOperatorId !== undefined && soleOperatorId === principal.principalId,
+          ...(justification === undefined ? {} : { justification }),
+        })
+      })
+      return
+    }
+
+    if (segments.length === 4 && segments[1] === 'decisions' && segments[3] === 'reject') {
+      if (request.method !== 'POST') return methodNotAllowed(response, ['POST'])
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may reject a decision.')
+      const decisionId = segments[2] ?? ''
+      await runTransition(request, response, scope, decisionId, async () => {
+        const body = await readJson(request, maxBodyBytes)
+        if (!isPlainObject(body) || typeof body.reason !== 'string') {
+          refuse('invalid-input', 'A rejection body is required: { reason }.')
+        }
+        return lifecycle.reject(scope, decisionId, {
+          rejectedBy: principal.principalId,
+          human: true,
+          reason: body.reason,
+        })
+      })
+      return
+    }
+
+    if (segments.length === 4 && segments[1] === 'decisions' && segments[3] === 'execute') {
+      if (request.method !== 'POST') return methodNotAllowed(response, ['POST'])
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may record an execution.')
+      const decisionId = segments[2] ?? ''
+      await runTransition(request, response, scope, decisionId, async () => {
+        await readJson(request, maxBodyBytes, true)
+        return lifecycle.execute(scope, decisionId, { executedBy: principal.principalId, human: true })
+      })
+      return
+    }
+
+    if (segments.length === 4 && segments[1] === 'decisions' && segments[3] === 'observe') {
+      if (request.method !== 'POST') return methodNotAllowed(response, ['POST'])
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may record an observation.')
+      const decisionId = segments[2] ?? ''
+      await runTransition(request, response, scope, decisionId, async () => {
+        const body = await readJson(request, maxBodyBytes)
+        if (!isPlainObject(body) || typeof body.note !== 'string') {
+          refuse('invalid-input', 'An observation body is required: { note, deviation? }.')
+        }
+        if (body.deviation !== undefined && typeof body.deviation !== 'boolean') {
+          refuse('invalid-input', 'deviation must be a boolean when given.')
+        }
+        return lifecycle.observe(scope, decisionId, {
+          observedBy: principal.principalId,
+          human: true,
+          note: body.note,
+          ...(body.deviation === undefined ? {} : { deviation: body.deviation }),
+        })
+      })
+      return
+    }
+
+    if (segments.length === 4 && segments[1] === 'decisions' && segments[3] === 'resume') {
+      if (request.method !== 'POST') return methodNotAllowed(response, ['POST'])
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may resume a decision.')
+      const decisionId = segments[2] ?? ''
+      await runTransition(request, response, scope, decisionId, async () => {
+        await readJson(request, maxBodyBytes, true)
+        return lifecycle.resume(scope, decisionId, { resumedBy: principal.principalId, human: true })
+      })
+      return
+    }
+
+    if (segments.length === 4 && segments[1] === 'decisions' && segments[3] === 'rollback') {
+      if (request.method !== 'POST') return methodNotAllowed(response, ['POST'])
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may request a rollback.')
+      const body = await readJson(request, maxBodyBytes)
+      if (!isPlainObject(body)) refuse('invalid-input', 'A rollback body is required: { reason, evidenceId? }.')
+      if (typeof body.reason !== 'string' || body.reason.trim() === '') refuse('invalid-input', 'A rollback reason is required.')
+      if (body.evidenceId !== undefined && typeof body.evidenceId !== 'string') refuse('invalid-input', 'evidenceId must be a string when given.')
+      const evidenceId = typeof body.evidenceId === 'string' ? body.evidenceId : undefined
+      const decision = await lifecycle.rollback(scope, segments[2] ?? '', {
+        requestedBy: principal.principalId,
+        human: true,
+        reason: body.reason,
+        deviation: { detected: true, ...(evidenceId === undefined ? {} : { evidenceId }) },
+      })
+      return send(response, 200, { decision })
+    }
+
+    // The console's decision list: newest first, paged, with per-status counts.
+    // It reads the same repository as every other route; the store is never
+    // handed to a client.
+    if (segments.length === 3 && segments[1] === 'decisions' && segments[2] === 'recent') {
+      if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+      const rawStatuses = queryParam(url, 'status')
+      const statuses = rawStatuses === undefined ? [] : rawStatuses.split(',').map((value) => value.trim()).filter(Boolean)
+      if (statuses.length > 4) refuse('invalid-input', 'status may name at most four statuses.')
+      for (const status of statuses) {
+        if (!(DECISION_LIST_STATUSES as readonly string[]).includes(status)) {
+          refuse('invalid-input', `Unknown decision status ${status}.`)
+        }
+      }
+      const rawLimit = queryParam(url, 'limit')
+      const limit = rawLimit === undefined ? 25 : Number(rawLimit)
+      if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+        refuse('invalid-input', 'limit must be a whole number from 1 to 50.')
+      }
+      const before = queryParam(url, 'before')
+      if (before !== undefined && (before.length > 40 || Number.isNaN(Date.parse(before)))) {
+        refuse('invalid-input', 'before must be a date and time.')
+      }
+
+      const records = await repository.list(scope, 'decision')
+      const counts = Object.fromEntries(DECISION_LIST_STATUSES.map((status) => [status, 0])) as Record<DecisionListStatus, number>
+      for (const record of records) {
+        const status = decisionStatusOf(record)
+        if (status in counts) counts[status as DecisionListStatus] += 1
+      }
+      const matching = statuses.length === 0 ? records : records.filter((record) => statuses.includes(decisionStatusOf(record)))
+      const ordered = [...matching].sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id))
+      const window = before === undefined ? ordered : ordered.filter((record) => record.createdAt < before)
+      return send(response, 200, {
+        observedAt: repository.now().toISOString(),
+        hasMore: window.length > limit,
+        counts,
+        decisions: window.slice(0, limit),
+      })
+    }
+
+    if (segments.length === 3 && segments[1] === 'decisions') {
+      if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+      const record = await repository.get(scope, 'decision', segments[2] ?? '')
+      if (record === undefined) return fail(response, 404, 'not-found', `No decision ${segments[2] ?? ''} in this tenant.`)
+      const rev = recordRev(record)
+      return send(
+        response,
+        200,
+        {
+          record,
+          rev,
+          viewer: { id: principal.principalId, soleOperator: soleOperatorId !== undefined && soleOperatorId === principal.principalId },
+        },
+        { etag: `"${rev}"` },
+      )
+    }
+
+    if (segments.length >= 2 && segments[1] === 'queries') {
+      if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+      if (segments.length === 3 && segments[2] === 'capability-graph') {
+        return send(response, 200, await getCapabilityGraph(repository, scope))
+      }
+      if (segments.length === 3 && segments[2] === 'objective-tree') {
+        return send(response, 200, { objectives: await getObjectiveTree(repository, scope, queryParam(url, 'objectiveId')) })
+      }
+      if (segments.length === 5 && segments[2] === 'workflows' && segments[4] === 'dag') {
+        return send(response, 200, await getWorkflowDAG(repository, scope, segments[3] ?? ''))
+      }
+      if (segments.length === 5 && segments[2] === 'metrics' && segments[4] === 'evidence') {
+        return send(response, 200, { evidence: await getEvidenceForMetric(repository, scope, segments[3] ?? '') })
+      }
+      return fail(response, 404, 'not-found', 'Unknown query.')
+    }
+
+    if (segments.length === 2) {
+      const type = segments[1] ?? ''
+      if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+      return send(response, 200, { type, records: await repository.list(scope, type as OntologyType) })
+    }
+
+    if (segments.length === 3) {
+      const type = segments[1] ?? ''
+      const id = segments[2] ?? ''
+      if (request.method === 'GET') {
+        const record = await repository.get(scope, type as OntologyType, id)
+        if (record === undefined) return fail(response, 404, 'not-found', `No ${type} ${id} in this tenant.`)
+        return send(response, 200, { record })
+      }
+      if (request.method === 'PUT') {
+        const body = await readJson(request, maxBodyBytes)
+        if (!isPlainObject(body) || !isPlainObject(body.fields)) refuse('invalid-input', 'A record body must be { fields: { ... } }.')
+        const record = await repository.put(scope, { id, type: type as OntologyType, fields: body.fields })
+        return send(response, 200, { record })
+      }
+      return methodNotAllowed(response, ['GET', 'PUT'])
+    }
+
+    return fail(response, 404, 'not-found', 'Unknown route.')
+  }
+
+  const server = createServer((request, response) => {
+    void handle(request, response).catch((error: unknown) => {
+      if (response.headersSent) {
+        response.end()
+        return
+      }
+      if (error instanceof QuicksilverRefusal) {
+        return fail(response, STATUS_BY_CODE[error.code] ?? 500, error.code, error.message)
+      }
+      console.error('[quicksilver-native] request failed', error instanceof Error ? error.message : 'UnknownError')
+      return fail(response, 500, 'internal-error', 'The request could not be completed.')
+    })
+  })
+
+  return {
+    server,
+    contentTypes,
+    listen(port, host) {
+      const bindPort = port ?? config.port ?? DEFAULT_NATIVE_PORT
+      const bindHost = host ?? config.host ?? DEFAULT_NATIVE_HOST
+      return new Promise((resolve, reject) => {
+        const onError = (error: Error): void => reject(error)
+        server.once('error', onError)
+        server.listen(bindPort, bindHost, () => {
+          server.off('error', onError)
+          const address = server.address()
+          const actualPort = typeof address === 'object' && address !== null ? address.port : bindPort
+          resolve({ port: actualPort, url: `http://${bindHost}:${actualPort}` })
+        })
+      })
+    },
+    close() {
+      return new Promise((resolve, reject) => {
+        server.closeAllConnections()
+        server.close((error) => (error === undefined ? resolve() : reject(error)))
+      })
+    },
+  }
+}

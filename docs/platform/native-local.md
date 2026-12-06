@@ -3,11 +3,12 @@
 ## Target and boundaries
 
 The migration proceeds from the current Sanity-backed application, through a
-customized Strapi chassis, to the Quicksilver CMS Module as the product-owned
-backend. Strapi is an implementation chassis, not a reason to couple
-Quicksilver's domain logic to generic CMS behavior. Sanity and standalone Strapi
-may remain optional adapters or migration sources after cutover, but neither may
-be a required external service for the built-in product.
+native store catalog and repository layer, to the Quicksilver CMS Module as the
+product-owned backend. Strapi is not the chassis (decided 2026-11-19): it remains
+an optional adapter example, not a reason to couple Quicksilver's domain logic to
+generic CMS behavior. Sanity and standalone Strapi may remain optional adapters or
+migration sources after cutover, but neither may be a required external service
+for the built-in product.
 
 The target is a Quicksilver-owned, self-hosted experience: no mandatory CMS
 account, hosted model key, or paid API for features that can run locally. A clean
@@ -73,13 +74,60 @@ audit records and fail-closed execution apply equally to local deployments.
 Local credentials can be generated during setup; no external identity account
 should be required for a single-owner installation.
 
+## Capability matrix and removal gate
+
+The parity inventory is versioned in [native-capabilities.json](native-capabilities.json)
+(version 1, updated 2026-11-19). It records, per provider feature, the native status
+(`native`, `partial`, `absent`), whether an external account is required, the
+evidence path, the known gap, and the R1 disposition.
+
+The gate is executable and fail-closed:
+
+```sh
+npm run native:gate          # exit 0 only when every core capability is native
+node scripts/native-capability-matrix.mjs --json
+```
+
+Exit codes: `0` the removal gate passes; `1` blocked, with each non-native core
+capability and its gap printed; `2` the matrix itself is missing, empty,
+malformed, references a missing evidence path, or claims `native` without a
+test as evidence. A blocked gate is the expected state today: local BYO-model
+planning is the only native core row, the ontology scaffold, tenant-scoped query
+contracts, API response contracts, tenant isolation, SMTP submission and the
+migration rehearsal harness are partial, and the remaining Sanity content
+capabilities, local identity, model provisioning, inbound email, STARTTLS
+submission and live native delivery are absent.
+Sanity, OIDC and Resend stay required for those features; removing any of them
+before its rows are native would violate the gate and R1.
+
+### Migration rehearsal harness
+
+`scripts/native-migration-rehearsal.mjs` is the rehearsal mechanism the gate
+requires, over exported JSONL keyed by `_id`:
+
+```sh
+npm run native:rehearse -- compare --source source.jsonl --target target.jsonl
+npm run native:rehearse -- snapshot --source source.jsonl --out rehearsal/
+npm run native:rehearse -- verify --snapshot rehearsal/
+npm run native:rehearse -- restore --snapshot rehearsal/ --target restored.jsonl
+```
+
+It prints source and target counts and overall SHA-256 digests, refuses empty
+datasets and duplicate ids, exits 1 on any missing, extra or changed record, and
+writes a snapshot manifest with a per-record digest. `verify` detects a tampered
+snapshot; `restore` is the rollback path and re-verifies the written file. Exit
+codes are 0 clean, 1 diverged or corrupt, 2 invalid input. It proves
+export-to-export parity and rollback mechanics. It does not prove a Sanity
+extraction, tenant refusals, a deployed restart/restore, or owner sign-off; the
+matrix row stays `partial` until those exist.
+
 ## Delivery Order
 
 These are proposed implementation stages, not claims of completed migration.
 
 | Stage | Work | Acceptance check |
 |---|---|---|
-| 1. Strapi chassis and parity inventory | Add the local Quicksilver Strapi plugin chassis and map current Sanity schemas, APIs, workflows and data to the ontology. Keep Sanity active until parity is evidenced. | Versioned capability matrix covers every provider feature, with migration fixtures and documented differences. |
+| 1. Native chassis and parity inventory | Add the local Quicksilver CMS store catalog and repositories and map current Sanity schemas, APIs, workflows and data to the ontology. Keep Sanity active until parity is evidenced. | Versioned capability matrix covers every provider feature, with migration fixtures and documented differences. |
 | 2. Quicksilver-owned default backend | Complete local repositories, admin/API experience, authorization, audit, migrations, backups and recovery. Make both CMS integrations optional. | Clean install works with Sanity and external Strapi settings unset; existing capability and refusal suites pass against the new backend. |
 | 3. Parity rehearsal and cutover | Rehearse import, compare records and behavior, test rollback, then switch one deployment at a time with one authoritative writer. | Full feature matrix passes, data divergence is resolved, rollback is rehearsed, and owner signs off before changing defaults. |
 | 4. Local identity | Add first-owner enrollment and local authentication using standard security primitives; generate local signing/encryption keys and support rotation, recovery and revocation. Keep OIDC optional. | No external identity account required; remote unauthenticated enrollment, self-grants and invalid sessions refuse. |
@@ -95,6 +143,138 @@ remove those network requirements. Payments, domains and third-party account
 actions similarly require the relevant external account when explicitly used;
 they must not become prerequisites for unrelated local features. Public web
 research still requires a network/source even without a paid search API.
+
+## Implemented: native domain layer
+
+The `quicksilver/` workspace now implements the provider-independent core the
+migration needs, without a Strapi host and without Sanity credentials:
+
+- **Tenant-scoped repository.** `TenantRepository` takes the tenant from the
+authenticated scope, never from a record or request body. It refuses foreign
+tenant writes before a store is reached, refuses any record a store returns for
+another tenant, validates ids before they become paths, and keeps an existing
+`audit` array append-only. `MemoryStore` and `FileStore` are provided; the file
+store writes one owner-only JSON file per record with an atomic rename.
+- **Queries and analysis.** Capability graph, workflow DAG validation
+(duplicates, dangling states, cycles, unreachable states), objective hierarchy,
+evidence for a metric, deterministic decision history, allow-vs-deny policy
+conflicts with an explicit priority rule, disagreeing measurements with
+provenance, and metric drift that reports missing inputs instead of inventing
+values.
+- **Decision lifecycle.** Approval requires an injected kernel authorization
+that permits the action **and** a verified human who did not propose or submit
+it; a refused approval is still written to the audit trail. Rollback requires an
+observed deviation and a human other than the approver. The one exception is a
+host configured with a single operator (`soleOperatorId`): that principal may
+approve their own proposal only with a written justification of at least 20
+characters, and the record is stamped `override: 'sole-operator'` so the
+exception is never silent.
+- **Context.** Bounded, deterministic, with an explicit truncation flag and a
+provenance list of exactly the records included.
+
+A **local host** (`npm run cms:host`) registers the plugin's content types and
+serves that repository over HTTP, bound to loopback by default. Bearer tokens are
+configured as SHA-256 digests and compared in constant time; the tenant and
+principal come from the matched token, never from the request. Routes cover
+repository reads and writes, the ontology queries, bounded context, decision
+history, and approval/rollback. `npm run cms:host` wires the kernel adapter
+(`host/kernel-authorize.ts`), which maps the native company model onto the
+kernel's own types and calls `authorize()`; the host still never authorizes by
+itself, and a host constructed without an adapter answers 501.
+
+Capabilities can now carry the kernel's risk inputs (`baseRiskLevel`,
+`reversible`, `operationalImpact`, `uncertainty`, `financialExposure`,
+`customerFacing`). Missing risk inputs are treated as maximum risk, native
+`review` becomes `require-approval`, and an `allow` policy with rule keys the
+kernel cannot evaluate becomes a review requirement, because an unevaluated
+condition must never loosen a restriction.
+
+The coverage runs credential-free as `npm run cms:test` (66 tests) inside
+`npm run verify`, and the workspace type check covers it.
+
+## Implemented: console read path
+
+With `QUICKSILVER_NATIVE_API_URL` and `QUICKSILVER_NATIVE_ASSERTION_KEY` set on
+the web app, the console's decision list, decision detail, entity directory and
+capability catalog read the host's HTTP API instead of Sanity. The host serves
+the list from `GET /api/decisions/recent` (newest first, paged, with per-status
+counts) and the directory from `GET /api/entity`, `/api/capability` and
+`/api/department`, all through the same repository as every other route. A
+half-configured or unreachable host is an error the page shows; it never falls
+back to Sanity. Responses carry `source: 'native' | 'sanity'`, and both pages
+say which source answered.
+
+## Implemented: decision writes
+
+A decision moves through `proposed → approved → executed`, with `rejected`,
+`rollback-proposed → rolled-back` and `resumed` as the alternatives. The host
+exposes one route per move — `POST /api/decisions/:id/reject`, `/execute`,
+`/observe`, `/resume` — and every one requires a verified human, writes an audit
+entry with the acting principal and returns the updated record.
+
+- **Reject** works on a proposed decision (or a proposed rollback) and records
+the reason. Rejecting a rollback proposal returns the original decision to
+`approved` instead of leaving it stranded.
+- **Execute** works only on an approved decision. Executing a rollback closes
+the decision it names as `rolled-back`.
+- **Observe** appends a note (and an optional deviation) to an approved,
+executed or rolled-back decision without changing its status; a deviation is its
+own audit event.
+- **Resume** withdraws a proposed rollback, returns the decision to `approved`
+and marks the rollback decision rejected. The person who proposed the rollback
+cannot also withdraw it.
+
+Reads and writes share one revision: `GET /api/decisions/:id` returns `rev` (a
+SHA-256 digest of the record) and an `ETag`. A transition accepts `If-Match`; a
+stale revision is refused with `412` before anything is written, so two readers
+cannot silently overwrite each other. `Idempotency-Key` is accepted on the same
+routes: the key is recorded on the decision, the last 20 keys are kept, and a
+replay returns the current record with `replay: true` without repeating the
+transition.
+
+### Trust boundary
+
+The assertion key is a root credential: the host derives the tenant, principal
+and human flag from it, so anyone holding it can act as any person the console
+will mint for. Keep the host on loopback (the default) and never expose it to a
+browser; rotating the key means updating the host and every console process
+together, because there is no overlap window yet.
+
+Reads go through one seam (`apps/web/lib/company-reads.ts`) with a Sanity
+adapter and a native adapter, and a conformance suite runs the same assertions
+against both (`apps/web/lib/company-reads.test.ts`). The routes no longer branch
+on the source. `apps/web/lib/sanity-boundary.test.ts` compares every Sanity
+import in `apps/web` against `sanity-boundary.allowlist.json`: a new import
+fails CI, and a file that stops importing Sanity must be removed from the list,
+so the allowlist can only shrink and doubles as the cutover ledger.
+
+Each console request proves **the signed-in person**, not a shared service
+identity. The console mints a short-lived HMAC assertion for the principal
+`guardWebRoute` already authenticated, bound to one method and one path, and the
+host derives the tenant, principal and human flag from the verified claim. The
+shared `QUICKSILVER_NATIVE_API_TOKEN` is no longer used for console reads: a
+console without the assertion key refuses instead of collapsing every user into
+one principal. That is what makes approval attribution and separation of duties
+provable on the native path; `quicksilver/host/host.test.ts` exercises both
+through assertions, and `quicksilver/host/assertion.test.ts` covers tampering,
+expiry, audience, tenant, method and path binding.
+
+The request guard appends one authorization-audit record per guarded call and
+fails closed without it. On the native path that record goes to the append-only
+JSONL file named by `QUICKSILVER_AUTHORIZATION_AUDIT_PATH`, so the read does not
+reach Sanity for its audit trail either. An unset path refuses the request.
+
+Still Sanity-only on those screens, and labelled as such in the UI: approve,
+reject, execute and rollback actions; the policy snapshot and action
+fingerprint; the kernel's risk arithmetic and explanation; measured evidence
+titles; the audit export; and Studio record editing. Console pages outside the
+decision and company-data views (agent catalog, workflows, monitoring, memory)
+still read their existing sources.
+
+This is the native domain layer with a local HTTP surface, not the chassis.
+Still missing from the stages above: an admin surface, a Strapi chassis if one
+is chosen, data migration and parity rehearsal, local identity, and the owner
+sign-off that changes the default backend. Sanity remains the source of truth for the running console until then.
 
 ## Implemented First Increment: SMTP
 

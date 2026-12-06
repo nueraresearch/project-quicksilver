@@ -16,6 +16,23 @@ type EntityRecord = {
   capabilities?: Array<{ id: string; name: string }>
 }
 
+type CapabilityRecord = {
+  id: string
+  name: string
+  resource: string | null
+  action: string | null
+  riskLevel: number | null
+  authorizedEntities: number
+}
+
+type DirectoryBody = {
+  total: number
+  entities: EntityRecord[]
+  truncated?: boolean
+  capabilities?: CapabilityRecord[]
+  source?: 'sanity' | 'native'
+}
+
 const API_PATH = '/api/entities'
 
 export default function EntitiesPage() {
@@ -26,6 +43,10 @@ export default function EntitiesPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [needsSignIn, setNeedsSignIn] = useState(false)
+  const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([])
+  // `native` means the Quicksilver host served this directory; `sanity` is the
+  // labelled legacy path. Editing has no native route yet and stays Sanity-only.
+  const [source, setSource] = useState<'sanity' | 'native' | null>(null)
 
   useEffect(() => {
     setSearch(new URLSearchParams(window.location.search).get('search') ?? '')
@@ -41,13 +62,15 @@ export default function EntitiesPage() {
           if (response.status === 401) { if (current) setNeedsSignIn(true); throw new Error(authFailureMessage(401, 'entities') ?? 'Sign in to view company records.') }
           throw new Error(body.error ?? 'Could not load company records.')
         }
-        return body as { total: number; entities: EntityRecord[]; truncated?: boolean }
+        return body as DirectoryBody
       })
       .then((body) => {
         if (!current) return
         setTotal(body.total)
         setTruncated(body.truncated === true)
         setEntities(body.entities)
+        setCapabilities(body.capabilities ?? [])
+        setSource(body.source ?? 'sanity')
       })
       .catch((cause) => { if (current) setError((cause as Error).message) })
       .finally(() => { if (current) setLoading(false) })
@@ -64,9 +87,17 @@ export default function EntitiesPage() {
   return (
     <main className="app-main">
       <div className="qs-page-heading">
-        <div><p className="qs-eyebrow">Company workspace</p><h1>Company data</h1><p>Browse your people, agents, teams, and capabilities. Open a record in Studio to make governed changes.</p></div>
+        <div><p className="qs-eyebrow">Company workspace</p><h1>Company data</h1><p>Browse your people, agents, teams, and capabilities. Editing and Studio links remain on the Sanity-backed path.</p></div>
         <a className="qs-action-primary" href="/studio">Manage records in Studio <span aria-hidden="true">↗</span></a>
       </div>
+
+      {source && (
+        <p className="qs-helper" role="status" data-source={source}>
+          {source === 'native'
+            ? 'Directory and capabilities read from the native Quicksilver host. Record editing, Studio and creation remain Sanity-only and are not offered here.'
+            : 'Reading from Sanity: QUICKSILVER_NATIVE_API_URL and QUICKSILVER_NATIVE_ASSERTION_KEY are not configured on the console.'}
+        </p>
+      )}
 
       <section className="qs-panel" aria-labelledby="entity-directory-title">
         <div className="qs-section-heading">
@@ -87,6 +118,24 @@ export default function EntitiesPage() {
                 {(entity.capabilities?.length ?? 0) > 0 && <p className="qs-helper mt-2">Capabilities: {entity.capabilities!.map(({ name }) => name).join(', ')}</p>}
                 <p className="qs-helper mt-2">{[entity.availability, entity.costProfile ? `Cost ${entity.costProfile}` : null, entity.riskProfile != null ? `Risk ${entity.riskProfile}/5` : null].filter(Boolean).join(' · ') || 'No operating profile recorded'}</p>
                 <a className="qs-action-secondary mt-4" href={`/studio?intent=edit&id=${encodeURIComponent(entity.id)}&type=entity&path=name`}>Open record in Studio <span aria-hidden="true">↗</span></a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="qs-panel mt-5" aria-labelledby="capability-catalog-title">
+        <div className="qs-section-heading">
+          <div><h2 id="capability-catalog-title">Capabilities</h2><p>{loading ? 'Loading capabilities…' : `${capabilities.length} capabilities · read-only`}</p></div>
+        </div>
+        {!loading && capabilities.length === 0 && <p className="qs-helper">No capability records were found in the configured company dataset.</p>}
+        {capabilities.length > 0 && (
+          <ul className="grid list-none gap-3 p-0 sm:grid-cols-2 xl:grid-cols-3">
+            {capabilities.map((capability) => (
+              <li key={capability.id} className="qs-data-card min-w-0">
+                <h3 className="break-words">{capability.name}</h3>
+                <p className="qs-helper mt-2">{[capability.resource, capability.action].filter(Boolean).join(' · ') || 'No resource or action recorded'}</p>
+                <p className="qs-helper mt-2">{[capability.riskLevel === null ? 'Risk not recorded' : `Risk ${capability.riskLevel}/5`, `${capability.authorizedEntities} authorized ${capability.authorizedEntities === 1 ? 'entity' : 'entities'}`].join(' · ')}</p>
               </li>
             ))}
           </ul>
