@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
 import type { SanityClient } from '@sanity/client'
 import { validateWorkflowGraph, workflowDigest, type WorkflowGraph } from '@quicksilver/kernel'
 import { getSanityClient } from './sanity-client.ts'
@@ -253,6 +256,150 @@ function auditedPatch(
     .create(audit)
 }
 
+export function resolveWorkflowPublicationStorePath(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const configured = env.QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH?.trim()
+  if (configured) return configured
+  const dataDir = env.QUICKSILVER_DATA_DIR?.trim()
+  if (dataDir) return join(dataDir, 'workflow-publications.jsonl')
+  if (env.NODE_TEST_CONTEXT) return join(tmpdir(), `quicksilver-web-workflow-publications-${process.pid}.jsonl`)
+  throw new Error('Set QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH or QUICKSILVER_DATA_DIR so workflow publication state has durable storage.')
+}
+
+function loadWorkflowPublicationDocs(path: string): Map<string, Record<string, unknown>> {
+  const docs = new Map<string, Record<string, unknown>>()
+  if (!existsSync(path)) return docs
+  const raw = readFileSync(path, 'utf8')
+  if (!raw.trim()) return docs
+  for (const line of raw.trim().split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      const doc = JSON.parse(trimmed) as Record<string, unknown>
+      if (doc && typeof doc._id === 'string') docs.set(doc._id, doc)
+    } catch { /* skip corrupted lines */ }
+  }
+  return docs
+}
+
+function persistWorkflowPublicationDocs(path: string, docs: Map<string, Record<string, unknown>>): void {
+  mkdirSync(dirname(path), { recursive: true })
+  // Write a sibling temp file and rename it into place: a crash mid-write leaves the previous journal intact.
+  const temporary = `${path}.${randomUUID()}.tmp`
+  try {
+    const fd = openSync(temporary, 'w')
+    try {
+      for (const doc of docs.values()) writeSync(fd, `${JSON.stringify(doc)}\n`, undefined, 'utf8')
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(temporary, path)
+  } catch (error) {
+    try { unlinkSync(temporary) } catch { /* the temp file may not exist */ }
+    throw error
+  }
+}
+
+function revisionConflict(): Error {
+  return Object.assign(new Error('Document revision ID mismatch'), { statusCode: 409 })
+}
+
+function nativeWorkflowPublicationClient(): SanityClient {
+  const path = resolveWorkflowPublicationStorePath()
+  const assertConfigured = (): void => {
+    const explicit = !!process.env.QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH?.trim() || !!process.env.QUICKSILVER_DATA_DIR?.trim()
+    if (process.env.NODE_TEST_CONTEXT && !explicit && !existsSync(path)) {
+      throw new Error('Workflow publication storage is not configured.')
+    }
+  }
+  const update = (apply: (docs: Map<string, Record<string, unknown>>) => void): void => {
+    assertConfigured()
+    const docs = loadWorkflowPublicationDocs(path)
+    apply(docs)
+    persistWorkflowPublicationDocs(path, docs)
+  }
+  const client = {
+    fetch: async <T = unknown>(query: string, params: Record<string, unknown> = {}): Promise<T> => {
+      assertConfigured()
+      const docs = loadWorkflowPublicationDocs(path)
+      const tenant = typeof params.tenant === 'string' ? params.tenant : ''
+      const typeMatch = query.match(/_type == "([^"]+)"/)
+      const type = typeMatch?.[1]
+      let filtered = [...docs.values()].filter((d) => (!type || d._type === type) && (!tenant || d.tenantId === tenant))
+      for (const [, field, param] of query.matchAll(/([A-Za-z0-9_]+)\s*==\s*\$([A-Za-z0-9_]+)/g)) {
+        if (field === '_type') continue
+        const expected = params[param]
+        if (expected === undefined) continue
+        filtered = filtered.filter((d) => d[field] === expected)
+      }
+      for (const [, field, literal] of query.matchAll(/([A-Za-z0-9_]+)\s*==\s*"([^"]+)"/g)) {
+        if (field === '_type') continue
+        filtered = filtered.filter((d) => d[field] === literal)
+      }
+      const order = /order\(\s*([A-Za-z0-9_]+)\s+desc\s*\)/.exec(query)?.[1]
+      if (order) {
+        filtered.sort((a, b) => (typeof a[order] === 'number' && typeof b[order] === 'number'
+          ? Number(b[order]) - Number(a[order])
+          : String(b[order] ?? '').localeCompare(String(a[order] ?? ''))))
+      }
+      const cap = /\[0\.\.\.(?:(\d+)|\$([A-Za-z0-9_]+))\]/.exec(query)
+      if (cap) {
+        const requested = cap[1] ? Number(cap[1]) : params[cap[2]]
+        if (typeof requested === 'number') filtered = filtered.slice(0, Math.max(0, Math.floor(requested)))
+      }
+      if (/\[\s*0\s*\]/.test(query)) return (filtered[0] ?? null) as T
+      return filtered as T
+    },
+    transaction: () => {
+      const ops: Array<{ kind: string; doc?: Record<string, unknown>; id?: string; expectedRev?: string; set?: Record<string, unknown> }> = []
+      const chain: Record<string, unknown> = {}
+      chain.create = (doc: Record<string, unknown>) => { ops.push({ kind: 'create', doc }); return chain }
+      chain.createIfNotExists = (doc: Record<string, unknown>) => { ops.push({ kind: 'createIfNotExists', doc }); return chain }
+      chain.patch = (id: string, build: (patch: { ifRevisionId: (rev: string) => { set: (value: Record<string, unknown>) => void } }) => void) => {
+        let expectedRev = ''
+        let set: Record<string, unknown> = {}
+        build({ ifRevisionId: (rev: string) => ({ set: (value: Record<string, unknown>) => { expectedRev = rev; set = value } }) })
+        ops.push({ kind: 'patch', id, expectedRev, set })
+        return chain
+      }
+      chain.commit = async () => {
+        update((docs) => {
+          for (const op of ops) {
+            if (op.kind === 'create' && docs.has(String(op.doc!._id))) throw revisionConflict()
+            if (op.kind === 'patch' && docs.get(String(op.id))?._rev !== op.expectedRev) throw revisionConflict()
+          }
+          for (const op of ops) {
+            if (op.kind === 'create') docs.set(String(op.doc!._id), { ...op.doc, _rev: 'r1' })
+            else if (op.kind === 'createIfNotExists' && !docs.has(String(op.doc!._id))) docs.set(String(op.doc!._id), { ...op.doc, _rev: 'r1' })
+            else if (op.kind === 'patch') {
+              const current = docs.get(String(op.id))!
+              const nextRev = (Number(String(current._rev ?? 'r0').replace(/^r/, '')) || 0) + 1
+              docs.set(String(op.id), { ...current, ...(op.set ?? {}), _rev: `r${nextRev}` })
+            }
+          }
+        })
+        return { transactionId: 'quicksilver-native', results: [] }
+      }
+      return chain
+    },
+    createIfNotExists: async (doc: Record<string, unknown>) => {
+      update((docs) => {
+        if (!docs.has(String(doc._id))) docs.set(String(doc._id), { ...doc, _rev: 'r1' })
+      })
+      return doc
+    },
+  }
+  return client as unknown as SanityClient
+}
+
+function dependencies(access: 'read' | 'write', readClient?: Pick<SanityClient, 'fetch'>) {
+  if (readClient) return { client: readClient as unknown as SanityClient, tenant: tenantId() }
+  if (process.env.QS_SANITY_MOCK === '1') {
+    return { client: getSanityClient(access), tenant: tenantId() }
+  }
+  return { client: nativeWorkflowPublicationClient(), tenant: tenantId() }
+}
+
 /** Version and audit history is capped; one extra row is fetched so `truncated` is true only when the cap cut something. */
 const PUBLICATION_LIST_LIMIT = 100
 
@@ -261,7 +408,7 @@ export async function listWorkflowPublications(workflowId: string, readClient?: 
   audit: WorkflowPublicationAuditEntry[]
   truncated: boolean
 }> {
-  const client = readClient ?? getSanityClient('read')
+  const { client } = dependencies('read', readClient)
   const tenant = tenantId()
   const fetched = await client.fetch<WorkflowDocument[]>(
     `*[_type == "automationWorkflow" && tenantId == $tenant && graphId == $graphId] | order(version desc)[0...${PUBLICATION_LIST_LIMIT + 1}]${versionProjection}`,
@@ -291,7 +438,7 @@ export async function listWorkflowPublications(workflowId: string, readClient?: 
 /** A review compares immutable, digest-verified versions without returning config values. */
 export async function compareWorkflowVersions(workflowId: string, fromVersion: number, toVersion: number): Promise<WorkflowVersionDiff> {
   if (fromVersion === toVersion) throw new WorkflowPublicationFault('Choose two different workflow versions to compare.', 400)
-  const client = getSanityClient('read')
+  const { client } = dependencies('read')
   const tenant = tenantId()
   const [from, to] = await Promise.all([
     versionDocument(client, workflowId, fromVersion, tenant),
@@ -360,7 +507,7 @@ function stableValue(value: unknown): string {
 
 /** Resolve only the version currently named by the tenant-scoped publication head. */
 export async function getActivePublishedWorkflow(workflowId: string): Promise<PublishedWorkflowVersion> {
-  const client = getSanityClient('read')
+  const { client } = dependencies('read')
   const tenant = tenantId()
   const head = await client.fetch<HeadDocument | null>(
     '*[_type == "workflowPublicationHead" && tenantId == $tenant && graphId == $graphId][0]{_id,_rev,_type,tenantId,graphId,activeVersion}',
@@ -376,7 +523,7 @@ export async function getActivePublishedWorkflow(workflowId: string): Promise<Pu
 
 /** Persist metadata only; input and output payloads are never copied into history. */
 export async function recordWorkflowExecution(record: WorkflowExecutionRecord): Promise<void> {
-  const client = getSanityClient('write')
+  const { client } = dependencies('write')
   const tenant = tenantId()
   const document: ExecutionDocument = {
     ...record,
@@ -390,7 +537,7 @@ export async function recordWorkflowExecution(record: WorkflowExecutionRecord): 
 }
 
 export async function listWorkflowExecutions(workflowId: string, limit = 25, readClient?: Pick<SanityClient, 'fetch'>): Promise<{ executions: WorkflowExecutionRecord[]; truncated: boolean }> {
-  const client = readClient ?? getSanityClient('read')
+  const { client } = dependencies('read', readClient)
   const tenant = tenantId()
   const bounded = Math.max(1, Math.min(100, Math.floor(limit)))
   // One row past the limit tells whether more exist.
@@ -418,13 +565,14 @@ export async function listWorkflowExecutions(workflowId: string, limit = 25, rea
 
 /** Cross-workflow operational view for the authenticated tenant; metadata only. */
 export async function listRecentWorkflowExecutions(limit = 100): Promise<WorkflowExecutionRecord[]> {
-  const client = getSanityClient('read')
+  const { client } = dependencies('read')
   const tenant = tenantId()
+  const bounded = Math.max(1, Math.min(100, Math.floor(limit)))
   const documents = await client.fetch<ExecutionDocument[]>(
     '*[_type == "workflowExecution" && tenantId == $tenant] | order(completedAt desc)[0...$limit]{runId,workflowId,version,digest,requestedBy,status,startedAt,completedAt,durationMs,evaluationCount}',
-    { tenant, limit: Math.max(1, Math.min(100, Math.floor(limit))) },
+    { tenant, limit: bounded },
   )
-  return documents.map((document) => ({
+  return documents.slice(0, bounded).map((document) => ({
     runId: document.runId,
     workflowId: document.workflowId,
     version: document.version,
@@ -442,7 +590,7 @@ export async function createWorkflowDraft(graph: WorkflowGraph, actor: Publicati
   ensureHuman(actor)
   const validation = validateWorkflowGraph(graph)
   if (!validation.valid) throw new WorkflowPublicationFault(`Workflow graph is invalid: ${validation.errors.join(' ')}`, 400)
-  const client = getSanityClient('write')
+  const { client } = dependencies('write')
   const tenant = tenantId()
   const at = Date.now()
   const doc = toDocument(graph, actor, at, tenant)
@@ -467,7 +615,7 @@ export async function createWorkflowDraft(graph: WorkflowGraph, actor: Publicati
 
 export async function submitWorkflowForReview(workflowId: string, version: number, actor: PublicationActor): Promise<PublishedWorkflowVersion> {
   ensureHuman(actor)
-  const client = getSanityClient('write')
+  const { client } = dependencies('write')
   const tenant = tenantId()
   const current = await versionDocument(client, workflowId, version, tenant)
   if (current.lifecycle !== 'draft') throw new WorkflowPublicationFault('Only a draft workflow can be submitted for review.', 409)
@@ -481,7 +629,7 @@ export async function reviewWorkflow(workflowId: string, version: number, actor:
   ensureHuman(actor)
   const reviewNote = note.trim()
   if (reviewNote.length < 10 || reviewNote.length > 500) throw new WorkflowPublicationFault('Review rationale must contain 10–500 characters.', 400)
-  const client = getSanityClient('write')
+  const { client } = dependencies('write')
   const tenant = tenantId()
   const current = await versionDocument(client, workflowId, version, tenant)
   if (current.lifecycle !== 'review') throw new WorkflowPublicationFault('Only a workflow awaiting review can be reviewed.', 409)
@@ -495,7 +643,7 @@ export async function reviewWorkflow(workflowId: string, version: number, actor:
 
 export async function publishWorkflow(workflowId: string, version: number, actor: PublicationActor): Promise<PublishedWorkflowVersion> {
   ensureHuman(actor)
-  const client = getSanityClient('write')
+  const { client } = dependencies('write')
   const tenant = tenantId()
   const current = await versionDocument(client, workflowId, version, tenant)
   if (current.lifecycle !== 'review' || !current.reviewedBy) throw new WorkflowPublicationFault('A workflow must be independently reviewed before publishing.', 409)
@@ -530,7 +678,7 @@ export async function publishWorkflow(workflowId: string, version: number, actor
 
 export async function rollbackWorkflow(workflowId: string, targetVersion: number, actor: PublicationActor): Promise<PublishedWorkflowVersion> {
   ensureHuman(actor)
-  const client = getSanityClient('write')
+  const { client } = dependencies('write')
   const tenant = tenantId()
   const target = await versionDocument(client, workflowId, targetVersion, tenant)
   if (target.lifecycle !== 'archived' || !target.reviewedBy) throw new WorkflowPublicationFault('Only a previously reviewed, deprecated version may be rolled back.', 409)
