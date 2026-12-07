@@ -49,6 +49,11 @@ export interface Page<T> {
   truncated: boolean
 }
 
+export interface CreateOptions extends WriteOptions {
+  /** An explicit record id; otherwise the store allocates one from its table prefix. */
+  id?: string
+}
+
 export interface ContentRecord {
   id: string
   tenant_id: string
@@ -58,6 +63,16 @@ export interface ContentRecord {
 }
 
 const MAX_LIMIT = 100
+
+const CREATE_PREFIXES: Record<string, string> = {
+  qs_commitments: 'com',
+  qs_scheduled_items: 'sch',
+  qs_reviews: 'rvw',
+  qs_metrics: 'met',
+  qs_experiment_records: 'exp',
+}
+
+const CREATE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,127}$/
 
 function encodeCursor(tenantId: TenantId, id: string): string {
   return Buffer.from(JSON.stringify({ tenant: tenantId, id })).toString('base64url')
@@ -368,6 +383,67 @@ export class BaseRepository<T extends ContentRecord> {
       .find((candidate) => candidate.tenant_id === tenant && candidate[field] === value)
     if (!row) throw new NotFoundError()
     return structuredClone(row) as T
+  }
+
+  /**
+   * A tenant-scoped create: the row and its first revision land together, so a
+   * record never exists without the snapshot its history is read from.
+   */
+  async create(tenantId: TenantId, input: Record<string, unknown>, options: CreateOptions): Promise<T> {
+    return this.createSync(tenantId, input, options)
+  }
+
+  /** The synchronous core, for callers that commit the write themselves. */
+  createSync(tenantId: TenantId, input: Record<string, unknown>, options: CreateOptions): T {
+    const tenant = requireTenant(tenantId)
+    if (!options || typeof options.actorId !== 'string' || !options.actorId.trim()) {
+      throw new MalformedQueryError('actorId is required')
+    }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new MalformedQueryError('input must be an object')
+    }
+    // Identity and ownership are the call's, never a payload field.
+    for (const reserved of ['id', 'tenant_id', 'revision', 'created_at', 'created_by', 'updated_at', 'updated_by']) {
+      if (reserved in input) throw new MalformedQueryError(`${reserved} is not an input field`)
+    }
+    const id = typeof options.id === 'string' && options.id.trim() !== ''
+      ? options.id.trim()
+      : this.store.ids.next(CREATE_PREFIXES[this.table] ?? 'rec')
+    if (!CREATE_ID.test(id)) throw new MalformedQueryError('id is required and invalid')
+    if (findRow(this.store, this.table, tenant, id)) throw new MalformedQueryError(`a ${this.table} row with id ${id} already exists`)
+    if (this.store.existsInAnotherTenant(this.table, tenant, id)) throw new CrossTenantRelationError()
+
+    const at = this.store.clock.now()
+    const record = {
+      ...input,
+      id,
+      tenant_id: tenant,
+      revision: 1,
+      created_at: at,
+      created_by: options.actorId,
+      updated_at: at,
+      updated_by: options.actorId,
+    }
+    const revision = {
+      tenant_id: tenant,
+      record_type: this.table,
+      record_id: id,
+      revision: 1,
+      state: 'draft',
+      snapshot: record,
+      digest: digestOf(record),
+      actor_id: options.actorId,
+      created_at: at,
+    }
+    // The obligation first: a failed revision append leaves no record behind.
+    if (this.store.consumeAuditFault('content.create', 'qs_content_revisions')) {
+      throw new AuditWriteFailedError()
+    }
+    this.store.atomically(() => {
+      this.store.insert(this.table, record)
+      this.store.insert('qs_content_revisions', revision)
+    })
+    return structuredClone(record) as unknown as T
   }
 
   async list(tenantId: TenantId, page: PageRequest): Promise<Page<T>> {

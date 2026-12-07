@@ -4,59 +4,26 @@
  * GET: Lists scheduled items for the operator. Filterable by `from`, `to`, `kind`, `status`.
  * POST: Proposes / records a new scheduled item. Validates kind, startsAt/endsAt, and recurrence cron.
  *
+ * Both read and write go through the operator read seam: native by default,
+ * Sanity only when it is named explicitly. The record is tenant-scoped and
+ * attributed to the signed-in principal.
+ *
  * All operations fail closed without authentication.
- * Uses decision:read for GET, decision:propose for POST.
+ * Uses decision:read for GET, memory:write for POST.
  */
 
 import { NextResponse } from 'next/server'
 import { randomUUID } from 'node:crypto'
 import { guardWebRoute, takeWebRateLimit } from '@/lib/route-guard'
-import { getSanityClient } from '@/lib/sanity-client'
+import { operatorReads, operatorRefusal } from '@/lib/operator-reads'
 import {
   validateScheduledItem,
-  filterCalendarItems,
   type ScheduledItem,
   type ScheduledItemKind,
   type ScheduledItemStatus,
 } from '@quicksilver/operator'
 
 export const dynamic = 'force-dynamic'
-
-interface ScheduledItemDoc {
-  _id: string
-  title?: string | null
-  kind?: string | null
-  startsAt?: string | null
-  endsAt?: string | null
-  allDay?: boolean | null
-  recurrence?: string | null
-  linkedCommitment?: { _ref?: string } | null
-  linkedDecision?: { _ref?: string } | null
-  linkedContact?: { _ref?: string } | null
-  notes?: string | null
-  status?: string | null
-  createdBy?: string | null
-  createdAt?: string | null
-}
-
-function toScheduledItem(doc: ScheduledItemDoc): ScheduledItem {
-  return {
-    id: doc._id,
-    title: doc.title?.trim() || 'Untitled event',
-    kind: (doc.kind as ScheduledItemKind) || 'reminder',
-    startsAt: doc.startsAt || new Date().toISOString(),
-    endsAt: doc.endsAt ?? null,
-    allDay: doc.allDay === true,
-    recurrence: doc.recurrence ?? null,
-    linkedCommitmentId: doc.linkedCommitment?._ref ?? null,
-    linkedDecisionId: doc.linkedDecision?._ref ?? null,
-    linkedContactId: doc.linkedContact?._ref ?? null,
-    notes: doc.notes ?? null,
-    status: (doc.status as ScheduledItemStatus) || 'upcoming',
-    createdBy: doc.createdBy ?? null,
-    createdAt: doc.createdAt ?? null,
-  }
-}
 
 /**
  * GET /api/operator/calendar
@@ -71,31 +38,18 @@ export async function GET(request: Request) {
   const kind = (searchParams.get('kind') as ScheduledItemKind) || undefined
   const status = (searchParams.get('status') as ScheduledItemStatus) || undefined
 
-  if (!process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {
-    return NextResponse.json({ items: [], count: 0 }, { headers: { 'cache-control': 'no-store' } })
+  const source = operatorReads({ principalId: caller.principalId, principalKind: caller.principalKind })
+  if (!source.ok) {
+    return NextResponse.json(source.body, { status: source.status, headers: { 'cache-control': 'no-store' } })
   }
 
   try {
-    const client = getSanityClient('read')
-    const query = `*[_type == "scheduledItem"] | order(startsAt asc)[0...200]{
-      _id, title, kind, startsAt, endsAt, allDay, recurrence,
-      linkedCommitment, linkedDecision, linkedContact, notes, status, createdBy, createdAt
-    }`
-
-    const rows = await client.fetch<ScheduledItemDoc[]>(query).then((r) => r ?? []).catch(() => [] as ScheduledItemDoc[])
-    const items = rows.map(toScheduledItem)
-    const filtered = filterCalendarItems(items, { from, to, kind, status })
-
-    return NextResponse.json(
-      { items: filtered, count: filtered.length },
-      { headers: { 'cache-control': 'no-store' } },
-    )
+    const calendar = await source.reads.calendar({ from, to, kind, status })
+    return NextResponse.json(calendar, { headers: { 'cache-control': 'no-store' } })
   } catch (error) {
     console.error('[operator/calendar] GET failed', error instanceof Error ? error.name : 'UnknownError')
-    return NextResponse.json(
-      { error: 'Could not load calendar items.', code: 'unavailable' },
-      { status: 503, headers: { 'cache-control': 'no-store' } },
-    )
+    const refusal = operatorRefusal(source.reads.source, error)
+    return NextResponse.json(refusal.body, { status: refusal.status, headers: { 'cache-control': 'no-store' } })
   }
 }
 
@@ -109,14 +63,14 @@ export async function POST(request: Request) {
   const limited = takeWebRateLimit('write', caller.principalId)
   if (limited) return NextResponse.json(limited.body, { status: limited.status, headers: limited.headers })
 
-  let body: any
+  let body: Record<string, unknown>
   try {
-    body = await request.json()
+    body = (await request.json()) as Record<string, unknown>
   } catch {
     return NextResponse.json({ error: 'Malformed JSON payload.', code: 'invalid_json' }, { status: 400 })
   }
 
-  const validation = validateScheduledItem(body)
+  const validation = validateScheduledItem(body as Partial<ScheduledItem>)
   if (!validation.valid) {
     return NextResponse.json(
       { error: `Validation failed: ${validation.errors.join(' ')}`, code: 'validation_error', details: validation.errors },
@@ -124,54 +78,33 @@ export async function POST(request: Request) {
     )
   }
 
-  const itemId = `scheduled-${randomUUID()}`
-  const now = new Date().toISOString()
-
-  const doc: ScheduledItem = {
-    id: itemId,
+  const item: ScheduledItem = {
+    id: `scheduled-${randomUUID()}`,
     title: String(body.title).trim(),
-    kind: body.kind,
-    startsAt: body.startsAt,
-    endsAt: body.endsAt || null,
+    kind: body.kind as ScheduledItemKind,
+    startsAt: String(body.startsAt),
+    endsAt: (body.endsAt as string | undefined) || null,
     allDay: body.allDay === true,
-    recurrence: body.recurrence || null,
-    linkedCommitmentId: body.linkedCommitmentId || null,
-    linkedDecisionId: body.linkedDecisionId || null,
-    linkedContactId: body.linkedContactId || null,
-    notes: body.notes || null,
-    status: body.status || 'upcoming',
+    recurrence: (body.recurrence as string | undefined) || null,
+    linkedCommitmentId: (body.linkedCommitmentId as string | undefined) || null,
+    linkedDecisionId: (body.linkedDecisionId as string | undefined) || null,
+    linkedContactId: (body.linkedContactId as string | undefined) || null,
+    notes: (body.notes as string | undefined) || null,
+    status: (body.status as ScheduledItemStatus | undefined) || 'upcoming',
     createdBy: caller.principalId,
-    createdAt: now,
+    createdAt: new Date().toISOString(),
   }
 
-  if (process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {
-    try {
-      const client = getSanityClient('write')
-      await client.createIfNotExists({
-        _id: itemId,
-        _type: 'scheduledItem',
-        title: doc.title,
-        kind: doc.kind,
-        startsAt: doc.startsAt,
-        endsAt: doc.endsAt,
-        allDay: doc.allDay,
-        recurrence: doc.recurrence,
-        linkedCommitment: doc.linkedCommitmentId ? { _type: 'reference', _ref: doc.linkedCommitmentId } : undefined,
-        linkedDecision: doc.linkedDecisionId ? { _type: 'reference', _ref: doc.linkedDecisionId } : undefined,
-        linkedContact: doc.linkedContactId ? { _type: 'reference', _ref: doc.linkedContactId } : undefined,
-        notes: doc.notes,
-        status: doc.status,
-        createdBy: doc.createdBy,
-        createdAt: doc.createdAt,
-      })
-    } catch (error) {
-      console.error('[operator/calendar] POST write failed', error instanceof Error ? error.name : 'UnknownError')
-      return NextResponse.json(
-        { error: 'Failed to persist scheduled item.', code: 'write_failure' },
-        { status: 503 },
-      )
-    }
+  const source = operatorReads({ principalId: caller.principalId, principalKind: caller.principalKind })
+  if (!source.ok) {
+    return NextResponse.json(source.body, { status: source.status, headers: { 'cache-control': 'no-store' } })
   }
 
-  return NextResponse.json({ item: doc }, { status: 201 })
+  try {
+    return NextResponse.json({ item: await source.reads.schedule(item) }, { status: 201 })
+  } catch (error) {
+    console.error('[operator/calendar] POST write failed', error instanceof Error ? error.name : 'UnknownError')
+    const refusal = operatorRefusal(source.reads.source, error)
+    return NextResponse.json(refusal.body, { status: refusal.status, headers: { 'cache-control': 'no-store' } })
+  }
 }

@@ -62,16 +62,32 @@ test('anything that is not one of the listed reads is not served: no writes, no 
   }
 })
 
-test('the inbox never turns a source it could not check into a silent zero', async () => {
+test('the inbox reads decisions natively with no data store configured', async () => {
   const fetchApp = await as(`Bearer ${TOKENS.supervisor}`)
   const result = await fetchApp('/api/inbox')
   assert.equal(result.status, 200)
-  const body = result.body as { items: unknown[]; sources: Array<{ id: string; status: string }>; counts: { actionable: number; complete: boolean } }
-  assert.deepEqual(body.sources.map((s) => s.id), ['decisions', 'workflows', 'agents', 'traces'])
-  assert.ok(body.sources.every((s) => s.status !== 'ok'), 'no data store is configured here, so nothing could be read')
-  assert.ok(body.sources.some((s) => s.status === 'unavailable'))
-  assert.equal(body.counts.complete, false)
-  assert.deepEqual(body.items, [])
+  const body = result.body as { items: unknown[]; sources: Array<{ id: string; status: string }> }
+  const decisions = body.sources.find((s) => s.id === 'decisions')
+  assert.equal(decisions?.status, 'ok', 'the native decision store needs no Sanity configuration')
+})
+
+test('the inbox never turns a source it could not check into a silent zero', async () => {
+  // Name the Sanity source while it has no credentials: the decisions read must
+  // report itself unavailable rather than look like an empty list.
+  process.env.QUICKSILVER_READ_SOURCE = 'sanity'
+  try {
+    const fetchApp = await as(`Bearer ${TOKENS.supervisor}`)
+    const result = await fetchApp('/api/inbox')
+    assert.equal(result.status, 200)
+    const body = result.body as { items: unknown[]; sources: Array<{ id: string; status: string }>; counts: { actionable: number; complete: boolean } }
+    assert.deepEqual(body.sources.map((s) => s.id), ['decisions', 'workflows', 'agents', 'traces'])
+    assert.ok(body.sources.every((s) => s.status !== 'ok'), 'the selected data source is not configured here, so nothing could be read')
+    assert.ok(body.sources.some((s) => s.status === 'unavailable'))
+    assert.equal(body.counts.complete, false)
+    assert.deepEqual(body.items, [])
+  } finally {
+    delete process.env.QUICKSILVER_READ_SOURCE
+  }
 })
 
 test('the inbox skips the sources a person may not read and says so', async () => {

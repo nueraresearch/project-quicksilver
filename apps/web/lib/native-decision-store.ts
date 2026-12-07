@@ -283,12 +283,16 @@ async function localList(
 }
 
 async function localCompany(domain: NativeDecisionDomain): Promise<Company> {
-  const [entityRecords, capabilityRecords] = await Promise.all([
+  const [entityRecords, capabilityRecords, departmentRecords] = await Promise.all([
     domain.repository.list(domain.scope, 'entity'),
     domain.repository.list(domain.scope, 'capability'),
+    domain.repository.list(domain.scope, 'department'),
   ])
   const capabilityNames = new Map(
     capabilityRecords.map((record) => [record.id, typeof record.fields.name === 'string' ? record.fields.name : record.id]),
+  )
+  const departmentNames = new Map(
+    departmentRecords.map((record) => [record.id, typeof record.fields.name === 'string' ? record.fields.name : record.id]),
   )
   const entityNames = new Map(
     entityRecords.map((record) => [record.id, typeof record.fields.name === 'string' ? record.fields.name : record.id]),
@@ -298,14 +302,18 @@ async function localCompany(domain: NativeDecisionDomain): Promise<Company> {
       ? record.fields.capabilities.filter((id): id is string => typeof id === 'string')
       : []
     const reportsTo = typeof record.fields.reportsTo === 'string' ? record.fields.reportsTo : null
+    const departments = Array.isArray(record.fields.departments)
+      ? record.fields.departments.filter((id): id is string => typeof id === 'string')
+      : []
+    const departmentId = departments[0] ?? (typeof record.fields.department === 'string' ? record.fields.department : null)
     return {
       id: record.id,
       name: typeof record.fields.name === 'string' ? record.fields.name : record.id,
       entityType: typeof record.fields.kind === 'string' ? record.fields.kind : 'unknown',
-      availability: null,
-      riskProfile: null,
-      costProfile: null,
-      department: null,
+      availability: typeof record.fields.availability === 'string' ? record.fields.availability : null,
+      riskProfile: typeof record.fields.riskProfile === 'number' && Number.isFinite(record.fields.riskProfile) ? record.fields.riskProfile : null,
+      costProfile: typeof record.fields.costProfile === 'string' ? record.fields.costProfile : null,
+      department: departmentId === null ? null : departmentNames.get(departmentId) ?? departmentId,
       reportsTo: reportsTo === null ? null : { id: reportsTo, name: entityNames.get(reportsTo) ?? reportsTo },
       capabilities: capabilities.map((id) => ({ id, name: capabilityNames.get(id) ?? id })),
     }

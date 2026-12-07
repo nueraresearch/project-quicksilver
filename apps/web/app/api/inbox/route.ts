@@ -13,26 +13,11 @@
 import { NextResponse } from 'next/server'
 import { appFetchFor } from '@/lib/app-read-routes'
 import { attentionCounts, buildAttention, type DecisionInput, type SourceStatus } from '@/lib/attention'
-import { currentPolicySnapshotVersion, decisionActionFingerprint } from '@/lib/nqc-approval'
 import { guardWebRoute } from '@/lib/route-guard'
 import { apiErrorBody } from '@/lib/api-errors'
-import { getSanityClient } from '@/lib/sanity-client'
+import { operatorReads } from '@/lib/operator-reads'
 
 export const dynamic = 'force-dynamic'
-
-const DECISIONS_QUERY = `*[_type == "decision" && status in ["awaiting-approval", "proposed", "rollback-proposed", "approved", "rejected", "failed"]]
-  | order(coalesce(createdAt, _createdAt) desc)[0...60]{
-  _id, question, selectedAction, status, riskLevel, requiredApproval, requestedBy, proposedBy, createdAt, policySnapshotVersion,
-  "actorId": candidateActions[0].actor._ref,
-  "policyIds": policyChecks[].policy._ref,
-  "why": why{ headline, risk{ band, finalRisk }, whatWouldChangeIt[]{ change, improves, simulated, outcome{ recommendation, riskLevel } } }
-}`
-
-interface Row {
-  _id: string; question?: string | null; selectedAction?: string | null; status?: string | null; riskLevel?: number | null
-  requiredApproval?: boolean | null; requestedBy?: string | null; proposedBy?: string | null; actorId?: string | null
-  createdAt?: string | null; policySnapshotVersion?: string | null; policyIds?: string[] | null; why?: DecisionInput['why']
-}
 
 const unavailable = (id: SourceStatus['id'], reason: string): SourceStatus => ({ id, status: 'unavailable', reason })
 const skipped = (id: SourceStatus['id'], reason: string): SourceStatus => ({ id, status: 'skipped', reason })
@@ -60,36 +45,12 @@ export async function GET(request: Request) {
 
   await Promise.all([
     (async () => {
-      if (!process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) return void sources.push(unavailable('decisions', 'The data store is not configured.'))
+      const source = operatorReads({ principalId: me, principalKind: caller.principalKind })
+      if (!source.ok) return void sources.push(unavailable('decisions', source.body.error))
       try {
-        const client = getSanityClient('read')
-        const rows = (await client.fetch<Row[]>(DECISIONS_QUERY)) ?? []
-        // Staleness mirrors the approve route: the live policy revisions against the ones recorded at planning.
-        const liveByKey = new Map<string, string | null>()
-        for (const row of rows) {
-          if (row.status !== 'awaiting-approval' && row.status !== 'proposed') continue
-          const ids = [...new Set(row.policyIds ?? [])].sort()
-          const key = ids.join('|')
-          if (!liveByKey.has(key)) liveByKey.set(key, await currentPolicySnapshotVersion(client, ids))
-        }
-        decisions = rows.map((row): DecisionInput => {
-          const status = row.status ?? 'proposed'
-          const ids = [...new Set(row.policyIds ?? [])].sort()
-          const pending = status === 'awaiting-approval' || status === 'proposed'
-          const stale = pending && (!row.policySnapshotVersion || liveByKey.get(ids.join('|')) !== row.policySnapshotVersion)
-          if (row.selectedAction && row.policySnapshotVersion) {
-            fingerprints[row._id] = decisionActionFingerprint({
-              decisionId: row._id, selectedAction: row.selectedAction, policySnapshotVersion: row.policySnapshotVersion,
-              riskLevel: row.riskLevel ?? 0, requiredApproval: row.requiredApproval ?? false,
-            })
-          }
-          return {
-            id: row._id, title: row.question?.trim() || row.selectedAction?.trim() || 'Untitled decision', action: row.selectedAction ?? null,
-            status, riskLevel: row.riskLevel ?? null, requiredApproval: row.requiredApproval === true, requestedBy: row.requestedBy ?? null,
-            proposedBy: row.proposedBy ?? null, actorId: row.actorId ?? null, createdAt: row.createdAt ?? null,
-            policySnapshotVersion: row.policySnapshotVersion ?? null, stale, why: row.why ?? null,
-          }
-        })
+        const attention = await source.reads.attention()
+        decisions = attention.decisions
+        Object.assign(fingerprints, attention.fingerprints)
         sources.push({ id: 'decisions', status: 'ok' })
       } catch (error) {
         console.error('[inbox] decisions failed', error instanceof Error ? error.name : 'UnknownError')
