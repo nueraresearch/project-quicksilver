@@ -1,14 +1,10 @@
 {
   "note": "Every apps/web file that imports the Sanity client. New imports fail the boundary test; a file removed from here must also stop importing Sanity. Shrinking this list is how the migration finishes.",
-  "maxEntries": 17,
+  "maxEntries": 13,
   "entries": [
     {
       "path": "app/api/dashboard/finance/route.ts",
       "reason": "Finance overview still reads ledger, revenue and cost documents directly from Sanity; the host serves none of them."
-    },
-    {
-      "path": "app/api/dashboard/overview/route.ts",
-      "reason": "The business dashboard joins decisions, experiments and operating metrics; only decisions have a native route so far."
     },
     {
       "path": "app/api/decisions/[id]/action/route.ts",
@@ -31,24 +27,8 @@
       "reason": "Explicit non-default adapter: rollback is native by default; this Sanity body remains for deployments that still select the Sanity decision source."
     },
     {
-      "path": "app/api/inbox/route.ts",
-      "reason": "The inbox joins decisions, commitments and attention items; commitments have no native collection yet."
-    },
-    {
       "path": "app/api/memory/route.ts",
       "reason": "It checks that a source decision exists in Sanity before accepting a governed memory write."
-    },
-    {
-      "path": "app/api/operator/calendar/route.ts",
-      "reason": "Scheduled items and calendar state live only in Sanity."
-    },
-    {
-      "path": "app/api/operator/queue/route.ts",
-      "reason": "The operator queue joins decisions, commitments and scheduled items from Sanity."
-    },
-    {
-      "path": "app/api/operator/reviews/route.ts",
-      "reason": "Reviews and their source records are Sanity documents; the host has no review collection."
     },
     {
       "path": "app/api/plan/route.ts",
@@ -65,6 +45,10 @@
     {
       "path": "lib/workflow-publication-store.ts",
       "reason": "Only the credential-free QS_SANITY_MOCK harness imports the Sanity client; publications default to the atomic native JSONL journal."
+    },
+    {
+      "path": "lib/sanity-operator-reads.ts",
+      "reason": "The operator read seam's Sanity adapter: queue, calendar, reviews and dashboard GROQ live here and run only when a deployment names QUICKSILVER_READ_SOURCE=sanity."
     },
     {
       "path": "lib/sanity-company-reads.ts",

@@ -264,17 +264,35 @@ fails closed without it. On the native path that record goes to the append-only
 JSONL file named by `QUICKSILVER_AUTHORIZATION_AUDIT_PATH`, so the read does not
 reach Sanity for its audit trail either. An unset path refuses the request.
 
-Still Sanity-only on those screens, and labelled as such in the UI: approve,
-reject, execute and rollback actions; the policy snapshot and action
-fingerprint; the kernel's risk arithmetic and explanation; measured evidence
-titles; the audit export; and Studio record editing. Console pages outside the
-decision and company-data views (agent catalog, workflows, monitoring, memory)
-still read their existing sources.
+Actions no longer stop at the seam's Sanity adapter. Approve, reject, execute,
+rollback and request-evidence are native by default, and the policy snapshot,
+process definition, approval and execution fingerprints and append-only audit
+are written to the same tenant repository. Sanity is reachable only when
+`QUICKSILVER_DECISION_SOURCE=sanity` (or the Sanity-mock harness) is selected.
+Still Sanity-only, and labelled as such in the UI: measured evidence titles, the
+audit export, observe and resume, the kernel's stored explanation on Sanity
+documents, and Studio record editing.
+
+The operator read models have their own seam (`apps/web/lib/operator-reads.ts`).
+The queue, calendar, reviews and business dashboard read native decisions,
+commitments, scheduled items, reviews, metrics and experiments from the tenant
+store, and calendar items and review snapshots are written natively. The
+inbox's decision cards come from the same native decisions with the exact
+approval fingerprint the action route checks, and staleness compares the stored
+policy snapshot with the live policy records. Sanity is the explicit adapter
+(`QUICKSILVER_READ_SOURCE=sanity`). The host API does not serve the operator
+collections yet, so these views read the console's configured native data
+directory; serving them over the host is part of the host-shadow stage. Console
+pages outside the decision, company-data and operator views (agent catalog,
+workflows, monitoring, memory) still read their existing sources.
 
 This is the native domain layer with a local HTTP surface, not the chassis.
 Still missing from the stages above: an admin surface, a Strapi chassis if one
 is chosen, data migration and parity rehearsal, local identity, and the owner
-sign-off that changes the default backend. Sanity remains the source of truth for the running console until then.
+sign-off that changes the default backend. Sanity is still required for the
+content rows that have not migrated (agent catalog, workflow publication,
+chat/inbox history, Studio, seeding and context), and the matrix gate exits
+non-zero until those rows and the remaining core capabilities pass.
 
 ## Implemented First Increment: SMTP
 
