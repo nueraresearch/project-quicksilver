@@ -7,19 +7,40 @@
  * Sanity-mock harness. A half-configured native host is a refusal, never a
  * reason to quietly read Sanity.
  *
- * The operator records themselves (commitments, scheduled items, reviews,
- * metrics, experiments) are served from the console's native store. The host
- * API does not serve those collections yet; that is the host-shadow block, not
- * a silent fallback. Decisions and entities inside these views come from the
- * same native store, so a view cannot mix a native decision with a Sanity one.
+ * With a native host configured, every operator read goes through its
+ * authorized HTTP API: commitments, scheduled items, reviews, metrics and
+ * experiments from `/api/operator/*`, decisions from `/api/decisions/*`, and
+ * the attention fingerprints from the host rather than recomputed in the
+ * console. With no host configured the console opens the same tenant
+ * repository in process. The local store is that explicit no-host mode, not a
+ * fallback when the host is unreachable.
  */
-import { assembleReview, filterCalendarItems, type CalendarRangeOptions, type ReviewCadence, type ReviewData, type ScheduledItem } from '@quicksilver/operator'
+import {
+  assembleReview,
+  filterCalendarItems,
+  type CalendarRangeOptions,
+  type ReviewCadence,
+  type ReviewData,
+  type ScheduledItem,
+} from '@quicksilver/operator'
 
 import type { DecisionInput } from './attention.ts'
-import { summarizeDecisions, type BusinessOverview } from './business-dashboard.ts'
+import { summarizeDecisions, type BusinessOverview, type DecisionSnapshot } from './business-dashboard.ts'
 import { type ReadsRefusal } from './company-reads.ts'
-import type { NativeCaller } from './native-host.ts'
-import { readSource } from './native-host.ts'
+import { nativeHostFor, readSource, type NativeCaller, type ReadSource } from './native-host.ts'
+import {
+  createHostReview,
+  createHostScheduledItem,
+  loadHostAttention,
+  loadHostCommitments,
+  loadHostDecisionSnapshots,
+  loadHostExperiments,
+  loadHostMetrics,
+  loadHostOverview,
+  loadHostQueueDecisions,
+  loadHostReviews,
+  loadHostScheduledItems,
+} from './native-operator-http.ts'
 import {
   createNativeReview,
   createNativeScheduledItem,
@@ -31,6 +52,7 @@ import {
   listNativeQueueDecisions,
   listNativeReviews,
   listNativeScheduledItems,
+  type NativeCommitment,
 } from './native-operator-store.ts'
 import { buildQueue, type OperatorQueue } from './operator-queue.ts'
 import { sanityOperatorReads } from './sanity-operator-reads.ts'
@@ -40,6 +62,8 @@ const REVIEW_DECISION_STATUSES = ['awaiting-approval', 'proposed', 'rollback-pro
 
 export interface OperatorReads {
   readonly source: 'native' | 'sanity'
+  /** Where native records came from: the host API or the in-process store. */
+  readonly transport: 'host' | 'local' | 'sanity'
   /** The operator's four attention buckets. */
   queue(now?: number): Promise<OperatorQueue>
   calendar(filter: CalendarRangeOptions): Promise<{ items: ScheduledItem[]; count: number }>
@@ -54,11 +78,7 @@ export interface OperatorReads {
 
 export type OperatorReadsResult = { ok: true; reads: OperatorReads } | ReadsRefusal
 
-async function nativeReviewInputs(caller: NativeCaller, env: Readonly<Record<string, string | undefined>>) {
-  const [decisions, commitments] = await Promise.all([
-    listNativeDecisionSnapshots(caller, env),
-    listNativeCommitments(caller, env),
-  ])
+function reviewInputs(decisions: DecisionSnapshot[], commitments: NativeCommitment[]) {
   return {
     decisions: decisions
       .filter((decision) => REVIEW_DECISION_STATUSES.includes(decision.status))
@@ -85,12 +105,14 @@ async function nativeReviewInputs(caller: NativeCaller, env: Readonly<Record<str
   }
 }
 
+/** The in-process store: the explicit no-host mode. */
 export function nativeOperatorReads(
   caller: NativeCaller,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): OperatorReads {
   return {
     source: 'native',
+    transport: 'local',
 
     async queue(now = Date.now()) {
       const [decisions, commitments, scheduled] = await Promise.all([
@@ -126,12 +148,20 @@ export function nativeOperatorReads(
     async reviews() {
       const stored = await listNativeReviews(caller, env)
       if (stored.length > 0) return stored.slice(0, 20)
-      const live = assembleReview({ cadence: 'daily', ...(await nativeReviewInputs(caller, env)) })
+      const [decisions, commitments] = await Promise.all([
+        listNativeDecisionSnapshots(caller, env),
+        listNativeCommitments(caller, env),
+      ])
+      const live = assembleReview({ cadence: 'daily', ...reviewInputs(decisions, commitments) })
       return [{ ...live, id: 'preview-daily' }]
     },
 
     async createReview(cadence: ReviewCadence) {
-      const review = assembleReview({ cadence, ...(await nativeReviewInputs(caller, env)) })
+      const [decisions, commitments] = await Promise.all([
+        listNativeDecisionSnapshots(caller, env),
+        listNativeCommitments(caller, env),
+      ])
+      const review = assembleReview({ cadence, ...reviewInputs(decisions, commitments) })
       return createNativeReview(caller, { ...review, id: `review-${Date.now()}` }, env)
     },
 
@@ -156,10 +186,87 @@ export function nativeOperatorReads(
   }
 }
 
+/**
+ * The configured native host: every record comes over the authorized API, so
+ * the console needs no data directory and no shared credential.
+ */
+export function nativeHostOperatorReads(
+  source: Extract<ReadSource, { kind: 'native' }>,
+  caller: NativeCaller,
+  fetcher: typeof fetch = fetch,
+): OperatorReads {
+  const host = nativeHostFor(source, caller)
+
+  return {
+    source: 'native',
+    transport: 'host',
+
+    async queue(now = Date.now()) {
+      const [decisions, commitments, scheduled] = await Promise.all([
+        loadHostQueueDecisions(host, fetcher),
+        loadHostCommitments(host, fetcher),
+        loadHostScheduledItems(host, fetcher),
+      ])
+      return buildQueue(
+        {
+          decisions,
+          commitments,
+          scheduled: scheduled.map((item) => ({
+            id: item.id,
+            title: item.title,
+            kind: item.kind,
+            startsAt: item.startsAt,
+            counterpartyName: null,
+          })),
+        },
+        now,
+      )
+    },
+
+    async calendar(filter: CalendarRangeOptions) {
+      const items = filterCalendarItems(await loadHostScheduledItems(host, fetcher), filter)
+      return { items, count: items.length }
+    },
+
+    schedule(item: ScheduledItem) {
+      return createHostScheduledItem(host, item, fetcher)
+    },
+
+    async reviews() {
+      const stored = await loadHostReviews(host, fetcher)
+      if (stored.length > 0) return stored.slice(0, 20)
+      const [decisions, commitments] = await Promise.all([
+        loadHostDecisionSnapshots(host, fetcher),
+        loadHostCommitments(host, fetcher),
+      ])
+      const live = assembleReview({ cadence: 'daily', ...reviewInputs(decisions, commitments) })
+      return [{ ...live, id: 'preview-daily' }]
+    },
+
+    async createReview(cadence: ReviewCadence) {
+      const [decisions, commitments] = await Promise.all([
+        loadHostDecisionSnapshots(host, fetcher),
+        loadHostCommitments(host, fetcher),
+      ])
+      const review = assembleReview({ cadence, ...reviewInputs(decisions, commitments) })
+      return createHostReview(host, { ...review, id: `review-${Date.now()}` }, fetcher)
+    },
+
+    overview() {
+      return loadHostOverview(host, fetcher)
+    },
+
+    attention() {
+      return loadHostAttention(host, fetcher)
+    },
+  }
+}
+
 /** The console's operator records source for this request, or a refusal. */
 export function operatorReads(
   caller: NativeCaller,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  fetcher: typeof fetch = fetch,
 ): OperatorReadsResult {
   const source = readSource(env)
   if (source.kind === 'invalid') {
@@ -177,6 +284,7 @@ export function operatorReads(
       }
     }
   }
+  if (source.kind === 'native') return { ok: true, reads: nativeHostOperatorReads(source, caller, fetcher) }
   return { ok: true, reads: nativeOperatorReads(caller, env) }
 }
 

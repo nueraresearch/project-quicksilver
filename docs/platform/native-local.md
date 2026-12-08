@@ -92,10 +92,11 @@ Exit codes: `0` the removal gate passes; `1` blocked, with each non-native core
 capability and its gap printed; `2` the matrix itself is missing, empty,
 malformed, references a missing evidence path, or claims `native` without a
 test as evidence. A blocked gate is the expected state today: local BYO-model
-planning and the native decision store are the native core rows, the ontology
-scaffold, tenant-scoped query contracts, API response contracts, tenant
-isolation, SMTP submission and the migration rehearsal harness are partial, and
-the remaining Sanity content capabilities, local identity, model provisioning,
+planning, the native decision store, the agent catalog and native workflow
+publication are the native core rows, the ontology scaffold, tenant-scoped query
+contracts, API response contracts, tenant isolation, SMTP submission,
+native seed fixtures and the migration rehearsal harness are partial, and the
+remaining Sanity content capabilities, local identity, model provisioning,
 inbound email, STARTTLS submission and live native delivery are absent.
 Sanity, OIDC and Resend stay required for those features; removing any of them
 before its rows are native would violate the gate and R1.
@@ -189,7 +190,7 @@ Capabilities can now carry the kernel's risk inputs (`baseRiskLevel`,
 kernel cannot evaluate becomes a review requirement, because an unevaluated
 condition must never loosen a restriction.
 
-The coverage runs credential-free as `npm run cms:test` (66 tests) inside
+The coverage runs credential-free as `npm run cms:test` (72 tests) inside
 `npm run verify`, and the workspace type check covers it.
 
 ## Implemented: console read path
@@ -280,19 +281,33 @@ store, and calendar items and review snapshots are written natively. The
 inbox's decision cards come from the same native decisions with the exact
 approval fingerprint the action route checks, and staleness compares the stored
 policy snapshot with the live policy records. Sanity is the explicit adapter
-(`QUICKSILVER_READ_SOURCE=sanity`). The host API does not serve the operator
-collections yet, so these views read the console's configured native data
-directory; serving them over the host is part of the host-shadow stage. Console
-pages outside the decision, company-data and operator views (agent catalog,
-workflows, monitoring, memory) still read their existing sources.
+(`QUICKSILVER_READ_SOURCE=sanity`).
+
+The host now serves those operator collections from the tenant's C1 store:
+`/api/operator/{commitments,scheduled-items,reviews,metrics,experiments}` reads
+and, for scheduled items and reviews, writes under the same per-person
+assertion, and a non-human principal cannot record an operator item. The inbox's
+fingerprints and staleness come from `/api/decisions/attention` instead of being
+recomputed in the console. With a host configured the read models go through
+that API and no local data directory is needed; the in-process store is only
+the explicit no-host mode. `quicksilver/host/operator-shadow.test.ts` covers a
+populated tenant, an empty tenant and cross-tenant isolation, and
+`apps/web/lib/native-operator-host.test.ts` proves the console's queue,
+calendar, reviews, dashboard and inbox read through the host while their
+configured local directory stays empty. Console pages outside the decision,
+company-data and operator views (agent catalog, workflows, monitoring, memory)
+still read their existing sources.
 
 This is the native domain layer with a local HTTP surface, not the chassis.
 Still missing from the stages above: an admin surface, a Strapi chassis if one
 is chosen, data migration and parity rehearsal, local identity, and the owner
-sign-off that changes the default backend. Sanity is still required for the
-content rows that have not migrated (agent catalog, workflow publication,
-chat/inbox history, Studio, seeding and context), and the matrix gate exits
-non-zero until those rows and the remaining core capabilities pass.
+sign-off that changes the default backend. Seeding and the Studio's desk
+sections now come from the CMS module (`apps/studio/seed/native.ts`,
+`quicksilver/cms/catalog-sections.ts`), so no seed script imports a Sanity
+client. Sanity is still required for the content rows that have not migrated
+(chat/inbox history, Studio record editing, the finance ledger, plan writing,
+observe/resume and agent context), and the matrix gate exits non-zero until
+those rows and the remaining core capabilities pass.
 
 ## Implemented First Increment: SMTP
 
