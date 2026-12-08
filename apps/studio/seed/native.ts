@@ -268,7 +268,11 @@ function decisionRecord(entry: DecisionSeed): NewOntologyRecord {
   }
 }
 
-function seedRecords(): Array<{ name: string; type: OntologyType; records: NewOntologyRecord[] }> {
+/**
+ * The seed dataset as native records, in dependency order. Exported for the
+ * migration rehearsal, which imports the same corpus the seed writes.
+ */
+export function seedOntologyRecords(): Array<{ name: string; type: OntologyType; records: NewOntologyRecord[] }> {
   return [
     { name: 'organization', type: 'organization', records: [organizationRecord(seed.organization)] },
     { name: 'capabilities', type: 'capability', records: seed.capabilities.map(capabilityRecord) },
@@ -296,7 +300,7 @@ function writer(options: NativeSeedOptions) {
 export async function seedNatively(options: NativeSeedOptions = {}): Promise<NativeSeedResult> {
   const { root, tenantId, repository, scope } = writer(options)
   const counts: Record<string, number> = {}
-  for (const group of seedRecords()) {
+  for (const group of seedOntologyRecords()) {
     for (const record of group.records) await repository.put(scope, record)
     counts[group.name] = group.records.length
   }

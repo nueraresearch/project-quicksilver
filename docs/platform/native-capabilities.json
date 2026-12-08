@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-07",
+  "updated": "2026-12-08",
   "gate": "default-backend removal gate",
   "providers": [
     {
@@ -187,9 +187,11 @@
       "evidence": [
         "scripts/native-migration-rehearsal.mjs",
         "scripts/native-migration-rehearsal.test.mjs",
-        "docs/platform/native-local.md"
+        "scripts/native-migration-rehearsal-native.ts",
+        "scripts/native-migration-rehearsal-native.test.mjs",
+        "apps/studio/seed/native.ts"
       ],
-      "gaps": "The rehearsal harness compares exported JSONL by id and SHA-256 digest, verifies snapshot integrity and restores a snapshot. It has not run against a real Sanity export, does not prove tenant refusals or a deployed restart/restore, and has no owner sign-off.",
+      "gaps": "The export harness proves export-to-export parity, snapshot verification and JSONL restore. The native-corpus rehearsal imports 58 records across 14 ontology and C1 operator domains through the native stores on a clean root, prints a per-domain count and SHA-256 content digest (total 1064bb4b…), and proves a second import changes neither counts nor digests, a second tenant receives the same corpus without changing the first, a third tenant stays empty, and the seed/rehearsal path contains no Sanity client or GROQ. Still missing: a real Sanity export, asset and tombstone handling, a deployed restart/restore, and owner sign-off.",
       "r1": "No cutover may begin before a rehearsal runs on real exports with a tested rollback and owner sign-off."
     },
     {

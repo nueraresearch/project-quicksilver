@@ -19,7 +19,7 @@ These are constraints, not stage objectives.
 7. **Real exports, not fixtures, are the cutover evidence.** Fixtures prove the harness works; they do not prove migration parity.
 8. **R1 — retire after replacement.** Sanity may not be demoted in the same milestone that introduces its replacement. Replacement evidence lands first; demotion is a later, separately approved change.
 
-## 2. Current baseline (matrix v1, updated 2026-12-07; API counts re-measured at HEAD)
+## 2. Current baseline (matrix v1, updated 2026-12-08; API counts re-measured at HEAD)
 
 The executable gate currently exits **1**:
 
@@ -29,9 +29,37 @@ The executable gate currently exits **1**:
 - The current Sanity Studio defines **36 schema types**.
 - **48 route files / 51 operations**, matching the 51 operations declared in `docs/api/openapi.json`. The invocation harness enumerates all 51 with **0 unimportable** modules, validates **37 of 51** against the declared response schema, and leaves **14 of 51** not successful: 8 answer 500 (unconfigured model provider, product-memory root, or entity store), 5 answer 503, and 1 answers 401 (no browser session). Those 14 need native seeded data or another configured dependency. Measured with `QS_SCHEMA_REPORT=1` against `apps/web/lib/api-response-schema.test.ts`.
 - The older **42 of 46** figure is the pre-operator credential-baseline snapshot at `3f7261c` (45 route files / 46 operations), not a second inventory: PR #120 added three operator route files and five operations, producing today's 48 files / 51 operations. See [C0's reconciliation](native-cms-c0-inventory.md#the-46-importable-handlers-figure).
-- The rehearsal harness proves export-to-export parity, snapshot integrity, and JSONL restore only. It has **not** run against a real Sanity export, does not prove tenant refusals or a deployed restart/restore, and has no owner sign-off.
+- The export rehearsal proves export-to-export parity, snapshot integrity, and JSONL restore. The native-corpus rehearsal (`npm run native:rehearsal`) imports 58 records across 14 ontology and operator domains through the native stores on a clean root, with per-domain counts and SHA-256 content digests (total `1064bb4b64b9d575c02a9b47dd74135cc03aec693ac724889ce065fa449ed9b6`), and proves a second import is identical, a second tenant is isolated and the path has no Sanity client or GROQ. It has **not** run against a real Sanity export, does not handle assets or tombstones, does not prove a deployed restart/restore, and has no owner sign-off.
+- **No matrix row flipped in this block.** The totals remain 4 native, 7 partial and 12 absent of 23 core rows.
 
 No cutover is authorized from this baseline.
+
+### 2.1 Current blocking rows (19 of 23 core)
+
+Every row below is a blocker in `docs/platform/native-capabilities.json`; the
+full gap text lives there.
+
+| Row | Status | Blocking fact |
+|---|---|---|
+| `content.ontology` | partial | No Strapi host is runtime-registered, and relations do not enforce same-tenant composite keys. |
+| `content.query.tenant` | partial | No route executes the six tenant-scoped query contracts with a principal-derived tenant. |
+| `content.chat-inbox` | absent | Chat and inbox reads and writes are Sanity-backed. |
+| `content.studio-admin` | absent | Studio is the Sanity application; there is no native admin or editor. |
+| `content.seed-fixtures` | partial | The seed writes natively, but demo-reset and demo-seed-decisions still write Sanity documents. |
+| `content.context-retrieval` | absent | Context assembly is a placeholder; grounded query uses Sanity Context MCP. |
+| `content.migration-rehearsal` | partial | No real Sanity export, asset or tombstone handling, deployed restart/restore, or owner sign-off. |
+| `content.api-response-contract` | partial | 37 of 51 operations validate; 14 need seeded data or a configured dependency. |
+| `content.tenant-isolation` | partial | Same-tenant relations are not enforced in a production repository, and not every route derives tenant from a credential. |
+| `content.backup-restore` | absent | No native backup, restore, lifecycle or disaster-recovery procedure. |
+| `content.credential-free-startup` | absent | Data-backed routes still require Sanity or the mock when Sanity is unset. |
+| `inference.local-install` | absent | No hardware detection, pinned runtime, verified model download or health surface. |
+| `identity.oidc-signin` | absent | Sign-in is Google-owned; there is no local credential. |
+| `identity.local-enrollment` | absent | No owner enrollment, local signing/encryption keys, rotation, recovery or revocation. |
+| `identity.session-store` | absent | No native session store or local revocation path. |
+| `email.smtp-submission` | partial | Implicit TLS 465 and AUTH PLAIN only. |
+| `email.starttls` | absent | Port 587 STARTTLS is refused; there is no plaintext downgrade. |
+| `email.inbound` | absent | No IMAP/POP3 polling, MIME parsing, thread handling or inbound identity. |
+| `email.live-delivery` | absent | No live native SMTP mailbox evidence. |
 
 ## 3. Ordered stages
 

@@ -117,10 +117,50 @@ It prints source and target counts and overall SHA-256 digests, refuses empty
 datasets and duplicate ids, exits 1 on any missing, extra or changed record, and
 writes a snapshot manifest with a per-record digest. `verify` detects a tampered
 snapshot; `restore` is the rollback path and re-verifies the written file. Exit
-codes are 0 clean, 1 diverged or corrupt, 2 invalid input. It proves
-export-to-export parity and rollback mechanics. It does not prove a Sanity
-extraction, tenant refusals, a deployed restart/restore, or owner sign-off; the
-matrix row stays `partial` until those exist.
+codes are 0 clean, 1 diverged or corrupt, 2 invalid input.
+
+`scripts/native-migration-rehearsal-native.ts` is the native-corpus rehearsal.
+It takes the Sanity-era seed corpus, writes all of it through the native stores
+(ontology repository plus the five C1 operator repositories), and audits the
+result. The operator slice is a deterministic fixture because the Sanity-era
+seed contained no operator rows; it exists so every migrated store is exercised.
+
+```sh
+npm run native:rehearsal -- --root data/rehearsal
+```
+
+Recorded on an empty root (`core 4 native, 7 partial, 12 absent` matrix):
+
+| Domain | Records | Content digest (SHA-256) |
+|---|---:|---|
+| `organization` | 1 | `84e7d562ed44e2802355aa4685d0a7f67aeadf5687fd76a913d3c4c38eb2fcee` |
+| `capabilities` | 10 | `5c17f9a6948f0d6fdf6ed9d1e446ba86e9eee02dfa4e693000200b1da03b0d0f` |
+| `policies` | 6 | `7e79274bb183d8aafbbfe03cfbe7366fb9c05ad15b1a8f09eafd7b386b5ec74f` |
+| `entities` | 18 | `4ba75eb26bb8060a8bacb6a746260c9c1950fad09ddbf5ef787c89fbb7190d64` |
+| `departments` | 6 | `273429efae1333c6a299fa1a94b1c3fca0ddca320e597795c7b6712cf300fdb7` |
+| `objectives` | 3 | `47fed1fd8caf0ca9fa7fe24bf8de241b5574a6effaba6f905688c014b4e6a869` |
+| `workflows` | 2 | `813756b46ccc1c1f149a47f19b6bf2a8955e6e0e4c45ccc85a6ad1c1721762d7` |
+| `evidence` | 6 | `64b4cc4898feb2f123283af74a2d97b16fbf19b810a6a351b021dafa770de454` |
+| `decisions` | 1 | `ed40d6925e111ee06f20158cd1e17ee36e57c72dca294336e7b82a89dbb8f73f` |
+| `operator.commitments` | 1 | `5e7758c48a46eac21b69a1bff13ce17059f4363c8c552f2a513b1ba7630077e3` |
+| `operator.scheduled-items` | 1 | `ed0b5d677805ae7b6bcaf38ada7acdcab645b839812bb6b32b086ebe4551d909` |
+| `operator.reviews` | 1 | `d434629b6741639c82f78554b01e48368ed566fe3b5bd8a5af8ad7cab1e0e1e6` |
+| `operator.metrics` | 1 | `9ec2966a2386652d4afb7802e363d6bc3c22d44aa6c0daab5f41a05e3524a21a` |
+| `operator.experiments` | 1 | `a9c1c0ec3eec42899245d78fc71b2c8b1780e2f6019688bf067be7a50bf99d70` |
+| **total** | **58** | `1064bb4b64b9d575c02a9b47dd74135cc03aec693ac724889ce065fa449ed9b6` |
+
+The digest is over ids and canonical business fields, excluding storage
+timestamps, revision counters and the tenant column, so it is stable across
+machines and repeated imports. The script proves a second import produces
+identical counts and digests with no duplicates; that a second tenant receives
+the same corpus under namespaced ids without changing the first tenant; that a
+third tenant stays empty; and that the rehearsal and seed sources contain no
+Sanity client, GROQ or write token. A rogue record fails the audit, which the
+suite pins.
+
+What it still does not prove: a real Sanity export, asset or tombstone handling,
+a deployed restart/restore, or owner sign-off. `content.migration-rehearsal`
+stays `partial` until those exist.
 
 ## Delivery Order
 
