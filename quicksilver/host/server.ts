@@ -20,8 +20,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { isPlainObject, QuicksilverRefusal, refuse, type RefusalCode } from '../utils/refusal.ts'
 import type { OntologyRecord, OntologyType, TenantScope } from '../utils/types.ts'
 import { FileStore, TenantRepository, type OntologyRepository } from '../repository/index.ts'
-import { DecisionLifecycle, type AuthorizeFn } from '../engine/decisionLifecycle.ts'
+import { DecisionLifecycle, decisionActionFingerprint, type AuthorizeFn } from '../engine/decisionLifecycle.ts'
 import { CONTEXT_ORDER, buildContextForTenant, type ContextType } from '../context/contextBuilder.ts'
+import { contentSections, EXCLUDED_CONTENT_STORES } from '../cms/catalog-sections.ts'
+import {
+  createHostOperatorStore,
+  HOST_OPERATOR_COLLECTIONS,
+  type HostOperatorCollection,
+  type HostOperatorStore,
+} from './operator-store.ts'
 import {
   getCapabilityGraph,
   getDecisionHistory,
@@ -45,6 +52,10 @@ export interface NativeHostOptions {
   repository?: OntologyRepository
   /** The kernel port. Without it, approval routes answer 501. */
   authorize?: AuthorizeFn
+  /** Defaults to a C1 store under `config.operatorDataDir ?? config.dataDir`. */
+  operatorStore?: HostOperatorStore
+  /** Overrides where the default C1 operator store is opened. */
+  operatorDataDir?: string
 }
 
 export interface NativeHost {
@@ -96,6 +107,17 @@ function queryParam(url: URL, name: string): string | undefined {
 }
 
 /** The statuses the console groups decisions by; counts always report all of them. */
+const PENDING_DECISION_STATUSES = ['awaiting-approval', 'proposed', 'rollback-proposed'] as const
+
+/** The JSON key each operator collection is served under. */
+const OPERATOR_RESPONSE_KEY: Record<HostOperatorCollection, string> = {
+  commitments: 'commitments',
+  'scheduled-items': 'items',
+  reviews: 'reviews',
+  metrics: 'metrics',
+  experiments: 'experiments',
+}
+
 const DECISION_LIST_STATUSES = [
   'proposed',
   'awaiting-approval',
@@ -170,7 +192,10 @@ async function readJson(request: IncomingMessage, maxBytes: number, allowEmpty =
 export function createNativeHost(options: NativeHostOptions): NativeHost {
   const config: NativeHostConfig = parseNativeHostConfig(options.config)
   const repository: OntologyRepository = options.repository ?? new TenantRepository(new FileStore(config.dataDir))
+  const operatorStore: HostOperatorStore =
+    options.operatorStore ?? createHostOperatorStore(options.operatorDataDir ?? config.operatorDataDir ?? config.dataDir)
   const contentTypes = registerPluginContentTypes()
+  const sections = contentSections()
   const maxBodyBytes = config.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
   const allowedTenants = [...new Set(config.tokens.map((token) => token.tenantId))]
   const soleOperatorId = config.soleOperatorId
@@ -270,7 +295,7 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
 
     if (segments.length === 2 && segments[1] === 'content-types') {
       if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
-      return send(response, 200, { plugin: 'quicksilver', contentTypes })
+      return send(response, 200, { plugin: 'quicksilver', contentTypes, sections, excludedStores: EXCLUDED_CONTENT_STORES })
     }
 
     if (segments.length === 2 && segments[1] === 'context') {
@@ -284,6 +309,86 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
         limits[type] = value
       }
       return send(response, 200, await buildContextForTenant(repository, scope, { limits }))
+    }
+
+    // The inbox's decision inputs: the exact fingerprint the approve route
+    // accepts, and whether the policy snapshot moved since planning.
+    if (segments.length === 3 && segments[1] === 'decisions' && segments[2] === 'attention') {
+      if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+      const records = (await repository.list(scope, 'decision'))
+        .filter((record) => (PENDING_DECISION_STATUSES as readonly string[]).includes(decisionStatusOf(record)))
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id))
+        .slice(0, 60)
+      const fingerprints: Record<string, string> = {}
+      const decisions: Array<Record<string, unknown>> = []
+      for (const record of records) {
+        const fields = record.fields
+        const status = decisionStatusOf(record)
+        const selectedAction =
+          typeof fields.selectedAction === 'string' && fields.selectedAction.trim() !== ''
+            ? fields.selectedAction
+            : typeof fields.description === 'string' && fields.description.trim() !== ''
+              ? fields.description
+              : null
+        const policySnapshotVersion = typeof fields.policySnapshotVersion === 'string' ? fields.policySnapshotVersion : null
+        const riskLevel = typeof fields.riskLevel === 'number' && Number.isFinite(fields.riskLevel) ? fields.riskLevel : null
+        const requiredApproval = fields.requiredApproval === true
+        let stale = policySnapshotVersion === null
+        if (!stale) {
+          const snapshot = isPlainObject(fields.policySnapshot) ? fields.policySnapshot : undefined
+          const revisions = snapshot !== undefined && Array.isArray(snapshot.revisions) ? snapshot.revisions : undefined
+          if (revisions === undefined) {
+            stale = true
+          } else {
+            for (const entry of revisions) {
+              if (!isPlainObject(entry) || typeof entry.id !== 'string' || typeof entry.revision !== 'string') {
+                stale = true
+                break
+              }
+              const policy = await repository.get(scope, 'policy', entry.id)
+              if (policy === undefined || policy.updatedAt !== entry.revision) {
+                stale = true
+                break
+              }
+            }
+          }
+        }
+        if (selectedAction !== null && policySnapshotVersion !== null) {
+          fingerprints[record.id] = decisionActionFingerprint({
+            decisionId: record.id,
+            selectedAction,
+            policySnapshotVersion,
+            riskLevel: riskLevel ?? 0,
+            requiredApproval,
+          })
+        }
+        decisions.push({
+          id: record.id,
+          title:
+            typeof fields.title === 'string' && fields.title.trim() !== ''
+              ? fields.title
+              : typeof fields.description === 'string'
+                ? fields.description
+                : 'Untitled decision',
+          action: selectedAction,
+          status,
+          riskLevel,
+          requiredApproval,
+          requestedBy: typeof fields.proposedBy === 'string' ? fields.proposedBy : null,
+          proposedBy: typeof fields.proposedBy === 'string' ? fields.proposedBy : null,
+          actorId:
+            isPlainObject(fields.proposal) && typeof fields.proposal.actorId === 'string'
+              ? fields.proposal.actorId
+              : typeof fields.actorId === 'string'
+                ? fields.actorId
+                : null,
+          createdAt: record.createdAt,
+          policySnapshotVersion,
+          stale,
+          why: null,
+        })
+      }
+      return send(response, 200, { observedAt: repository.now().toISOString(), decisions, fingerprints })
     }
 
     if (segments.length === 2 && segments[1] === 'decisions') {
@@ -468,6 +573,39 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
         return send(response, 200, { evidence: await getEvidenceForMetric(repository, scope, segments[3] ?? '') })
       }
       return fail(response, 404, 'not-found', 'Unknown query.')
+    }
+
+    // The operator shadow store: C1 catalog collections the console's queue,
+    // calendar, reviews and dashboard read. Tenant comes from the credential.
+    if (segments.length === 3 && segments[1] === 'operator') {
+      const name = segments[2] ?? ''
+      if (!(HOST_OPERATOR_COLLECTIONS as readonly string[]).includes(name)) {
+        return fail(response, 404, 'not-found', `Unknown operator collection ${name}.`)
+      }
+      const collection = name as HostOperatorCollection
+      const key = OPERATOR_RESPONSE_KEY[collection]
+      if (request.method === 'GET') {
+        return send(response, 200, { [key]: await operatorStore.list(scope.tenantId, collection) })
+      }
+      if (request.method === 'POST') {
+        if (collection !== 'scheduled-items' && collection !== 'reviews') return methodNotAllowed(response, ['GET'])
+        if (!principal.human) {
+          return fail(response, 403, 'unauthorized', 'Only a verified human principal may record operator items.')
+        }
+        const body = await readJson(request, maxBodyBytes)
+        if (!isPlainObject(body)) refuse('invalid-input', 'An operator record body must be an object.')
+        const { id, ...input } = body
+        if (id !== undefined && typeof id !== 'string') refuse('invalid-input', 'id must be a string when given.')
+        const row = await operatorStore.create(
+          scope.tenantId,
+          collection,
+          input,
+          principal.principalId,
+          typeof id === 'string' ? id : undefined,
+        )
+        return send(response, 201, { [key]: [row] })
+      }
+      return methodNotAllowed(response, ['GET', 'POST'])
     }
 
     if (segments.length === 2) {

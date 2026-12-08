@@ -23,6 +23,11 @@ export interface NativeHostToken {
 
 export interface NativeHostConfig {
   dataDir: string
+  /**
+   * Where the C1 operator collections live. Defaults to `dataDir`, so the
+   * ontology records and the operator shadow store share one native root.
+   */
+  operatorDataDir?: string
   tokens: NativeHostToken[]
   host?: string
   port?: number
@@ -54,6 +59,11 @@ export function parseNativeHostConfig(value: unknown): NativeHostConfig {
 
   const dataDir = value.dataDir
   if (typeof dataDir !== 'string' || dataDir.trim() === '') refuse('invalid-input', 'The native host config needs a dataDir.')
+
+  const operatorDataDir = value.operatorDataDir
+  if (operatorDataDir !== undefined && (typeof operatorDataDir !== 'string' || operatorDataDir.trim() === '')) {
+    refuse('invalid-input', 'The native host operatorDataDir must be a directory.')
+  }
 
   const rawTokens = value.tokens
   if (!Array.isArray(rawTokens) || rawTokens.length === 0) {
@@ -116,6 +126,7 @@ export function parseNativeHostConfig(value: unknown): NativeHostConfig {
 
   return {
     dataDir: dataDir.trim(),
+    ...(operatorDataDir === undefined ? {} : { operatorDataDir: operatorDataDir.trim() }),
     tokens,
     ...(host === undefined ? {} : { host: host.trim() }),
     ...(port === undefined ? {} : { port }),

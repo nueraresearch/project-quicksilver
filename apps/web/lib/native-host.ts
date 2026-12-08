@@ -137,16 +137,18 @@ export class NativeHostError extends Error {
 }
 
 /**
- * One authenticated GET against the native host. The credential goes in a
+ * One authenticated request against the native host. The credential goes in a
  * header only; it is never added to the URL, a log line or an error message.
  */
-export async function nativeGet<T>(
+async function nativeRequest<T>(
   host: NativeHostSettings,
+  method: 'GET' | 'POST',
   path: string,
-  fetcher: typeof fetch = fetch,
+  form: Record<string, unknown> | undefined,
+  fetcher: typeof fetch,
 ): Promise<T> {
   const target = `${host.url}${path}`
-  const token = host.token ?? mintForRequest(host, target)
+  const token = host.token ?? mintForRequest(host, target, method)
   if (token === '') {
     throw new NativeHostError('The native Quicksilver host request has no credential: set a token or an assertion.', null)
   }
@@ -154,8 +156,13 @@ export async function nativeGet<T>(
   let response: Response
   try {
     response = await fetcher(target, {
-      method: 'GET',
-      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/json',
+        ...(form === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      ...(form === undefined ? {} : { body: JSON.stringify(form) }),
       cache: 'no-store',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })
@@ -164,7 +171,7 @@ export async function nativeGet<T>(
   }
 
   if (process.env[NATIVE_HOST_TRACE_ENV] === '1') {
-    console.info(`[native-host] GET ${path} -> ${response.status}`)
+    console.info(`[native-host] ${method} ${path} -> ${response.status}`)
   }
 
   if (!response.ok) {
@@ -184,7 +191,26 @@ export async function nativeGet<T>(
   return (await response.json()) as T
 }
 
-function mintForRequest(host: NativeHostSettings, target: string): string {
+/** One authenticated GET against the native host. */
+export async function nativeGet<T>(
+  host: NativeHostSettings,
+  path: string,
+  fetcher: typeof fetch = fetch,
+): Promise<T> {
+  return nativeRequest<T>(host, 'GET', path, undefined, fetcher)
+}
+
+/** One authenticated POST against the native host, with a body-bound assertion. */
+export async function nativePost<T>(
+  host: NativeHostSettings,
+  path: string,
+  form: Record<string, unknown>,
+  fetcher: typeof fetch = fetch,
+): Promise<T> {
+  return nativeRequest<T>(host, 'POST', path, form, fetcher)
+}
+
+function mintForRequest(host: NativeHostSettings, target: string, method: 'GET' | 'POST' = 'GET'): string {
   if (host.assertion === undefined) return ''
   let pathname: string
   try {
@@ -197,7 +223,7 @@ function mintForRequest(host: NativeHostSettings, target: string): string {
     tenantId: host.assertion.tenantId,
     principalId: host.assertion.principalId,
     human: host.assertion.human,
-    method: 'GET',
+    method,
     path: pathname,
   })
 }

@@ -6,17 +6,17 @@
  * so the loader pushes them in dependency order.
  */
 
-import { organization } from './organization'
-import { departments } from './departments'
-import { capabilities } from './capabilities'
-import { entities } from './entities'
-import { policies } from './policies'
-import { objectives } from './objectives'
-import { workflows } from './workflows'
-import { evidence } from './evidence'
-import { decisions } from './decisions'
+import { organization } from './organization.ts'
+import { departments } from './departments.ts'
+import { capabilities } from './capabilities.ts'
+import { entities } from './entities.ts'
+import { policies } from './policies.ts'
+import { objectives } from './objectives.ts'
+import { workflows } from './workflows.ts'
+import { evidence } from './evidence.ts'
+import { decisions } from './decisions.ts'
 
-export * from './types'
+export * from './types.ts'
 
 export const seed = {
   organization,

@@ -1,17 +1,12 @@
 import { NextResponse } from 'next/server'
 
-import { getSanityClient } from '@/lib/sanity-client'
 import { guardWebRoute } from '@/lib/route-guard'
 import { apiErrorBody } from '@/lib/api-errors'
+import { companyModelReads } from '@/lib/company-reads'
 import { productMemoryFor, publicMemory, validateMemoryInput } from '@/lib/product-memory'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
-
-async function sourceDecisionExists(decisionId: string, tenantId: string): Promise<boolean> {
-  const client = getSanityClient('read')
-  return Boolean(await client.fetch<boolean>('count(*[_type == "decision" && _id == $id && tenantId == $tenantId]) > 0', { id: decisionId, tenantId }))
-}
 
 export async function GET(request: Request): Promise<Response> {
   const caller = await guardWebRoute(request, 'memory/read')
@@ -35,7 +30,16 @@ export async function POST(request: Request): Promise<Response> {
   if (!input.ok) return NextResponse.json(apiErrorBody(input.error, 400), { status: 400 })
   try {
     const tenantId = process.env.QUICKSILVER_TENANT_ID?.trim() || 'default'
-    if (input.decisionId && !(await sourceDecisionExists(input.decisionId, tenantId))) return NextResponse.json(apiErrorBody('The source decision does not exist in this tenant.', 404), { status: 404 })
+    if (input.decisionId) {
+      // The decision check goes through the same read seam as every other
+      // decision view, so it follows the configured native host or the explicit
+      // Sanity adapter instead of always reading Sanity.
+      const reads = companyModelReads(caller, process.env)
+      if (!reads.ok) return NextResponse.json(reads.body, { status: reads.status })
+      if ((await reads.reads.getDecision(input.decisionId, { id: caller.principalId })) === null) {
+        return NextResponse.json(apiErrorBody('The source decision does not exist in this tenant.', 404), { status: 404 })
+      }
+    }
     const book = productMemoryFor(tenantId, caller.principalId)
     const entry = await book.addStated(input.scope, input.text, caller.principalId, input.retentionDays, input.sensitivity, input.decisionId ? { decisionId: input.decisionId } : {})
     return NextResponse.json({ entry: publicMemory(entry) }, { status: 201 })

@@ -1,6 +1,6 @@
 {
   "note": "Every apps/web file that imports the Sanity client. New imports fail the boundary test; a file removed from here must also stop importing Sanity. Shrinking this list is how the migration finishes.",
-  "maxEntries": 13,
+  "maxEntries": 12,
   "entries": [
     {
       "path": "app/api/dashboard/finance/route.ts",
@@ -25,10 +25,6 @@
     {
       "path": "app/api/decisions/[id]/rollback/route.ts",
       "reason": "Explicit non-default adapter: rollback is native by default; this Sanity body remains for deployments that still select the Sanity decision source."
-    },
-    {
-      "path": "app/api/memory/route.ts",
-      "reason": "It checks that a source decision exists in Sanity before accepting a governed memory write."
     },
     {
       "path": "app/api/plan/route.ts",

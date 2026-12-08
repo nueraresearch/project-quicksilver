@@ -124,7 +124,7 @@ export interface NativeCommitment {
   createdAt: string | null
 }
 
-function toCommitment(row: Row, counterpartyNames: Map<string, string>): NativeCommitment {
+export function toCommitment(row: Row, counterpartyNames: Map<string, string>): NativeCommitment {
   const counterpartyId = firstText(row, 'counterpartyId', 'counterparty_id', 'linkedContactId', 'linked_contact_id')
   return {
     id: String(row.id),
@@ -154,7 +154,7 @@ export async function listNativeCommitments(
   return commitmentRows.map((row) => toCommitment(row, counterpartyNames))
 }
 
-function toScheduledItem(row: Row): ScheduledItem | null {
+export function toScheduledItem(row: Row): ScheduledItem | null {
   const startsAt = firstText(row, 'startsAt', 'starts_at')
   if (startsAt === null || Number.isNaN(Date.parse(startsAt))) return null
   const kind = firstText(row, 'kind')
@@ -191,7 +191,7 @@ export async function listNativeScheduledItems(
     .filter((item): item is ScheduledItem => item !== null)
 }
 
-function toReview(row: Row): ReviewData {
+export function toReview(row: Row): ReviewData {
   return {
     id: String(row.id),
     title: firstText(row, 'title') ?? 'Untitled review',
@@ -389,7 +389,7 @@ export async function listNativeDecisionSnapshots(
   }))
 }
 
-function toMetric(row: Row): OperatingMetric {
+export function toMetric(row: Row): OperatingMetric {
   const direction = firstText(row, 'direction')
   return {
     id: String(row.id),
@@ -402,7 +402,7 @@ function toMetric(row: Row): OperatingMetric {
   }
 }
 
-function toExperiment(row: Row): ExperimentSnapshot {
+export function toExperiment(row: Row): ExperimentSnapshot {
   return {
     id: firstText(row, 'experimentId', 'experiment_id') ?? String(row.id),
     hypothesis: firstText(row, 'hypothesis') ?? 'Experiment hypothesis not recorded.',

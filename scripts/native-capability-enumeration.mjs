@@ -35,6 +35,9 @@ const ABSENT_MARK = 'are absent.'
 const NAMED = [
   { phrase: 'local BYO-model planning', ids: ['inference.local-planning'] },
   { phrase: 'the native decision store', ids: ['content.decisions'] },
+  { phrase: 'the agent catalog', ids: ['content.agent-catalog'] },
+  { phrase: 'native workflow publication', ids: ['content.workflow-publication'] },
+  { phrase: 'native seed fixtures', ids: ['content.seed-fixtures'] },
   { phrase: 'the ontology scaffold', ids: ['content.ontology'] },
   { phrase: 'tenant-scoped query contracts', ids: ['content.query.tenant'] },
   { phrase: 'API response contracts', ids: ['content.api-response-contract'] },
@@ -44,11 +47,8 @@ const NAMED = [
   {
     phrase: 'the remaining Sanity content capabilities',
     ids: [
-      'content.agent-catalog',
-      'content.workflow-publication',
       'content.chat-inbox',
       'content.studio-admin',
-      'content.seed-fixtures',
       'content.context-retrieval',
       'content.backup-restore',
       'content.credential-free-startup',

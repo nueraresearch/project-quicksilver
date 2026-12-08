@@ -1,13 +1,13 @@
 /**
- * Push ONLY the process definitions (seed/workflows.ts) to Sanity.
+ * Write ONLY the process definitions (seed/workflows.ts) natively.
  *
  * Use this instead of the full `npm run seed` when you just want the kernel's
- * process definitions in Content Lake -- it touches the two `workflow`
- * documents and nothing else, so it can't overwrite decisions or other
- * content edited since the original seed.
+ * process definitions in the native store -- it touches the `workflow` records
+ * and nothing else, so it cannot overwrite decisions or other content edited
+ * since the original seed.
  *
  * Before writing, every definition is run through the kernel's own validator;
- * an invalid definition is never pushed.
+ * an invalid definition is never written.
  *
  * Run with:   npm run seed:processes
  */
@@ -15,16 +15,12 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { requireStudioSanityClient } from '../lib/sanity-client.ts'
-import { workflows } from './workflows'
-import { processToSanityFields } from '../../../packages/kernel/src/process-document.ts'
-import { validateProcessDefinition } from '../../../packages/kernel/src/process.ts'
+
+import { seedProcessesNatively } from './native.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 // Load EVERY `.env` from this directory up to the repo root, nearest first.
-// (Stopping at the first one found picked up apps/studio/.env -- which only
-// holds the Studio's SANITY_STUDIO_* vars -- and never reached the root .env
-// with SANITY_AUTH_TOKEN.) Earlier files and real env vars win.
+// Earlier files and real env vars win.
 function findEnvFiles(startDir: string, maxDepth = 6): string[] {
   const found: string[] = []
   let dir = startDir
@@ -46,32 +42,9 @@ for (const envPath of findEnvFiles(__dirname)) {
 }
 
 async function main() {
-  // Writes process definitions: SANITY_WRITE_TOKEN (A-7); the legacy project is refused.
-  const { client } = requireStudioSanityClient('write')
-
-  const tx = client.transaction()
-  for (const w of workflows) {
-    const def = { id: w._id, name: w.name, version: w.version, initialState: w.initialState, states: w.states, transitions: w.transitions }
-    const v = validateProcessDefinition(def)
-    if (!v.valid) {
-      console.error(`✗ ${w.name} v${w.version} is invalid, not pushing anything:\n  - ${v.errors.join('\n  - ')}`)
-      process.exit(1)
-    }
-    for (const warning of v.warnings) console.warn(`! ${w.name}: ${warning}`)
-    tx.createOrReplace({
-      _id: w._id,
-      _type: 'workflow',
-      trigger: w.trigger,
-      ...processToSanityFields(def),
-      requiredCapabilities: w.requiredCapabilityIds.map((id, i) => ({ _type: 'reference', _ref: id, _key: `k${i}` })),
-      approvalRequirements: w.approvalRequirementIds.map((id, i) => ({ _type: 'reference', _ref: id, _key: `k${i}` })),
-      failureHandlers: w.failureHandlers,
-      rollbackProcedure: w.rollbackProcedure,
-    })
-    console.log(`✓ ${w.name} v${w.version} (${w.states.length} states, ${w.transitions.length} transitions)`)
-  }
-  await tx.commit()
-  console.log('Process definitions pushed.')
+  const result = await seedProcessesNatively()
+  console.log(`Process definitions written to tenant ${result.tenantId} at ${result.root}.`)
+  console.log(`  workflows: ${result.counts.workflows}`)
 }
 
 main().catch((err) => {

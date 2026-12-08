@@ -76,7 +76,8 @@ live-agent paths also need model credentials.
 | Governed agent profiles and host memory API | Implemented and regression-tested; still partial for production resources and full memory recall | [Agent profiles](./docs/platform/agent-profiles.md), parity items P-017/P-018 |
 | Aura intent and provenance layer | Built foundation and tested | `npm run aura:test` |
 | Web console and API routes | Builds, auth/session flows are covered, and security/route regressions exist | `npm run build --workspace=@quicksilver/web` and seed/web route suites |
-| Sanity Studio, schema deployment and seed data | Requires dedicated project configuration | `SANITY_STUDIO_PROJECT_ID` and Sanity auth |
+| Sanity Studio and schema deployment | Requires dedicated project configuration | `SANITY_STUDIO_PROJECT_ID` and Sanity auth |
+| Native seed data | Writes the seed dataset and process definitions through the Quicksilver CMS store; no Sanity client, GROQ or write token | `npm run seed`, `npm run seed:processes`, `npm run seed:test` |
 | Live Context MCP and model-backed planning | Requires external credentials | `npm run verify:mcp` and `npm run verify:llm` |
 | Public hosting, browser OIDC and multi-tenant hosting | Render has narrow health/persistence evidence; browser OIDC sign-in and sessions are covered (P-108); multi-tenant hosting remains incomplete | [Current status](./docs/CURRENT-STATUS.md), parity items P-014, P-107 and P-108 |
 | Effectful external actions (email, signed webhook) | Built behind human approval; dry run by default; never run against a live provider | [Approved actions](./docs/platform/approved-actions.md), parity item P-095 |

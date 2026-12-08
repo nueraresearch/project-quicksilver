@@ -228,6 +228,7 @@ export function sanityOperatorReads(client: FetchClient = getSanityClient('read'
 
   return {
     source: 'sanity',
+    transport: 'sanity',
 
     queue,
 

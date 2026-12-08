@@ -1,9 +1,35 @@
 import { defineConfig } from 'sanity'
-import { structureTool } from 'sanity/structure'
+import { structureTool, type StructureBuilder } from 'sanity/structure'
 import { visionTool } from '@sanity/vision'
 import { workflow } from 'sanity-plugin-workflow'
 import { schemaTypes } from './schemas/index.ts'
 import { dedicatedSanityProjectId } from './lib/sanity-project-id.ts'
+import { C1_STORES } from '../../quicksilver/cms/catalog.ts'
+import { contentSections } from '../../quicksilver/cms/catalog-sections.ts'
+
+/** C1 store name to the Studio document type that edits it. */
+const sourceTypeByStore = new Map(C1_STORES.map((store) => [store.name, store.sourceType]))
+const schemaNames = new Set<string>(schemaTypes.map((type) => type.name))
+
+/**
+ * The Studio's desk tree is the CMS content catalog, not a hand-written list.
+ * Adding a store to `quicksilver/cms/catalog.ts` and a section to
+ * `catalog-sections.ts` is what adds it here, so the Studio cannot drift from
+ * the store the host serves.
+ */
+function catalogStructure(S: StructureBuilder) {
+  return S.list().title('Content').items(
+    contentSections().map((section) => {
+      const types = [...new Set(section.stores.map((name) => sourceTypeByStore.get(name)))]
+        .filter((type): type is string => typeof type === 'string' && schemaNames.has(type))
+      return S.listItem().title(section.title).child(
+        S.list().title(section.title).items(
+          types.map((type) => S.documentTypeListItem(type as (typeof schemaTypes)[number]['name'])),
+        ),
+      )
+    }),
+  )
+}
 
 /**
  * Sanity Workflows (the actual product feature, not our own `workflow`
@@ -75,7 +101,7 @@ export default defineConfig({
   projectId: dedicatedSanityProjectId(),
   dataset: process.env.SANITY_STUDIO_DATASET || 'production',
 
-  plugins: [structureTool(), decisionWorkflow, vision],
+  plugins: [structureTool({ structure: catalogStructure }), decisionWorkflow, vision],
 
   schema: {
     types: schemaTypes,
