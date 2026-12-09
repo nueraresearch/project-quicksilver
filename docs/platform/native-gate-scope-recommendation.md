@@ -27,7 +27,7 @@ Both exits are worse than accepting the rule as written. The rest of this memo i
 | non-content core | 9 | 1 | 1 | 7 |
 | **total core** | **23** | **1** | **6** | **16** |
 
-The 5 partial content rows: `ontology`, `query.tenant`, `migration-rehearsal`, `api-response-contract`, `tenant-isolation`. The 9 absent: `decisions`, `agent-catalog`, `workflow-publication`, `chat-inbox`, `studio-admin`, `seed-fixtures`, `context-retrieval`, `backup-restore`, `credential-free-startup`.
+The 5 partial content rows: `ontology`, `query.tenant`, `migration-rehearsal`, `api-response-contract`, `tenant-isolation`. The 5 absent: `chat-inbox`, `studio-admin`, `context-retrieval`, `backup-restore`, `credential-free-startup`. `decisions`, `agent-catalog`, `workflow-publication` and `seed-fixtures` are native.
 
 The 9 non-content rows: `inference.local-planning` (**native**), `inference.local-install` (absent), `identity.oidc-signin`, `identity.local-enrollment`, `identity.session-store` (all absent), `email.smtp-submission` (partial), `email.starttls`, `email.inbound`, `email.live-delivery` (absent).
 

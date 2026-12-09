@@ -54,7 +54,7 @@ test('the committed docs quote the committed matrix', () => {
 })
 
 test('a drifted core total fails while the same fixture unedited passes', () => {
-  const good = fixture('- **23 core capabilities:** 4 native, 7 partial, 12 absent.\n')
+  const good = fixture('- **23 core capabilities:** 5 native, 6 partial, 12 absent.\n')
   const goodRun = run('--docs', good, '--matrix', matrix)
   assert.equal(goodRun.status, 0, goodRun.stderr)
 
@@ -63,7 +63,7 @@ test('a drifted core total fails while the same fixture unedited passes', () => 
   assert.equal(badRun.status, 1)
   assert.match(badRun.stderr, /CAPABILITY TOTALS FAILED/)
   assert.match(badRun.stderr, /doc-\d+\.md:1 core: quoted 3 native, 6 partial, 14 absent of 23/)
-  assert.match(badRun.stderr, /the matrix has 4 native, 7 partial, 12 absent of 23/)
+  assert.match(badRun.stderr, /the matrix has 5 native, 6 partial, 12 absent of 23/)
   assert.match(badRun.stderr, /This is not a pass\./)
 })
 
@@ -72,17 +72,17 @@ test('one drifted field fails, including a stale content total', () => {
   const result = run('--docs', bad, '--matrix', matrix)
   assert.equal(result.status, 1)
   assert.match(result.stderr, /content: quoted 1 native, 5 partial, 8 absent of 14/)
-  assert.match(result.stderr, /the matrix has 3 native, 6 partial, 5 absent of 14/)
+  assert.match(result.stderr, /the matrix has 4 native, 5 partial, 5 absent of 14/)
 })
 
 // The status split can be right while the count it describes is wrong; a check
 // that only compared the three statuses would pass this line.
 test('a wrong capability count fails even when the status split is right', () => {
-  const bad = fixture('- **22 core capabilities:** 4 native, 7 partial, 12 absent.\n')
+  const bad = fixture('- **22 core capabilities:** 4 native, 6 partial, 12 absent.\n')
   const result = run('--docs', bad, '--matrix', matrix)
   assert.equal(result.status, 1)
-  assert.match(result.stderr, /quoted 4 native, 7 partial, 12 absent of 22/)
-  assert.match(result.stderr, /the matrix has 4 native, 7 partial, 12 absent of 23/)
+  assert.match(result.stderr, /quoted 4 native, 6 partial, 12 absent of 22/)
+  assert.match(result.stderr, /the matrix has 5 native, 6 partial, 12 absent of 23/)
 })
 
 test('a doc set that quotes nothing fails instead of passing over nothing', () => {

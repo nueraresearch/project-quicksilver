@@ -11,7 +11,7 @@
  * permissions and an atomic rename, so a partial write never becomes a record.
  */
 
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { errorMessage, isPlainObject, refuse, QuicksilverRefusal } from '../utils/refusal.ts'
@@ -30,12 +30,16 @@ export interface RepositoryStore {
   read(scope: TenantScope, type: OntologyType, id: string): Promise<OntologyRecord | undefined>
   readAll(scope: TenantScope, type: OntologyType): Promise<OntologyRecord[]>
   write(scope: TenantScope, record: OntologyRecord): Promise<void>
+  /** Remove one record. True when it existed, false when it was already absent. */
+  remove(scope: TenantScope, type: OntologyType, id: string): Promise<boolean>
 }
 
 export interface OntologyRepository {
   get(scope: TenantScope, type: OntologyType, id: string): Promise<OntologyRecord | undefined>
   list(scope: TenantScope, type: OntologyType): Promise<OntologyRecord[]>
   put(scope: TenantScope, record: NewOntologyRecord): Promise<OntologyRecord>
+  /** Remove one record inside the caller's tenant. False when it was already absent. */
+  delete(scope: TenantScope, type: OntologyType, id: string): Promise<boolean>
   /** The single clock every timestamp in this module comes from. */
   now(): Date
 }
@@ -115,6 +119,12 @@ export class TenantRepository implements OntologyRepository {
     return records.sort(byId)
   }
 
+  async delete(scope: TenantScope, type: OntologyType, id: string): Promise<boolean> {
+    const owned = assertScope(scope)
+    assertType(type)
+    return this.store.remove(owned, type, assertId(id))
+  }
+
   async put(scope: TenantScope, input: NewOntologyRecord): Promise<OntologyRecord> {
     const owned = assertScope(scope)
     assertType(input.type)
@@ -158,6 +168,10 @@ export class MemoryStore implements RepositoryStore {
 
   async write(scope: TenantScope, record: OntologyRecord): Promise<void> {
     this.records.set(this.key(scope, record.type, record.id), copy(record))
+  }
+
+  async remove(scope: TenantScope, type: OntologyType, id: string): Promise<boolean> {
+    return this.records.delete(this.key(scope, type, id))
   }
 }
 
@@ -209,6 +223,17 @@ export class FileStore implements RepositoryStore {
       }
     }
     return records
+  }
+
+  async remove(scope: TenantScope, type: OntologyType, id: string): Promise<boolean> {
+    const file = this.file(scope, type, id)
+    try {
+      await unlink(file)
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      refuse('store-failure', `Could not delete ${type} ${id}: ${errorMessage(error)}`)
+    }
   }
 
   async write(scope: TenantScope, record: OntologyRecord): Promise<void> {

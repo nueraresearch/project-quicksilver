@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-08",
+  "updated": "2026-12-09",
   "gate": "default-backend removal gate",
   "providers": [
     {
@@ -142,9 +142,12 @@
       "native": "absent",
       "externalRequired": false,
       "evidence": [
-        "apps/studio"
+        "apps/studio",
+        "quicksilver/cms/catalog-sections.ts",
+        "quicksilver/host/server.ts",
+        "quicksilver/repository/index.ts"
       ],
-      "gaps": "Studio is the Sanity application; there is no native admin or editor.",
+      "gaps": "The native host serves content-type listings and CMS content sections, and the repository supports read, upsert and delete. There is still no native editor or admin UI, so Studio remains the only content administration surface.",
       "r1": "Sanity Studio stays the admin surface until a native one passes parity."
     },
     {
@@ -152,16 +155,22 @@
       "provider": "sanity",
       "feature": "Seeding and demo fixtures",
       "core": true,
-      "native": "partial",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
         "apps/studio/seed/native.ts",
-        "apps/studio/lib/native-seed.test.ts",
         "apps/studio/seed/loader.ts",
-        "apps/studio/seed/processes.ts"
+        "apps/studio/seed/processes.ts",
+        "apps/studio/lib/native-seed.test.ts",
+        "apps/studio/scripts/demo-reset.ts",
+        "apps/studio/lib/native-demo-reset.ts",
+        "apps/studio/lib/native-demo-reset.test.ts",
+        "apps/web/lib/native-plan.ts",
+        "apps/web/lib/native-plan.test.ts",
+        "apps/web/app/api/plan/route.ts"
       ],
-      "gaps": "The whole seed dataset and the process definitions now write through the native ontology store with no Sanity client, GROQ or write token, and the seed test proves counts, native field shapes, idempotence and tenant isolation. The demo reset and demo decision-seeding scripts (demo-reset.ts, demo-seed-decisions.ts) still write Sanity documents and are the remaining gap.",
-      "r1": "Seed natively; move or retire the demo scripts' Sanity writes before this row can be native."
+      "gaps": "",
+      "r1": "Native is the default for the seed, demo reset, history reset and demo decision seeding. Sanity remains only behind QUICKSILVER_DECISION_SOURCE=sanity (or the explicit plan source flags)."
     },
     {
       "id": "content.context-retrieval",

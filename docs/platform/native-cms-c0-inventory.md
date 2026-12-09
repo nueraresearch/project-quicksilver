@@ -211,7 +211,7 @@ The Studio is both an admin surface and a collection of operational scripts. No 
 | `npm run smoke` | Sanity dataset counts and graph checks | **Optional adapter** | Native smoke test; same counts, references, and conflict-pair checks. |
 | `npm run reset:history` | Sanity export backup, inventory, delete, re-seed, smoke | **Optional adapter** | Native admin/ops reset with native backup and tombstones; no Sanity dependency. |
 | `npm run audit:exposure` | Read-only Sanity dataset exposure audit | **Optional adapter** | Retain only if a public Sanity adapter remains; native privacy audit if public data is still served. |
-| `npm run demo:reset` | Deletes demo `evaluationRecord`s and resets history | **Optional adapter** | Native demo reset; demo-only guard must remain. |
+| `npm run demo:reset` | Deletes demo records and re-seeds the tenant | **Native** | Native is the default; Sanity reset remains behind `QUICKSILVER_DECISION_SOURCE=sanity`, and the demo-only guard remains. |
 | `npm run demo:seed-decisions` | Calls the deployed `/api/plan` as demo principals | **Native** | Target native planner/decision path; no direct Sanity dependency. |
 | `npm run demo:preflight` | HTTP checks against a deployed app | **Native** | Keep; no CMS-specific operation. |
 | `npm run demo:post-check` | Post text and link checks | **Native** | Keep; no CMS operation. |
