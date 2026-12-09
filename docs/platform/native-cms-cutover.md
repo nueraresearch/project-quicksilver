@@ -19,22 +19,22 @@ These are constraints, not stage objectives.
 7. **Real exports, not fixtures, are the cutover evidence.** Fixtures prove the harness works; they do not prove migration parity.
 8. **R1 — retire after replacement.** Sanity may not be demoted in the same milestone that introduces its replacement. Replacement evidence lands first; demotion is a later, separately approved change.
 
-## 2. Current baseline (matrix v1, updated 2026-12-08; API counts re-measured at HEAD)
+## 2. Current baseline (matrix v1, updated 2026-12-09; API counts re-measured at HEAD)
 
 The executable gate currently exits **1**:
 
-- **23 core capabilities:** 4 native, 7 partial, 12 absent.
-- **14 content capabilities:** 3 native, 6 partial, 5 absent.
+- **23 core capabilities:** 5 native, 6 partial, 12 absent.
+- **14 content capabilities:** 4 native, 5 partial, 5 absent.
 - Sanity is still `required`; the Strapi chassis is an optional, non-runtime-registered scaffold and is not the C1 chassis (decided 2026-11-19: direct native repositories, [C0 packet §3](native-cms-c0-unblock-packet.md#3-decision-2--persistence-adapterchassis)).
 - The current Sanity Studio defines **36 schema types**.
 - **48 route files / 51 operations**, matching the 51 operations declared in `docs/api/openapi.json`. The invocation harness enumerates all 51 with **0 unimportable** modules, validates **37 of 51** against the declared response schema, and leaves **14 of 51** not successful: 8 answer 500 (unconfigured model provider, product-memory root, or entity store), 5 answer 503, and 1 answers 401 (no browser session). Those 14 need native seeded data or another configured dependency. Measured with `QS_SCHEMA_REPORT=1` against `apps/web/lib/api-response-schema.test.ts`.
 - The older **42 of 46** figure is the pre-operator credential-baseline snapshot at `3f7261c` (45 route files / 46 operations), not a second inventory: PR #120 added three operator route files and five operations, producing today's 48 files / 51 operations. See [C0's reconciliation](native-cms-c0-inventory.md#the-46-importable-handlers-figure).
 - The export rehearsal proves export-to-export parity, snapshot integrity, and JSONL restore. The native-corpus rehearsal (`npm run native:rehearsal`) imports 58 records across 14 ontology and operator domains through the native stores on a clean root, with per-domain counts and SHA-256 content digests (total `1064bb4b64b9d575c02a9b47dd74135cc03aec693ac724889ce065fa449ed9b6`), and proves a second import is identical, a second tenant is isolated and the path has no Sanity client or GROQ. It has **not** run against a real Sanity export, does not handle assets or tombstones, does not prove a deployed restart/restore, and has no owner sign-off.
-- **No matrix row flipped in this block.** The totals remain 4 native, 7 partial and 12 absent of 23 core rows.
+- **One matrix row flipped in this block:** `content.seed-fixtures` moved to `native`. The seed, demo reset, history reset and demo decision seeding now write the native store by default; Sanity is reachable only behind `QUICKSILVER_DECISION_SOURCE=sanity`. The totals are 5 native, 6 partial and 12 absent of 23 core rows.
 
 No cutover is authorized from this baseline.
 
-### 2.1 Current blocking rows (19 of 23 core)
+### 2.1 Current blocking rows (18 of 23 core)
 
 Every row below is a blocker in `docs/platform/native-capabilities.json`; the
 full gap text lives there.
@@ -43,9 +43,8 @@ full gap text lives there.
 |---|---|---|
 | `content.ontology` | partial | No Strapi host is runtime-registered, and relations do not enforce same-tenant composite keys. |
 | `content.query.tenant` | partial | No route executes the six tenant-scoped query contracts with a principal-derived tenant. |
-| `content.chat-inbox` | absent | Chat and inbox reads and writes are Sanity-backed. |
-| `content.studio-admin` | absent | Studio is the Sanity application; there is no native admin or editor. |
-| `content.seed-fixtures` | partial | The seed writes natively, but demo-reset and demo-seed-decisions still write Sanity documents. |
+| `content.chat-inbox` | absent | Chat history and writes are Sanity-backed; the inbox read model is native. |
+| `content.studio-admin` | absent | Native content listings and CMS sections exist, but there is no native editor or admin UI; Studio remains the only content administration surface. |
 | `content.context-retrieval` | absent | Context assembly is a placeholder; grounded query uses Sanity Context MCP. |
 | `content.migration-rehearsal` | partial | No real Sanity export, asset or tombstone handling, deployed restart/restore, or owner sign-off. |
 | `content.api-response-contract` | partial | 37 of 51 operations validate; 14 need seeded data or a configured dependency. |

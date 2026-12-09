@@ -60,6 +60,21 @@ test('an invalid tenant, a missing principal and a path-like id refuse before an
   assert.deepEqual(await repo.list(seedScope(), 'policy'), [])
 })
 
+test('a record can be deleted inside its tenant, and another tenant cannot delete it', async () => {
+  const repo = repository()
+  const alpha = seedScope()
+  const beta = seedScope({ tenantId: OTHER_TENANT_ID, principalId: 'entity-other-founder' })
+  await repo.put(alpha, { id: 'policy-1', type: 'policy', fields: { name: 'Delete me' } })
+
+  assert.equal(await repo.delete(beta, 'policy', 'policy-1'), false)
+  assert.equal((await repo.get(alpha, 'policy', 'policy-1'))?.fields.name, 'Delete me')
+  assert.equal(await repo.delete(alpha, 'policy', 'policy-1'), true)
+  assert.equal(await repo.get(alpha, 'policy', 'policy-1'), undefined)
+  assert.equal(await repo.delete(alpha, 'policy', 'policy-1'), false)
+  await refuses(repo.delete(alpha, 'policy', '../policy'), 'invalid-input')
+  await refuses(repo.delete({ tenantId: '../escape', principalId: 'entity-founder' }, 'policy', 'policy-1'), 'invalid-input')
+})
+
 test('an audit trail is append-only: it may grow, never shrink or be rewritten', async () => {
   const repo = repository()
   const scope = seedScope()
@@ -103,6 +118,9 @@ test('the file store survives a reload, writes owner-only files, and refuses mal
 
   const directory = join(root, scope.tenantId, 'policy')
   await mkdir(directory, { recursive: true })
+  assert.equal(await reloaded.delete(scope, 'policy', 'policy-1'), true)
+  assert.equal(await reloaded.get(scope, 'policy', 'policy-1'), undefined)
+  await new TenantRepository(new FileStore(root), { now: () => at }).put(scope, { id: 'policy-1', type: 'policy', fields: { name: 'On disk' } })
   await writeFile(join(directory, 'policy-2.json'), '{ not json', 'utf8')
   await refuses(reloaded.list(scope, 'policy'), 'store-failure')
 

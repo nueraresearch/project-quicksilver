@@ -97,6 +97,8 @@ import {
 } from '@quicksilver/kernel'
 import { estimateModelCostUsd } from '@quicksilver/agent'
 import { persistTraceSpans } from '@/lib/telemetry-store'
+import { openNativeDecisionDomain } from '@/lib/native-decision-store'
+import { persistNativePlanDecision, planStorageSource, resolveNativePlanAction } from '@/lib/native-plan'
 import type { TraceSpanInput } from '@/lib/telemetry'
 import {
   KERNEL_ACTOR,
@@ -305,7 +307,7 @@ export async function POST(req: Request) {
       { status: 500 },
     )
   }
-  if (!process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {
+  if (planStorageSource() === 'sanity' && !process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {
     return NextResponse.json(
       apiErrorBody('Sanity project ID not configured.', 500),
       { status: 500 },
@@ -357,7 +359,11 @@ async function executePlan(
     emit(name, status, detail)
   }
   try {
-    const client = getSanityClient('write')
+    const storage = planStorageSource()
+    const client = storage === 'sanity' ? getSanityClient('write') : undefined
+    const domain = storage === 'native'
+      ? openNativeDecisionDomain({ principalId: requester.principalId, principalKind: requester.principalKind })
+      : undefined
     // The planner runs on the standard agent contract, so its output is evaluated
     // by the Quicksilver Engine before any candidate action reaches the kernel.
     step('planner', 'started')
@@ -393,7 +399,9 @@ async function executePlan(
     }
     const results = await Promise.all(
       plan.candidateActions.map(async (action, i) => {
-        const refs = await resolveAction(client, action as ProposedAction)
+        const refs = storage === 'native'
+          ? await resolveNativePlanAction(domain!, action as ProposedAction)
+          : await resolveAction(client!, action as ProposedAction)
         let decision: AuthorizeResult | null = null
         let evaluation: EvaluationResult | null = null
         let safetyDecision: 'ALLOW' | 'BLOCK' | 'ESCALATE' | null = null
@@ -525,7 +533,7 @@ async function executePlan(
     // execute-autonomously are auto-approved here, with no human click.
     const hasDocs = results.some((r) => r.doc)
     if (hasDocs) step('saved', 'started')
-    const lifecycle = await loadDecisionLifecycle(client)
+    const lifecycle = client === undefined ? { kind: 'off' as const } : await loadDecisionLifecycle(client)
     const processByDoc = new Map<string, unknown>()
     for (const r of results) {
       if (!r.doc || !r.decision) continue
@@ -568,9 +576,33 @@ async function executePlan(
     // a decision document the Approve → Execute → Observe loop cannot proceed.
     const docs = results.flatMap((r) => (r.doc ? [r.doc] : []))
     if (docs.length > 0) {
-      const tx = client.transaction()
-      for (const d of docs) tx.create(d)
-      await tx.commit()
+      if (storage === 'native') {
+        for (const r of results) {
+          if (!r.doc || !r.decision || !r.refs.actor || !r.refs.capability) continue
+          const persisted = await persistNativePlanDecision(domain!, {
+            id: r.doc._id,
+            title: objective,
+            description: plan.reasoning,
+            selectedAction: r.action.description,
+            actorId: r.refs.actor.id,
+            capabilityId: r.refs.capability.id,
+            policyIds: snapshotPolicyIds(r.decision.policyChecks),
+            evidenceIds: r.action.evidenceIds,
+            riskLevel: r.decision.riskLevel,
+            requiredApproval: r.decision.requiresApproval,
+            policyChecks: r.decision.policyChecks,
+            policyResolutions: r.decision.policyResolutions,
+            recommendation: r.decision.recommendation,
+          })
+          const stored = r.doc as Record<string, unknown>
+          stored.policySnapshotVersion = String(persisted.fields.policySnapshotVersion)
+          stored.status = String(persisted.fields.status)
+        }
+      } else {
+        const tx = client!.transaction()
+        for (const d of docs) tx.create(d)
+        await tx.commit()
+      }
       step('saved', 'done', `${docs.length} ${docs.length === 1 ? 'decision' : 'decisions'}`)
     } else if (total > 0) {
       step('saved', 'skipped', 'No action could be matched to company records')

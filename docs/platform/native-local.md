@@ -92,11 +92,11 @@ Exit codes: `0` the removal gate passes; `1` blocked, with each non-native core
 capability and its gap printed; `2` the matrix itself is missing, empty,
 malformed, references a missing evidence path, or claims `native` without a
 test as evidence. A blocked gate is the expected state today: local BYO-model
-planning, the native decision store, the agent catalog and native workflow
-publication are the native core rows, the ontology scaffold, tenant-scoped query
-contracts, API response contracts, tenant isolation, SMTP submission,
-native seed fixtures and the migration rehearsal harness are partial, and the
-remaining Sanity content capabilities, local identity, model provisioning,
+planning, the native decision store, the agent catalog, native workflow
+publication and native seed fixtures are the native core rows, the ontology
+scaffold, tenant-scoped query contracts, API response contracts, tenant
+isolation, SMTP submission and the migration rehearsal harness are partial, and
+the remaining Sanity content capabilities, local identity, model provisioning,
 inbound email, STARTTLS submission and live native delivery are absent.
 Sanity, OIDC and Resend stay required for those features; removing any of them
 before its rows are native would violate the gate and R1.
@@ -129,7 +129,7 @@ seed contained no operator rows; it exists so every migrated store is exercised.
 npm run native:rehearsal -- --root data/rehearsal
 ```
 
-Recorded on an empty root (`core 4 native, 7 partial, 12 absent` matrix):
+Recorded on an empty root (`core 5 native, 6 partial, 12 absent` matrix):
 
 | Domain | Records | Content digest (SHA-256) |
 |---|---:|---|
@@ -341,13 +341,15 @@ still read their existing sources.
 This is the native domain layer with a local HTTP surface, not the chassis.
 Still missing from the stages above: an admin surface, a Strapi chassis if one
 is chosen, data migration and parity rehearsal, local identity, and the owner
-sign-off that changes the default backend. Seeding and the Studio's desk
-sections now come from the CMS module (`apps/studio/seed/native.ts`,
-`quicksilver/cms/catalog-sections.ts`), so no seed script imports a Sanity
-client. Sanity is still required for the content rows that have not migrated
-(chat/inbox history, Studio record editing, the finance ledger, plan writing,
-observe/resume and agent context), and the matrix gate exits non-zero until
-those rows and the remaining core capabilities pass.
+sign-off that changes the default backend. Seeding, demo/history reset and
+demo decision seeding now come from the CMS module (`apps/studio/seed/native.ts`,
+`apps/studio/lib/native-demo-reset.ts`, `apps/web/lib/native-plan.ts`,
+`quicksilver/cms/catalog-sections.ts`), so no seed or reset script imports a
+Sanity client by default; `QUICKSILVER_DECISION_SOURCE=sanity` is the explicit
+legacy path. Sanity is still required for the content rows that have not
+migrated (chat/inbox history, Studio record editing, the finance ledger and
+agent context), and the matrix gate exits non-zero until those rows and the
+remaining core capabilities pass.
 
 ## Implemented First Increment: SMTP
 

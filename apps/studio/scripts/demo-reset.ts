@@ -1,63 +1,61 @@
 /**
- * Reset the public demo dataset (Sanity Challenge edition) to the synthetic
- * seed. Refuses any dataset that is not a demo dataset.
+ * Reset the public demo tenant in the native store.
  *
  *   npm run demo:reset              # dry run: shows what would be deleted
- *   npm run demo:reset -- --confirm # do it
+ *   npm run demo:reset -- --confirm # delete and re-seed
  *
- * Steps: check the demo guard (the same one the web app uses, see
- * apps/web/lib/demo-mode.ts), delete the evaluation records visitors created,
- * then run `reset:history` (decisions, metrics and workflow metadata, then
- * re-seed and smoke test). No backup: the demo dataset holds only synthetic
- * seed data and visitors' test decisions.
+ * Native is the default. Sanity is reachable only when
+ * `QUICKSILVER_DECISION_SOURCE=sanity` names it, and then this script hands
+ * off to `demo-reset-sanity.ts`.
  *
- * Run it from a shell whose environment names the demo dataset
- * (NEXT_PUBLIC_SANITY_DATASET=challenge, SANITY_DATASET_PUBLIC=on,
- * NEXT_PUBLIC_QUICKSILVER_DEMO_MODE=on) and holds no real credential, for
- * example a scheduled GitHub Action in the challenge repository.
+ * The native guard is deliberately strict: demo mode must be on, the data
+ * directory must be named explicitly (no repository default), and the tenant
+ * id must start with `demo`. That keeps a copied environment from wiping a
+ * private tenant. No Sanity client, GROQ or write token is imported here.
  */
-import { spawnSync } from 'node:child_process'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
+import { ONTOLOGY_TYPES } from '../../../quicksilver/utils/types.ts'
+import { demoModeOn } from '../../web/lib/demo-mode.ts'
+import { resetDemoNatively } from '../lib/native-demo-reset.ts'
 
-import { demoModeProblems } from '../../web/lib/demo-mode.ts'
-import { requireStudioSanityClient } from '../lib/sanity-client.ts'
-
-const studioDir = join(dirname(fileURLToPath(import.meta.url)), '..')
 const confirm = process.argv.includes('--confirm')
+const source = (process.env.QUICKSILVER_DECISION_SOURCE ?? '').trim().toLowerCase()
 
-if ((process.env.NEXT_PUBLIC_QUICKSILVER_DEMO_MODE ?? '').trim().toLowerCase() !== 'on') {
-  console.error('demo:reset only runs with NEXT_PUBLIC_QUICKSILVER_DEMO_MODE=on (it resets the public demo dataset, never a private one).')
-  process.exit(1)
-}
-const problems = demoModeProblems(process.env)
-if (problems.length) {
-  console.error(`Refusing to reset:\n- ${problems.join('\n- ')}`)
+function fail(message: string): never {
+  console.error(`Refusing to reset: ${message}`)
   process.exit(1)
 }
 
-const { client, config } = requireStudioSanityClient('write')
-
-// This package compiles scripts as CommonJS, which has no top-level await.
 async function main(): Promise<void> {
-  console.log(`Demo reset: ${config.projectId}/${config.dataset} (${confirm ? 'LIVE RUN' : 'DRY RUN, add -- --confirm'})`)
+  if (source === 'sanity') {
+    await import('./demo-reset-sanity.ts')
+    return
+  }
+  if (!demoModeOn(process.env)) fail('NEXT_PUBLIC_QUICKSILVER_DEMO_MODE=on is required; this resets a public demo tenant only.')
+  const root = (process.env.QUICKSILVER_NATIVE_DATA_DIR ?? process.env.QUICKSILVER_DATA_DIR ?? '').trim()
+  if (root === '') fail('QUICKSILVER_NATIVE_DATA_DIR must name the demo data directory; there is no default on purpose.')
+  const tenantId = (process.env.QUICKSILVER_TENANT_ID ?? '').trim()
+  if (!/^demo[a-z0-9._-]*$/i.test(tenantId)) fail('QUICKSILVER_TENANT_ID must start with "demo"; a private tenant is never reset.')
 
-  const ids = await client.fetch<string[]>('*[_type == "evaluationRecord"]._id')
-  console.log(`Evaluation records to delete: ${ids.length}`)
-  if (confirm && ids.length) {
-    for (let i = 0; i < ids.length; i += 100) {
-      const tx = client.transaction()
-      for (const id of ids.slice(i, i + 100)) tx.delete(id)
-      await tx.commit()
-    }
+  const repository = new TenantRepository(new FileStore(root))
+  const scope = { tenantId, principalId: 'demo-reset' }
+  const counts: Record<string, number> = {}
+  for (const type of ONTOLOGY_TYPES) counts[type] = (await repository.list(scope, type)).length
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0)
+  console.log(`Demo reset (native): ${root} tenant ${tenantId} (${confirm ? 'LIVE RUN' : 'DRY RUN, add -- --confirm'})`)
+  console.log(`Records to delete: ${total}`)
+  if (!confirm) {
+    console.log('Run again with:  npm run demo:reset -- --confirm')
+    return
   }
 
-  const args = ['run', 'reset:history', '--', '--skip-backup', ...(confirm ? ['--confirm'] : [])]
-  const r = spawnSync('npm', args, { cwd: studioDir, stdio: 'inherit', shell: true })
-  process.exit(r.status ?? 1)
+  const result = await resetDemoNatively({ root, tenantId, actorId: 'demo-reset' })
+  console.log(`Deleted: ${Object.entries(result.deleted).map(([type, count]) => `${type} ${count}`).join(', ')}`)
+  console.log(`Seeded: ${Object.entries(result.counts).map(([type, count]) => `${type} ${count}`).join(', ')}`)
+  console.log('Demo reset complete. The native tenant holds only the seed corpus.')
 }
 
 main().catch((error) => {
-  console.error(`Demo reset failed: ${error instanceof Error ? error.name : 'UnknownError'}.`)
+  console.error(`Demo reset failed: ${error instanceof Error ? error.message : 'UnknownError'}.`)
   process.exit(1)
 })

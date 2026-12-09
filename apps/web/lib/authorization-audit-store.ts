@@ -32,7 +32,7 @@ export async function appendAuthorizationDecision(record: AuthorizationAuditReco
   if (!client && configuredAppender) return configuredAppender(record)
   if (!client) {
     const source = readSource()
-    if (source.kind === 'native') return appendLocalAuthorizationAudit(record)
+    if (source.kind === 'native' || source.kind === 'native-local') return appendLocalAuthorizationAudit(record)
     if (source.kind === 'invalid') throw new Error(source.error)
   }
   const id = `authorizationDecisionAudit-${randomUUID()}`

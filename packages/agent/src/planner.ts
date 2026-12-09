@@ -71,7 +71,10 @@ export async function planObjective(input: PlannerInput): Promise<PlannerOutput>
     )
   }
 
-  const mcpConfigs = readEnvMcpConfigs()
+  // The native plan path has no Sanity Context endpoint. Without one, the
+  // planner runs with no retrieval tools; the kernel still authorizes from the
+  // native records the route resolves.
+  const mcpConfigs = process.env.SANITY_CONTEXT_MCP_URL || process.env.SANITY_CONTEXT_KB_MCP_URL ? readEnvMcpConfigs() : []
   const clients = await createSanityContextClients(mcpConfigs)
 
   try {
@@ -89,7 +92,7 @@ export async function planObjective(input: PlannerInput): Promise<PlannerOutput>
     // asked for its decomposition first. The result is still validated against the same
     // schema, so the kernel receives exactly what it always received. Cloud and azure
     // fall through to the single-shot path below, untouched.
-    if (getMode() === 'local') {
+    if (getMode() === 'local' && Object.keys(tools).length > 0) {
       const staged = await planObjectiveStaged(modelForRole('planner', 'local'), input, tools)
       return {
         ...staged.plan,
