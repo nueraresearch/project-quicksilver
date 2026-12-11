@@ -29,6 +29,7 @@
     "@quicksilver/aura": "*",
     "@quicksilver/kernel": "*",
     "@quicksilver/qcs": "*",
+    "@quicksilver/strapi-plugin-quicksilver": "*",
     "@sanity/client": "^8.13.0",
     "pg": "^8.23.1"
   },

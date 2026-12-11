@@ -20,7 +20,7 @@
  *
  * Autonomy = min(the provider's grant, the shadow evidence). The grant comes
  * from the Aura intent ledger (`npm run onboard -- handover`), the evidence
- * from the Onboard shadow logs. These commands RECORD money that has already
+ * from the native tenant-scoped shadow store. These commands RECORD money that has already
  * moved and apply the fixed rules. They never move money or execute anything.
  * Data lives in data/operate/<runId>/ (gitignored). You act as
  * QUICKSILVER_OPERATE_ACTOR (default entity-founder), a human unless
@@ -169,7 +169,7 @@ switch (cmd) {
     break
   }
   case 'status': {
-    const { departments, notes } = await departmentStatus(intentDir, companyId, handOverRules(config))
+    const { departments, notes } = await departmentStatus(intentDir, companyId, handOverRules(config), tenantId)
     console.log(`Operate ${config.runId} (company ${companyId}). Autonomy = min(the provider's grant, the shadow evidence).`)
     for (const n of notes) console.log(`  ! ${n}`)
     if (!departments.length) console.log('  No departments yet: grant one with npm run onboard -- handover, or record shadow recommendations.')

@@ -1,15 +1,15 @@
 /**
- * The legacy host shadow API is removed, not disabled.
+ * The legacy shadow paths are gone, not disabled.
  *
- * Tenant shadow reviews are served only by the native host shadow store in
- * `apps/web` (`/api/shadow` and `/shadow`). The old intent-scoped host routes,
- * the file-backed log and the Sanity adapter are gone, so no configuration can
- * make a host shadow read or write fall back to them.
+ * Tenant shadow reads and writes are served only by the native host shadow
+ * store. This file fails if a per-intent file log, a Sanity shadow adapter or
+ * a second shadow writer appears anywhere in the repository again — including
+ * the Onboard CLI, Operate and What-if.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
 
 import { parseHostConfig } from './config.ts'
 import { QuicksilverHost } from './host.ts'
@@ -18,25 +18,59 @@ import { Logger } from './log.ts'
 import { HOST_ROUTES } from './routes.ts'
 
 const src = import.meta.dirname
+const repo = join(src, '..', '..', '..')
 const read = (name: string) => readFileSync(join(src, name), 'utf8')
 
-test('the legacy host shadow store and routes are deleted, not fallbacks', () => {
-  assert.equal(existsSync(join(src, 'shadow-api.ts')), false, 'the file/memory shadow store is deleted')
-  assert.equal(existsSync(join(src, 'shadow-store-sanity.ts')), false, 'the Sanity shadow adapter is deleted')
-  assert.equal(HOST_ROUTES.some((route) => route.path.startsWith('/api/shadow')), false, 'no legacy host shadow route remains')
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'coverage', 'outputs', 'data', '.turbo', 'playwright-report', 'test-results'])
+const SCAN_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs', '.json', '.md', '.html', '.yml', '.yaml', '.sh', '.sql'])
 
-  for (const [name, source] of [
-    ['host.ts', read('host.ts')],
-    ['main.ts', read('main.ts')],
-    ['routes.ts', read('routes.ts')],
-    ['tasks-cli.ts', read('tasks-cli.ts')],
-  ] as const) {
-    assert.doesNotMatch(source, /handleShadowRoute|SanityShadowStore|FileShadowStore|MemoryShadowStore|shadow-api\.ts|shadow-store-sanity\.ts/, name)
+/** Rebuild a legacy name from parts so this test does not match itself. */
+const word = (...parts: string[]) => parts.join('')
+const LEGACY = [
+  { label: 'per-intent file shadow log', value: word('shadow', '.', 'json') },
+  { label: 'per-intent learner file', value: word('learner', '.', 'json') },
+  { label: 'legacy shadow env switch', value: word('QUICKSILVER', '_', 'SHADOW', '_', 'STORE') },
+  { label: 'legacy Sanity shadow store', value: word('Sanity', 'Shadow', 'Store') },
+  { label: 'legacy file shadow store', value: word('File', 'Shadow', 'Store') },
+  { label: 'legacy memory shadow store', value: word('Memory', 'Shadow', 'Store') },
+  { label: 'legacy Sanity shadow adapter', value: word('shadow', '-', 'store', '-', 'sanity') },
+  { label: 'legacy host shadow handler', value: word('handle', 'Shadow', 'Route') },
+  { label: 'legacy intent-scoped host route', value: word('/api/shadow', '/:') },
+] as const
+
+function textFiles(dir: string): string[] {
+  const out: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.') && entry.name !== '.') continue
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (!SKIP_DIRS.has(entry.name)) out.push(...textFiles(path))
+      continue
+    }
+    if (entry.isFile() && SCAN_EXTENSIONS.has(entry.name.slice(entry.name.lastIndexOf('.')))) out.push(path)
   }
+  return out
+}
 
-  assert.doesNotMatch(read('main.ts'), /QUICKSILVER_SHADOW_STORE/, 'the Sanity/file shadow switch is gone')
-  assert.doesNotMatch(read('tasks-cli.ts'), /QUICKSILVER_SHADOW_STORE/, 'the task CLI cannot select a legacy shadow store')
+test('the legacy host shadow files and routes are deleted, not fallbacks', () => {
+  assert.equal(existsSync(join(src, word('shadow', '-', 'api', '.ts'))), false, 'the file/memory shadow store is deleted')
+  assert.equal(existsSync(join(src, word('shadow', '-', 'store', '-', 'sanity', '.ts'))), false, 'the Sanity shadow adapter is deleted')
+  assert.equal(HOST_ROUTES.some((route) => route.path.startsWith('/api/shadow')), false, 'no legacy host shadow route remains')
   assert.doesNotMatch(read('console.html'), /\/api\/shadow/, 'the host console has no legacy shadow controls')
+})
+
+test('no file- or Sanity-backed shadow writer remains anywhere in the repo', () => {
+  const files = textFiles(repo)
+  assert.ok(files.length > 100, `the scan found only ${files.length} text files; it is not covering the repo`)
+  const offenders: string[] = []
+  for (const path of files) {
+    if (path === join(src, 'shadow-removal.test.ts')) continue
+    const source = readFileSync(path, 'utf8')
+    for (const pattern of LEGACY) {
+      if (source.includes(pattern.value)) offenders.push(`${relative(repo, path)}: ${pattern.label} (${pattern.value})`)
+    }
+  }
+  assert.deepEqual(offenders, [], `a legacy shadow read/write path reappeared:\n${offenders.join('\n')}`)
 })
 
 test('the host console is served without data, with a strict content policy', async () => {

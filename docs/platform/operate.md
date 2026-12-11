@@ -23,9 +23,9 @@ prints it.
   are Aura's, from least to most: `advise`, `propose`, `act-with-approval`,
   `act-within-limits`. With nothing granted, the department only advises. If
   more than one provider has granted autonomy, the lowest grant applies.
-- **The evidence** is the department's Onboard shadow report
-  (`data/intent/onboard/*/shadow.json`, judged against `handOver`, default 20
-  judged recommendations at 80% agreement and no bad outcomes). Ready evidence
+- **The evidence** is the department's shadow report from the native
+  tenant-scoped host shadow store, judged against `handOver` (default 20 judged
+  recommendations at 80% agreement and no bad outcomes). Ready evidence
   supports `act-within-limits`. Without it, a department can reach at most
   `act-with-approval`: it may act, but a human approves each action.
 - **The grant is the ceiling.** Evidence never raises autonomy above what the
@@ -126,6 +126,6 @@ file and is then renamed, with mode 0600.
 Environment: `QUICKSILVER_OPERATE_CONFIG` (default
 `deploy/operate/operate-nuera.json`), `QUICKSILVER_OPERATE_DIR` (default
 `data/operate`), `QUICKSILVER_INTENT_DIR` (default `data/intent`, where the
-intent ledger and the Onboard shadow logs are), and
+  intent ledger and the native shadow store are), and
 `QUICKSILVER_OPERATE_ACTOR` (default `entity-founder`). The intent-ledger
 company is the config's `companyId`.
