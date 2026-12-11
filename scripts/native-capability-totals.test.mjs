@@ -54,25 +54,25 @@ test('the committed docs quote the committed matrix', () => {
 })
 
 test('a drifted core total fails while the same fixture unedited passes', () => {
-  const good = fixture('- **23 core capabilities:** 6 native, 6 partial, 11 absent.\n')
+  const good = fixture('- **24 core capabilities:** 7 native, 6 partial, 11 absent.\n')
   const goodRun = run('--docs', good, '--matrix', matrix)
   assert.equal(goodRun.status, 0, goodRun.stderr)
 
-  const bad = fixture('- **23 core capabilities:** 3 native, 6 partial, 14 absent.\n')
+  const bad = fixture('- **24 core capabilities:** 3 native, 6 partial, 15 absent.\n')
   const badRun = run('--docs', bad, '--matrix', matrix)
   assert.equal(badRun.status, 1)
   assert.match(badRun.stderr, /CAPABILITY TOTALS FAILED/)
-  assert.match(badRun.stderr, /doc-\d+\.md:1 core: quoted 3 native, 6 partial, 14 absent of 23/)
-  assert.match(badRun.stderr, /the matrix has 6 native, 6 partial, 11 absent of 23/)
+  assert.match(badRun.stderr, /doc-\d+\.md:1 core: quoted 3 native, 6 partial, 15 absent of 24/)
+  assert.match(badRun.stderr, /the matrix has 7 native, 6 partial, 11 absent of 24/)
   assert.match(badRun.stderr, /This is not a pass\./)
 })
 
 test('one drifted field fails, including a stale content total', () => {
-  const bad = fixture('- **14 content capabilities:** 1 native, 5 partial, 8 absent.\n')
+  const bad = fixture('- **15 content capabilities:** 1 native, 5 partial, 9 absent.\n')
   const result = run('--docs', bad, '--matrix', matrix)
   assert.equal(result.status, 1)
-  assert.match(result.stderr, /content: quoted 1 native, 5 partial, 8 absent of 14/)
-  assert.match(result.stderr, /the matrix has 5 native, 5 partial, 4 absent of 14/)
+  assert.match(result.stderr, /content: quoted 1 native, 5 partial, 9 absent of 15/)
+  assert.match(result.stderr, /the matrix has 6 native, 5 partial, 4 absent of 15/)
 })
 
 // The status split can be right while the count it describes is wrong; a check
@@ -82,7 +82,7 @@ test('a wrong capability count fails even when the status split is right', () =>
   const result = run('--docs', bad, '--matrix', matrix)
   assert.equal(result.status, 1)
   assert.match(result.stderr, /quoted 5 native, 6 partial, 11 absent of 22/)
-  assert.match(result.stderr, /the matrix has 6 native, 6 partial, 11 absent of 23/)
+  assert.match(result.stderr, /the matrix has 7 native, 6 partial, 11 absent of 24/)
 })
 
 test('a doc set that quotes nothing fails instead of passing over nothing', () => {
@@ -147,7 +147,7 @@ test('--root without a docs/ directory is invalid input', () => {
 })
 
 test('a missing or malformed matrix is invalid input, not a pass', () => {
-  const doc = fixture('- **23 core capabilities:** 4 native, 7 partial, 12 absent.\n')
+  const doc = fixture('- **24 core capabilities:** 4 native, 7 partial, 13 absent.\n')
 
   const missing = run('--docs', doc, '--matrix', path.join(temp, 'absent.json'))
   assert.equal(missing.status, 2)

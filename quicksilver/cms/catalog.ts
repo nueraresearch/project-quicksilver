@@ -86,6 +86,7 @@ export const C1_INTERNAL_TABLES: readonly string[] = [
   'qs_capability_policies',
   'qs_policy_supersedes',
   'qs_evidence_contradictions',
+  'qs_shadow_overlays',
 ]
 
 export const C1_STORES: readonly StoreDefinition[] = [...C1_COLLECTIONS, ...C1_DERIVED_STORES]

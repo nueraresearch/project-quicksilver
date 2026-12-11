@@ -46,6 +46,7 @@ export type WebRoute =
   | 'memory/read' | 'memory/write' | 'memory/review'
   | 'entities'
   | 'content'
+  | 'shadow'
   | 'monitoring/workflows' | 'monitoring/traces'
   | 'agents/catalog' | 'agents/definitions' | 'agents/drafts' | 'agents/drafts/submit' | 'agents/review' | 'agents/publish' | 'agents/rollback'
   | 'workflows/validate' | 'workflows/simulate' | 'workflows/run' | 'workflows/diff'
@@ -82,6 +83,9 @@ export const WEB_ROUTE_ACCESS: Readonly<Record<WebRoute, { permissions: readonly
   // Native content administration is tenant authority, not kernel authority.
   // The route guard checks it before any record is read or written.
   content: { permissions: Object.freeze<Permission[]>(['tenant:admin']) },
+  // The host shadow store is the same tenant authority as content: its source
+  // records are read-only and only the human-owned overlay can change.
+  shadow: { permissions: Object.freeze<Permission[]>(['tenant:admin']) },
   'dashboard/overview': { permissions: Object.freeze<Permission[]>(['decision:read']) },
   'dashboard/finance': { permissions: Object.freeze<Permission[]>(['finance:read']) },
   'monitoring/workflows': { permissions: Object.freeze<Permission[]>(['workflow:read']) },

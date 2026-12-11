@@ -162,6 +162,27 @@
       "r1": "The native Content workspace is the default admin surface for tenant-scoped C1 records. Sanity Studio remains an optional read-only adapter and is not required for content administration."
     },
     {
+      "id": "content.host-shadow",
+      "provider": "sanity",
+      "feature": "Shadow mode: read-only source recommendations with a human-owned owner overlay",
+      "core": true,
+      "native": "native",
+      "externalRequired": false,
+      "evidence": [
+        "quicksilver/host/shadow-store.ts",
+        "quicksilver/host/server.ts",
+        "quicksilver/host/shadow-admin.test.ts",
+        "apps/web/lib/native-shadow.ts",
+        "apps/web/lib/native-shadow.test.ts",
+        "apps/web/app/api/shadow/route.ts",
+        "apps/web/app/api/shadow/[id]/route.ts",
+        "apps/web/app/shadow/page.tsx",
+        "docs/api/openapi.json"
+      ],
+      "gaps": "",
+      "r1": "The native host shadow store is the console and host API default. The legacy Sanity shadow adapter remains reachable only through QUICKSILVER_SHADOW_STORE=sanity for the headless process; the console refuses it, and it is removed with the adapter rather than made a requirement."
+    },
+    {
       "id": "content.seed-fixtures",
       "provider": "sanity",
       "feature": "Seeding and demo fixtures",

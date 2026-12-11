@@ -13,7 +13,7 @@ export const APP_NAVIGATION_GROUPS: readonly AppNavigationGroup[] = [
       { href: '/monitoring/traces', label: 'Traces & alerts' },
     ],
   },
-  { label: 'Govern', links: [{ href: '/entities', label: 'Company data' }, { href: '/content', label: 'Content' }, { href: '/agents', label: 'Agents' }] },
+  { label: 'Govern', links: [{ href: '/entities', label: 'Company data' }, { href: '/content', label: 'Content' }, { href: '/shadow', label: 'Shadow review' }, { href: '/agents', label: 'Agents' }] },
 ] as const
 
 export const APP_NAVIGATION_DESTINATIONS = APP_NAVIGATION_GROUPS.flatMap((group) => group.links)
