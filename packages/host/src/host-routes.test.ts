@@ -30,7 +30,6 @@ import { dryRunTools } from './tool-executor.ts'
 import type { IntentApiDeps } from './intent-api.ts'
 import { Logger } from './log.ts'
 import { HOST_ROUTES, matchHostRoute } from './routes.ts'
-import { MemoryShadowStore, type ShadowApiDeps } from './shadow-api.ts'
 import { MemoryTaskClientPersistence, TaskClientRegistry } from './task-clients.ts'
 import { MemoryTaskStore } from './tasks.ts'
 import { generateMasterKey } from './vault.ts'
@@ -87,8 +86,8 @@ async function start(options: StartOptions = {}) {
   const webhookSecret = generateWebhookSecret()
   const clients = new TaskClientRegistry({ persistence: new MemoryTaskClientPersistence(), tenantId: TENANT })
   const env = { QUICKSILVER_VAULT_KEY: generateMasterKey(), HOOK_SECRET: webhookSecret, QUICKSILVER_AUTHORIZATION_AUDIT_PATH: join(dir, 'authorization-audit.jsonl') }
-  // The intent, shadow, genesis and decision handlers never run for a 401 or a
-  // 403 (the table's check comes first), so presence is all these need.
+  // The intent, genesis and decision handlers never run for a 401 or a 403
+  // (the table's check comes first), so presence is all these need.
   const host = new QuicksilverHost(parseHostConfig({
     tenantId: TENANT,
     http: { host: '127.0.0.1', port: 0, ...(options.http ?? {}) },
@@ -102,7 +101,6 @@ async function start(options: StartOptions = {}) {
     env,
     logger: new Logger({ level: 'error', sink: { write: () => {} } }),
     intent: {} as IntentApiDeps,
-    shadow: { store: new MemoryShadowStore() } as unknown as ShadowApiDeps,
     genesis: {} as GenesisApiDeps,
     hosting: {} as HostingApiDeps,
     media: {} as MediaService,

@@ -1,10 +1,11 @@
 import { defineType, defineField } from 'sanity'
 
 /**
- * Aura's verdict learner for one intent (M4, see packages/aura/src/learn.ts
- * and packages/host/src/shadow-store-sanity.ts): what Aura has inferred from
- * the owner's shadow verdicts. Provenance is always AGENT_INFERRED; it
- * informs predictions and never grants authority. Written by the host only.
+ * Aura's verdict learner for one intent (M4, see packages/aura/src/learn.ts):
+ * what Aura has inferred from the owner's shadow verdicts. Provenance is
+ * always AGENT_INFERRED; it informs predictions and never grants authority.
+ * This schema is retained read-only for pre-native records. The host Sanity
+ * adapter is deleted, so no host or web process writes this type.
  * Id: "aura-verdict-learner.<intentId>".
  */
 export default defineType({

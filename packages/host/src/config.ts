@@ -79,8 +79,6 @@ export interface TasksConfig {
   catalog?: string
   /** Extra boundaries merged over the defaults (can add, never remove). */
   boundaries?: string
-  /** Shadow log (intent id under intent/onboard/) where recommendation-only tasks are logged. */
-  shadowIntentId: string
 }
 
 export interface ServicePrincipalConfig {
@@ -328,12 +326,9 @@ export function parseHostConfig(input: unknown): HostConfig {
   const rateLimit = { burst: raw.tasks?.rateLimit?.burst ?? 10, perMinute: raw.tasks?.rateLimit?.perMinute ?? 30 }
   if (!Number.isInteger(rateLimit.burst) || rateLimit.burst < 1 || rateLimit.burst > 1_000) p.push('tasks.rateLimit.burst must be 1–1000.')
   if (typeof rateLimit.perMinute !== 'number' || !(rateLimit.perMinute > 0) || rateLimit.perMinute > 6_000) p.push('tasks.rateLimit.perMinute must be above 0 and at most 6000.')
-  const shadowIntentId = raw.tasks?.shadowIntentId ?? 'tasks'
-  if (typeof shadowIntentId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(shadowIntentId)) p.push('tasks.shadowIntentId must be an intent id.')
   for (const k of ['catalog', 'boundaries'] as const) if (raw.tasks?.[k] !== undefined && (typeof raw.tasks[k] !== 'string' || !raw.tasks[k])) p.push(`tasks.${k} must be a file path.`)
   const tasks: TasksConfig = {
     rateLimit,
-    shadowIntentId,
     ...(typeof raw.tasks?.catalog === 'string' ? { catalog: raw.tasks.catalog } : {}),
     ...(typeof raw.tasks?.boundaries === 'string' ? { boundaries: raw.tasks.boundaries } : {}),
   }

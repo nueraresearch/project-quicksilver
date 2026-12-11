@@ -1,12 +1,12 @@
 import { defineType, defineField } from 'sanity'
 
 /**
- * One shadow-mode recommendation (M4, see packages/kernel/src/playbooks/shadow.ts
- * and packages/host/src/shadow-store-sanity.ts). Nothing here was executed:
- * the kernel's verdict shows what Quicksilver WOULD have done. Written by the
- * host only. The recommendation is append-only; the owner's verdict and the
- * outcome are each recorded once and never rewritten, so the document is
- * read-only here. Ids contain a dot ("shadow-recommendation.<intentId>.<recId>"),
+ * One shadow-mode recommendation (M4, see packages/kernel/src/playbooks/shadow.ts).
+ * Nothing here was executed: the kernel's verdict shows what Quicksilver WOULD
+ * have done. This schema is retained read-only for pre-native records; the
+ * host Sanity adapter is deleted, so no host or web process writes this type.
+ * The recommendation is append-only; the owner's verdict and the outcome are
+ * each recorded once and never rewritten, so the document is read-only here. Ids contain a dot ("shadow-recommendation.<intentId>.<recId>"),
  * which keeps them out of unauthenticated reads.
  */
 const stamp = (name: string, title: string, values: string[]) =>

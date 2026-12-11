@@ -28,8 +28,7 @@
  *      is `act-with-approval` or higher. An approval is bound to hashes of the
  *      stored request and decision; if either changed, the task does not run. Then the capability's configured host workflow is
  *      enqueued on the existing durable run queue; with no workflow it is queued
- *      for a human. Otherwise the task stays a recommendation, logged to the
- *      department's shadow log so it feeds Aura and the hand-over evidence.
+ *      for a human. Otherwise the task stays a recommendation and nothing runs.
  *
  * The store is append-only: a task's identity and request never change, its
  * audit trail only grows, and every state change appends an audit entry.
@@ -42,12 +41,9 @@ import { join } from 'node:path'
 import { authorize, scopeIncludes, type AuthorizeArgs, type AuthorizeResult, type CapabilityRef, type PolicyRef, type ProposedAction, type RiskLevel } from '@quicksilver/kernel'
 import { checkSeparationOfDuties, type AccessController, type Permission, type Principal } from '@quicksilver/kernel/identity'
 import type { DepartmentAutonomy } from '@quicksilver/kernel/playbooks/operate'
-import { recommend } from '@quicksilver/kernel/playbooks/shadow'
-import { newVerdictLearner, predictAccept } from '@quicksilver/aura'
 
 import { checkTaskBoundaries, DEFAULT_TASK_BOUNDARIES, type BoundaryCheck, type TaskBoundaryConfig } from './task-boundaries.ts'
 import { readJson, writeJsonAtomic } from './operate-store.ts'
-import { withShadowLock, type ShadowStore } from './shadow-api.ts'
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -120,7 +116,6 @@ export interface Task {
   decision: TaskDecision | null
   execution?: TaskExecution
   approval?: TaskApproval
-  shadow?: { intentId: string; recommendationId: string }
   result?: unknown
   audit: TaskAuditEntry[]
   /** Optimistic concurrency: bumped on every write. */
@@ -362,8 +357,6 @@ export interface TaskServiceDeps {
   boundaries?: TaskBoundaryConfig
   /** The department's effective autonomy (operate's departmentAutonomy over the intent ledger and shadow logs). */
   autonomy: (department: string) => Promise<DepartmentAutonomy>
-  /** Where recommendation-only tasks are logged (the Onboard shadow log of this intent id). */
-  shadow?: { store: ShadowStore; intentId: string }
   /** The existing durable run queue. Absent (e.g. the CLI) → executable tasks are queued for a human. */
   runs?: TaskRunBackend
   rateLimit?: RateLimitConfig
@@ -523,7 +516,7 @@ export class TaskService {
         decision: { route: 'approval', reasons: kernel.concerns.length ? kernel.concerns : [`Risk ${kernel.riskLevel} needs a human.`], boundary, action, kernel, autonomy: null },
         execution: { mode: 'recommendation', note: 'Waiting for a human to approve or deny it in the Quicksilver console or CLI. Nothing runs before then.' },
       }, 'quicksilver', 'awaiting-approval', 'The kernel asks for a human decision.')
-      return this.logRecommendation(task, department, kernel)
+      return task
     }
 
     // The kernel would let it run. It only runs if the department acts within limits.
@@ -534,9 +527,9 @@ export class TaskService {
       task = await this.save(task, {
         status: 'queued',
         decision,
-        execution: { mode: 'recommendation', note: `Logged as a recommendation to the ${department} shadow log. It runs only once the department acts within limits.` },
+        execution: { mode: 'recommendation', note: `Recommendation only: nothing runs until the ${department} department acts within limits.` },
       }, 'quicksilver', 'queued', 'Allowed by the kernel; recommendation only.')
-      return this.logRecommendation(task, department, kernel)
+      return task
     }
 
     decision.route = 'execute'
@@ -566,30 +559,6 @@ export class TaskService {
       return this.patch(task, { execution: { mode: 'human', workflow: capability.workflow, note: `The run could not be enqueued (${enq.reason}): it is queued for a human.` } }, 'quicksilver', 'queued-for-human')
     }
     return this.patch(task, { execution: { mode: 'workflow', workflow: capability.workflow, runId: enq.runId, note: `Running as workflow "${capability.workflow}" on the durable run queue.` } }, 'quicksilver', 'run-enqueued', `Run ${enq.runId}.`)
-  }
-
-  /** Log a non-running task to the department's shadow log, so it feeds Aura and the hand-over evidence. */
-  private async logRecommendation(task: Task, department: string, kernel: AuthorizeResult): Promise<Task> {
-    const shadow = this.deps.shadow
-    if (!shadow) return task
-    const recommendationId = await withShadowLock(shadow.intentId, async () => {
-      const { log, learner } = await shadow.store.load(shadow.intentId)
-      const draft = { department, kernel: { recommendation: kernel.recommendation, riskLevel: kernel.riskLevel } }
-      const id = `rec-${log.recommendations.length + 1}`
-      const r = recommend(log, {
-        id,
-        department,
-        description: `[task ${task.id}] ${task.objective}`.slice(0, 1_000),
-        proposedAt: new Date(this.now()).toISOString(),
-        kernel: draft.kernel,
-        source: task.submittedBy.startsWith('client:') || task.source === 'webhook' ? 'agent' : 'human',
-        prediction: predictAccept(learner ?? newVerdictLearner(), draft),
-      })
-      if (!r.ok) throw new Error(r.reason)
-      await shadow.store.save(shadow.intentId, r.log, learner)
-      return id
-    })
-    return this.patch(task, { shadow: { intentId: shadow.intentId, recommendationId } }, 'quicksilver', 'logged-recommendation', `Shadow log ${shadow.intentId}, ${recommendationId}.`)
   }
 
   // ── Reads ──
@@ -780,7 +749,7 @@ export function taskView(task: Task, full: boolean): TaskView {
     ...(task.approval ? { approval: { decision: task.approval.decision, at: task.approval.at, ...(full ? { by: task.approval.by, soleOperatorOverride: task.approval.soleOperatorOverride, ...(task.approval.requestHash ? { requestHash: task.approval.requestHash, decisionHash: task.approval.decisionHash } : {}), ...(task.approval.autonomy ? { autonomy: task.approval.autonomy } : {}) } : {}), ...(task.approval.reason ? { reason: task.approval.reason } : {}) } } : {}),
     ...(task.result !== undefined ? { result: task.result } : {}),
   }
-  if (full) return { ...base, decision: task.decision, ...(task.shadow ? { shadow: task.shadow } : {}), audit: task.audit, revision: task.revision }
+  if (full) return { ...base, decision: task.decision, audit: task.audit, revision: task.revision }
   return {
     ...base,
     decision: task.decision

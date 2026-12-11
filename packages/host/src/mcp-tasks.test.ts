@@ -17,7 +17,6 @@ import { parseHostConfig } from './config.ts'
 import { QuicksilverHost } from './host.ts'
 import { Logger } from './log.ts'
 import { checkHostUrl, createTaskMcpServer, httpTaskBackend, TASK_TOOLS } from './mcp-tasks.ts'
-import { MemoryShadowStore } from './shadow-api.ts'
 import { MemoryTaskClientPersistence, TaskClientRegistry } from './task-clients.ts'
 import { MemoryTaskStore, type TaskCatalog } from './tasks.ts'
 
@@ -44,7 +43,6 @@ async function start() {
       clients,
       catalog: CATALOG,
       autonomy: async (d) => departmentAutonomy(undefined, undefined, d),
-      shadow: { store: new MemoryShadowStore(), intentId: 'tasks' },
     },
   })
   const { port } = await host.start()

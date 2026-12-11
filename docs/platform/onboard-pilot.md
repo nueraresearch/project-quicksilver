@@ -71,19 +71,19 @@ npm run onboard -- handover nuera collections act-with-approval "20 of 21 accept
 | Audit completeness | every observed value names its source; every intent change is in the chained ledger |
 | Aura verdict prediction | before each verdict, Aura records the chance you will accept. Scored predict-then-learn, this is the first **fresh** test of Aura's choice agreement (target 70%) |
 
-## Shadow mode on the host
+## Shadow mode in the Onboard pilot
 
-The local host serves the same shadow log over its API, so the shadow-stage
-agent can propose and you can judge from anywhere the host is reachable.
+`npm run onboard` keeps its own per-intent shadow log and learner under
+`<intent>/onboard/<intentId>/`. This pilot is CLI-only: the host no longer
+serves, generates, or judges it. Tenant shadow review is in the web console
+at `/shadow`, on the native host shadow store.
 
-**Console:** open `http://127.0.0.1:<port>/console` while the host runs
+**Host console:** open `http://127.0.0.1:<port>/console` while the host runs
 (`npm run host`). Sign in with your bearer token; it is kept only in that
 browser tab. From the console you can:
 
 - state objectives
 - answer Aura's questions
-- ask the shadow agent for proposals
-- judge each recommendation
 - read a company's **intent ledger** (read-only): whether its hash chain
   verifies, the providers, goals with their horizons, weights and autonomy
   per goal, the decision rule, commitments and the recent entries
@@ -97,14 +97,6 @@ browser tab. From the console you can:
 
 The page itself holds no data: everything comes from the API, under your
 own permissions.
-
-| Route | Who | What |
-|---|---|---|
-| `GET /api/shadow/:intentId` | `decision:read` | Recommendations, per-department report, playbook facts, Aura's prediction score and learned weights (marked `AGENT_INFERRED`) |
-| `POST /api/shadow/:intentId/recommendations` | `intent:provide` or `decision:propose` | Record one proposal by hand |
-| `POST /api/shadow/:intentId/generate` | `intent:provide` or `decision:propose` | The shadow-stage agent (`nuera-quicksilver:shadow`) proposes up to 10 actions for the named departments; needs a model provider |
-| `POST /api/shadow/:intentId/recommendations/:recId/verdict` | `intent:provide`, humans only | `accepted`, `modified` or `rejected`; trains Aura's verdict learner |
-| `POST /api/shadow/:intentId/recommendations/:recId/outcome` | `intent:provide`, humans only | `good`, `neutral` or `bad`, after a verdict |
 
 A proposal carries:
 
@@ -131,14 +123,12 @@ nothing. Hand-over is still your own `handover` entry.
 
 ## Persistence
 
-By default the shadow log and Aura's learner are files: `shadow.json` and
+The pilot's shadow log and Aura's learner are files: `shadow.json` and
 `learner.json` under `<intent>/onboard/<intentId>/`, next to the file run
-store (in memory when the run store is not a file store).
-
-Set `QUICKSILVER_SHADOW_STORE=sanity` to keep them in Sanity instead. The
-host uses the same project settings as evaluation records
-(`NEXT_PUBLIC_SANITY_PROJECT_ID`, `NEXT_PUBLIC_SANITY_DATASET`,
-`SANITY_WRITE_TOKEN`, legacy fallback `SANITY_AUTH_TOKEN`) and refuses the legacy challenge project.
+store (in memory when the run store is not a file store). They are read and
+written by the `npm run onboard` CLI only. The host API, the host console and
+the web app do not read or write them; they use the native tenant-scoped host
+shadow store. The Sanity shadow adapter and its env switch are deleted.
 
 Set `QUICKSILVER_COMPANY_ID` to the company id of your intent ledger (the one
 created with `npm run onboard -- company`) to give the shadow-stage agent your
@@ -146,13 +136,9 @@ confirmed decision principles (`npm run onboard -- principles import`). They
 are read from the ledger on every generate, so a retired principle stops
 applying at once.
 
-| Document type | One per | Id | Rules |
-|---|---|---|---|
-| `shadowRecommendation` | recommendation | `shadow-recommendation.<intentId>.<recId>` | Append-only. The verdict and the outcome are each set once; a save that would change or remove them is refused (HTTP 409). A racing writer loses on the revision check. |
-| `auraVerdictLearner` | intent | `aura-verdict-learner.<intentId>` | Marked `AGENT_INFERRED`. Updated after each verdict, under the same revision check. |
-
-Both types are read-only in Studio. After pulling, deploy the schema with
-`npm run schema:deploy -- --login`.
+The Studio schemas `shadowRecommendation` and `auraVerdictLearner` remain
+read-only for importing pre-native records. No host or web process writes
+them.
 
 ## Feeding Aura
 
@@ -215,8 +201,10 @@ in the same run.
 
 ### The running accuracy (baseline)
 
-`GET /api/decisions`, the console and `npm run onboard -- decisions` report
-a running accuracy over all decisions (journal and shadow verdicts):
+`npm run onboard -- decisions` reports a running accuracy over the Onboard
+pilot's decisions and shadow verdicts. The host `GET /api/decisions` and the
+host console score the decision journal only; the legacy host shadow log is
+gone:
 
 - Each decision is predicted **before** Aura learns from it, oldest first
   (predict-then-learn), with the existing learner (`learn.ts`).

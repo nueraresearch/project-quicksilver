@@ -39,12 +39,10 @@ Execution never uses a new executor:
 - **No workflow, or submitted from the CLI (which has no run queue):** the
   task is `queued` for a human to carry out. The task record says so.
 - **Anything else stays a recommendation:** another autonomy level, or a
-  task that needs approval. The task is logged to the department's shadow log
-  (`intent/onboard/<tasks.shadowIntentId>/shadow.json`, default `tasks`), with
-  Aura's prediction recorded before any verdict. It then counts toward Aura's
-  learning and the hand-over evidence like any other shadow recommendation.
-  Nothing runs, unless a human later approves a task that needs approval
-  (see below).
+  task that needs approval. The task is recorded on its own audit trail and
+  nothing runs, unless a human later approves a task that needs approval
+  (see below). The host no longer copies task recommendations into the
+  Onboard pilot's file shadow log.
 
 A task the kernel sends to a human stays `awaiting-approval` until a human
 with `task:approve` decides:
@@ -347,5 +345,5 @@ every allowed task is a recommendation and nothing runs on its own.
   today.
 - Executors for effectful work. Tasks run only through the existing host
   workflows, which are read-only query workflows at this version.
-- Autonomy evidence from Sanity-hosted shadow logs. It is read from the file
-  logs.
+- Sanity-hosted shadow logs. The adapter is deleted; autonomy evidence is
+  read from the Onboard CLI's file logs only.

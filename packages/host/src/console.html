@@ -51,7 +51,7 @@ h3 { font-size: 14px; margin: 12px 0 4px; }
 <body>
 <main>
   <h1>Quicksilver Console</h1>
-  <p class="sub">State what you want, answer what Aura asks, and judge shadow recommendations. Nothing here executes an action.</p>
+  <p class="sub">State what you want and answer what Aura asks. Tenant shadow reviews live in the Quicksilver web console. Nothing here executes an action.</p>
 
   <section>
     <h2>Sign in</h2>
@@ -97,13 +97,6 @@ h3 { font-size: 14px; margin: 12px 0 4px; }
     <div id="detail-meta" class="msg"></div>
     <h2 style="margin-top:12px">Aura still needs to know</h2>
     <div id="questions"></div>
-    <h2 style="margin-top:12px">Shadow recommendations <span id="pending-count" class="badge zero" title="Waiting for your verdict">0</span></h2>
-    <div id="shadow-summary" class="msg"></div>
-    <div class="row">
-      <input id="gen-depts" value="finance, operations, sales" aria-label="Departments">
-      <button id="generate" class="ghost" style="flex:0 0 auto">Ask the shadow agent</button>
-    </div>
-    <div id="recs"></div>
   </section>
 
   <section id="ledger-section" hidden>
@@ -206,43 +199,11 @@ h3 { font-size: 14px; margin: 12px 0 4px; }
         try { await api('/api/intents/' + encodeURIComponent(id) + '/dismiss', { variableId: q.variableId }); await openIntent(id) } catch (e) { msg.className = 'msg bad'; msg.textContent = e.message }
       } }, 'Not worth asking')), msg)
     }) : [el('div', { class: 'msg ok' }, 'No open questions.')]))
-    await loadShadow(id)
-  }
-  async function loadShadow(id) {
-    try {
-      const s = await api('/api/shadow/' + encodeURIComponent(id))
-      const p = s.aura.predictions
-      say('shadow-summary', s.recommendations.length + ' recommendations · ' + s.facts['shadow.recommendations'] + ' judged · agreement ' + Math.round(s.facts['shadow.agreement'] * 100) + '%' + (p.scored ? ' · Aura predicted your verdict ' + p.agreed + '/' + p.scored : ''))
-      // Pending verdicts first (oldest first, so the queue drains in order), then judged ones, newest first.
-      const pending = s.recommendations.filter((r) => !r.verdict)
-      const judged = s.recommendations.filter((r) => r.verdict).reverse()
-      const badge = $('pending-count')
-      badge.textContent = String(pending.length)
-      badge.className = 'badge' + (pending.length ? '' : ' zero')
-      badge.setAttribute('aria-label', pending.length + ' waiting for your verdict')
-      $('recs').replaceChildren(...(pending.length ? [el('h3', {}, 'Waiting for your verdict')] : []), ...pending.concat(judged).map((r, i) => {
-        const verdict = r.verdict ? el('span', { class: 'tag ' + (r.verdict.value === 'rejected' ? 'bad' : 'ok') }, r.verdict.value) : null
-        const kcls = r.kernel.recommendation === 'execute-autonomously' ? 'ok' : r.kernel.recommendation === 'reject' ? 'bad' : 'warn'
-        const buttons = r.verdict ? [] : ['accepted', 'modified', 'rejected'].map((v) => el('button', { class: 'ghost', style: 'flex:0 0 auto', onclick: async () => { try { await api('/api/shadow/' + encodeURIComponent(id) + '/recommendations/' + r.id + '/verdict', { value: v }); await loadShadow(id); loadDecisions() } catch (e) { alertBox.textContent = e.message } } }, v))
-        const alertBox = el('div', { class: 'msg bad' })
-        return el('div', { class: 'item' + (r.verdict ? '' : ' pending'), 'data-rec': r.id },
-          el('div', {}, r.description),
-          el('div', {}, el('span', { class: 'tag' }, r.department), el('span', { class: 'tag ' + kcls }, 'kernel: ' + r.kernel.recommendation + ', risk ' + r.kernel.riskLevel), r.prediction ? el('span', { class: 'tag' }, 'Aura: ' + Math.round(r.prediction.accept * 100) + '% accept') : '', verdict || ''),
-          buttons.length ? el('div', { class: 'row' }, ...buttons) : '', alertBox)
-      }).flatMap((node, i) => (i === pending.length && pending.length && judged.length ? [el('h3', {}, 'Judged'), node] : [node])))
-    } catch (e) { say('shadow-summary', e.message, 'bad') }
-  }
 
   $('save-token').addEventListener('click', signIn)
   $('create').addEventListener('click', async () => {
     try { const { intent } = await api('/api/intents', { objective: $('objective').value }); say('create-msg', 'Created ' + intent.id, 'ok'); $('objective').value = ''; await loadIntents(); await openIntent(intent.id) }
     catch (e) { say('create-msg', e.message, 'bad') }
-  })
-  $('generate').addEventListener('click', async () => {
-    if (!current) return
-    const departments = $('gen-depts').value.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean)
-    try { const r = await api('/api/shadow/' + encodeURIComponent(current.id) + '/generate', { departments }); say('shadow-summary', 'The agent proposed ' + r.added.length + (r.refused && r.refused.length ? ' (' + r.refused.length + ' refused)' : '') + '. Nothing was executed.', 'ok'); setTimeout(() => loadShadow(current.id), 800) }
-    catch (e) { say('shadow-summary', e.message, 'bad') }
   })
 
   // ── Decision journal ───────────────────────────────────────────────────
@@ -296,7 +257,7 @@ h3 { font-size: 14px; margin: 12px 0 4px; }
       fail($('d-baseline'), e); return
     }
     const b = data.baseline
-    say('d-baseline', data.total + ' decision(s): ' + data.counts.journal + ' logged, ' + data.counts.shadow + ' from shadow verdicts' +
+    say('d-baseline', data.total + ' decision(s): ' + data.counts.journal + ' logged' +
       (b.decisions ? ' · running accuracy ' + Math.round(b.accuracy * 100) + '% vs chance ' + Math.round(b.chance * 100) + '% (baseline: keyword features, predicted before each decision)' : ''))
     $('d-list').replaceChildren(...(data.decisions.length ? data.decisions.map((d) => el('div', { class: 'item' },
       el('div', {}, d.situation),

@@ -181,8 +181,8 @@ in the host config; the table marks which class each route is in:
 
 | Class | Default | Routes |
 |---|---|---|
-| `write` | burst 60, then 120 a minute | Every route that changes state: task cancel/approve/deny, intent answers and dismissals, the intent ledger, shadow recommendations, verdicts and outcomes, the decision journal, every Genesis write, governed-memory write/forget, run cancel, secrets, reload |
-| `model` | burst 10, then 20 a minute | Routes that call a model or enqueue a run that does: `POST /api/intents`, `POST /api/shadow/:id/generate`, `POST /api/runs`, `POST /api/runs/:id/redrive` |
+| `write` | burst 60, then 120 a minute | Every route that changes state: task cancel/approve/deny, intent answers and dismissals, the intent ledger, the decision journal, every Genesis write, governed-memory write/forget, run cancel, secrets, reload |
+| `model` | burst 10, then 20 a minute | Routes that call a model or enqueue a run that does: `POST /api/intents`, `POST /api/runs`, `POST /api/runs/:id/redrive` |
 | `webhook` | burst 60, then 120 a minute, **per endpoint** | `POST /webhooks/:id`, counted before the signature is checked; override one endpoint with `webhooks[].rateLimit` |
 | tasks | burst 10, then 30 a minute (`tasks.rateLimit`) | `POST /api/tasks`, per client |
 

@@ -22,7 +22,6 @@ import { parseHostConfig } from './config.ts'
 import type { AgentRunner } from './handlers.ts'
 import { QuicksilverHost } from './host.ts'
 import { Logger } from './log.ts'
-import { MemoryShadowStore } from './shadow-api.ts'
 import { checkTaskBoundaries, DEFAULT_TASK_BOUNDARIES, mergeBoundaries } from './task-boundaries.ts'
 import { FileTaskClientPersistence, MemoryTaskClientPersistence, TaskClientRegistry } from './task-clients.ts'
 import { decisionHash, FileTaskStore, MemoryTaskStore, requestHash, TaskService, TokenBucketLimiter, type Task, type TaskCatalog, type TaskStore } from './tasks.ts'
@@ -100,7 +99,6 @@ async function start(options: StartOptions = {}) {
   const clients = new TaskClientRegistry({ persistence: new MemoryTaskClientPersistence(), tenantId })
   const a = await clients.add('client-a', 'entity-founder')
   const b = await clients.add('client-b', 'entity-founder')
-  const shadow = new MemoryShadowStore()
   const store = options.store ?? (options.dir ? new FileTaskStore(options.dir) : new MemoryTaskStore())
   const auditDir = await mkdtemp(join(tmpdir(), 'qs-task-audit-'))
   const webhookSecret = generateWebhookSecret()
@@ -129,7 +127,6 @@ async function start(options: StartOptions = {}) {
           ? { department, granted, effective: 'act-within-limits', reasons: [] }
           : departmentAutonomy(undefined, granted, department)
       },
-      shadow: { store: shadow, intentId: 'tasks' },
       ...(options.soleOperatorId ? { soleOperatorId: options.soleOperatorId } : {}),
     },
   })
@@ -141,7 +138,7 @@ async function start(options: StartOptions = {}) {
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   }).then(async (r) => ({ status: r.status, headers: r.headers, body: await r.json() as any }))
   return {
-    host, base, call, shadow, store, clients, webhookSecret,
+    host, base, call, store, clients, webhookSecret,
     tokens: { founder: founder.token, viewer: viewer.token, agent: agent.token, a: a.token, b: b.token },
     close: async () => { await host.stop({ abort: true }); await rm(auditDir, { recursive: true, force: true }) },
   }
@@ -206,13 +203,6 @@ test('recommendation only unless the department acts within limits; then the exi
     assert.equal(r.body.task.status, 'queued')
     assert.equal(r.body.task.execution.mode, 'recommendation')
     assert.equal(r.body.task.decision.route, 'recommend')
-    const { log } = await advise.shadow.load('tasks')
-    assert.equal(log.recommendations.length, 1)
-    assert.match(log.recommendations[0]!.description, new RegExp(r.body.task.id))
-    assert.equal(log.recommendations[0]!.department, 'operations')
-    assert.equal(log.recommendations[0]!.kernel.recommendation, 'execute-autonomously')
-    assert.equal(log.recommendations[0]!.executed, false)
-    assert.equal(typeof log.recommendations[0]!.prediction?.accept, 'number', 'Aura predicts before any verdict')
     assert.equal((await advise.host.queue.store.list({})).length, 0, 'nothing ran')
   } finally { await advise.close() }
 
@@ -238,7 +228,6 @@ test('recommendation only unless the department acts within limits; then the exi
     // A task the kernel sends to a human never runs, even when the department acts within limits.
     const triage = await acting.call('/api/tasks', acting.tokens.a, { objective: 'Please look at this.' })
     assert.equal(triage.body.task.status, 'awaiting-approval')
-    assert.equal((await acting.shadow.load('tasks')).log.recommendations.length, 1, 'the approval task is logged as a recommendation; the executed one is not')
   } finally { await acting.close() }
 })
 
@@ -549,7 +538,7 @@ test('the CLI uses the same intake: a founder submits, lists and denies', async 
     const shown = JSON.parse((await run('show', id)).stdout)
     assert.equal(shown.source, 'cli')
     assert.equal(shown.status, 'refused')
-    assert.deepEqual(shown.audit.map((a: { event: string }) => a.event), ['received', 'awaiting-approval', 'logged-recommendation', 'denied'])
+    assert.deepEqual(shown.audit.map((a: { event: string }) => a.event), ['received', 'awaiting-approval', 'denied'])
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 

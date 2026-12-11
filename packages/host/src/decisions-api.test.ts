@@ -8,7 +8,6 @@ import { generateToken, type TokenPrincipalConfig } from '@quicksilver/kernel/id
 import { parseHostConfig } from './config.ts'
 import { QuicksilverHost } from './host.ts'
 import { Logger } from './log.ts'
-import { MemoryShadowStore } from './shadow-api.ts'
 
 const TENANT = 'nuera'
 function who(id: string, kind: 'human' | 'agent', roles: string[]): { config: TokenPrincipalConfig; token: string } {
@@ -21,15 +20,13 @@ async function start() {
   const agent = who('agent-shadow', 'agent', ['agent-worker', 'intent-provider'])
   const viewer = who('entity-viewer', 'human', ['viewer'])
   const graphs = new MemoryIntentGraphStore()
-  const shadowStore = new MemoryShadowStore()
   let clock = Date.parse('2026-09-26T12:00:00Z')
   const host = new QuicksilverHost(parseHostConfig({ tenantId: TENANT, http: { host: '127.0.0.1', port: 0 }, workflows: {} }), {
     principals: [founder.config, agent.config, viewer.config],
     logger: new Logger({ level: 'error', sink: { write: () => {} } }),
     now: () => (clock += 60_000),
     intent: { graphs, ledger: new MemoryLedgerStore() },
-    shadow: { graphs, store: shadowStore },
-    decisions: { store: new MemoryDecisionStore(), shadow: { graphs, store: shadowStore } },
+    decisions: { store: new MemoryDecisionStore() },
   })
   const { port } = await host.start()
   const call = (path: string, token: string, body?: unknown) => fetch(`http://127.0.0.1:${port}${path}`, {
@@ -76,24 +73,12 @@ test('permissions: only humans with intent:provide log; decision:read lists; bad
   } finally { await host.stop() }
 })
 
-test('judged shadow recommendations are listed and scored as decisions', async () => {
+test('the legacy intent-scoped shadow routes are gone', async () => {
   const { host, call, tokens } = await start()
   try {
     const intent = await call('/api/intents', tokens.founder, { objective: 'We run a feed store. Help us understand our margins.' })
     const id = intent.body.intent.id
-    const proposal = { department: 'finance', description: 'Send overdue reminders.', reversible: true, operationalImpact: 1, uncertainty: 1, evidence: [{ id: 'e', title: 'Overdue', confidence: 0.9 }] }
-    await call(`/api/shadow/${id}/recommendations`, tokens.founder, { proposal })
-    await call(`/api/shadow/${id}/recommendations`, tokens.founder, { proposal: { ...proposal, description: 'Pending one.' } })
-    assert.equal((await call(`/api/shadow/${id}/recommendations/rec-1/verdict`, tokens.founder, { value: 'rejected', note: 'Not this week.' })).status, 200)
-    await call('/api/decisions', tokens.founder, entry)
-
-    const list = await call('/api/decisions', tokens.viewer)
-    assert.deepEqual(list.body.counts, { journal: 1, shadow: 1, scenario: 0 })
-    const shadow = list.body.decisions.find((d: any) => d.source === 'shadow')
-    assert.equal(shadow.id, `shadow:${id}:rec-1`)
-    assert.equal(shadow.chosen, 'reject')
-    assert.equal(shadow.note, 'Not this week.')
-    assert.equal(list.body.baseline.decisions, 2)
-    assert.deepEqual(Object.keys(list.body.baseline.bySource).sort(), ['journal', 'shadow'])
+    assert.equal((await call(`/api/shadow/${id}`, tokens.founder)).status, 404)
+    assert.equal((await call(`/api/shadow/${id}/recommendations`, tokens.founder, { proposal: {} })).status, 404)
   } finally { await host.stop() }
 })

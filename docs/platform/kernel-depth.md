@@ -376,5 +376,5 @@ elsewhere in the graph don't block unrelated capabilities.
     The execute and approval routes recompute it from those rows.
   - Plan-time separation of duties is strict. The sole-operator override
     needs a written justification, and only the approval step collects one.
-- The host's shadow verdict (`packages/host/src/shadow-api.ts`) builds its own
-  one-capability model rather than reading Sanity, so it's unchanged.
+- The native tenant-scoped host shadow store (`quicksilver/host/shadow-store.ts`)
+  builds its own one-capability model rather than reading Sanity, so it's unchanged.
