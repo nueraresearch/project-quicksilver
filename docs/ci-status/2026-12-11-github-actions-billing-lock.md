@@ -10,12 +10,20 @@ verbatim:
 - Repository: `nueraresearch/project-quicksilver`
 - Base `main`: `7bbb071` (PR #172 merged)
 - This change: PR **#174**, merged to `main` as `e20f570`
-- This CI-note correction: PR **#175**
+- Previous CI-note correction: PR **#175**, merged as `7bd27aa`
+- This CI-note correction: PR **#176**
+- Latest `main` run when this note was checked: `7bd27aa`, workflow run
+  `48870661013`
 - Where the lock was observed on this change: merge commit `e20f570`,
   workflow run `48870057152`
 - Earlier observation: PR **#172**, commit `d01ab0d`, run `48866939922`
 - Earlier observation: PR **#170**, commit `a6f98cf`, run `48863347816`,
   job `150259932897`
+
+Run `48870661013` created seven jobs (`150285931654`, `150285932121`,
+`150285932182`, `150285932200`, `150285932320`, `150285932449`,
+`150285932783`). Each one completed as `failure` after about two seconds,
+before any step started. Their annotations all say the quote above.
 
 Run `48870057152` created seven jobs (`150283793976`, `150283794318`,
 `150283794332`, `150283794407`, `150283794502`, `150283794506`,
@@ -37,8 +45,9 @@ billing lock, and the same Vercel failure already existed on `main` at `8455b03`
 
 ## What is green
 
-**Only local verification is green.** Do not read this note or the pull request
-as CI-green evidence.
+**Only local verification is green.** No GitHub Actions job or step has passed
+on any run for this work or these notes. Do not read this note or the pull
+request as CI-green evidence.
 
 On the final tree for this change, run locally:
 
