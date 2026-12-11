@@ -31,13 +31,13 @@ The 5 partial content rows: `ontology`, `query.tenant`, `migration-rehearsal`, `
 
 The 9 non-content rows: `inference.local-planning` (**native**), `inference.local-install` (absent), `identity.oidc-signin`, `identity.local-enrollment`, `identity.session-store` (all absent), `email.smtp-submission` (partial), `email.starttls`, `email.inbound`, `email.live-delivery` (absent).
 
-Both options require all 14 content rows everywhere below; they differ only in whether the other nine are on the path to `providers[].sanity.status = optional`.
+Both options require all 15 content rows everywhere below; they differ only in whether the other nine are on the path to `providers[].sanity.status = optional`.
 
 ## 3. Option A — a 14-content-row gate
 
 ### 3.1 What must become true
 
-- All 14 content rows `native` with the negative cases in [cutover §4](native-cms-cutover.md).
+- All 15 content rows `native` with the negative cases in [cutover §4](native-cms-cutover.md).
 - Two governance edits, not one: **supersede ADR 0003 L2** (which already says *every* core feature must work on a clean install before Sanity stops being required), and **redefine or carve out `content.credential-free-startup`**, which by its own text may only be marked native after every other core row is.
 
 That second obligation is the row that makes the claim mean something. Removing it leaves a gate that certifies a migration no unauthenticated install can exercise.
@@ -61,7 +61,7 @@ C0 blockers ──▶ C1 exit ──▶ C2 routes ──▶ C3 admin/seed/contex
 |---|---|
 | C0 | Read-only baseline export with manifests and digests; signed ownership manifest (zero unresolved); C0 scope signature; C1 entry bundle. Two of six decisions are recorded (`playbook` retained 2026-11-19; chassis = direct native repositories 2026-11-19). |
 | C1 | Production persistence adapter; production export with project/dataset/counts/digests; entry-bundle signatures; redaction review; owner sign-off. The 50/50 matrix and 53 tests are green **on the in-memory fixture store only**, and the report says so in its first line. |
-| C2 | Every retained route on native repositories; 61/61 operations validated against seeded native data (today 36/61 validated; the rest need seeded data, a provider or the `tenant:admin` fixture); per-route auth and tenant-refusal tests; soft-delete 404 / purge 410 behavior. |
+| C2 | Every retained route on native repositories; 65/65 operations validated against seeded native data (today 36/65 validated; the rest need seeded data, a provider or the `tenant:admin` fixture); per-route auth and tenant-refusal tests; soft-delete 404 / purge 410 behavior. |
 | C3 | Native admin covering every retained Studio workflow; deterministic clean-install seed; context assembly citing resolvable native IDs and refusing fabricated or cross-tenant ones; Context MCP off the core path. |
 | C4 | Two-tenant isolation with colliding IDs across collections, relations, queries, admin and tombstones; backup/restore drill preserving decisions, approvals, audit chains and tombstones; credential-free startup proving the variables are **absent**, not empty. |
 | C5 | A real read-only production export; content comparison at zero missing/extra/changed; the asset gate (§5.5); the deletion-evidence ledger (§5.6); snapshot verify and restore; reverse migration; timed R2 drill (RPO 0 committed writes, RTO 4h). |
@@ -119,7 +119,7 @@ Those costs are real but they are scheduling problems, not correctness problems.
 
 ## 5. Comparison
 
-| | Option A — 14 rows | Option B — 23 rows |
+| | Option A — 15 rows | Option B — 24 rows |
 |---|---|---|
 | What it certifies | Sanity can be optional for content | No mandatory third-party account for core operation |
 | Governance | Supersedes ADR 0003 L2; carve-out of `credential-free-startup` | None; consistent with existing rules |

@@ -245,7 +245,7 @@
       "evidence": [
         "apps/web/lib/api-response-schema.test.ts"
       ],
-      "gaps": "36 of 61 operations validate against a mocked empty store with 0 unimportable route modules; the remaining 25 are not successful (15 pre-existing refusals and 10 content-admin operations that answer 403 because the fixture does not hold tenant:admin). Those 10 are covered by the host and web content-admin suites. The older \"42 of 46\" credential-baseline figure is the pre-operator snapshot at 3f7261c, when the tree had 45 route files and 46 operations.",
+      "gaps": "36 of 65 operations validate against a mocked empty store with 0 unimportable route modules; the remaining 29 are not successful (15 pre-existing refusals, 10 content-admin operations and 4 shadow operations that answer 403 because the fixture does not hold tenant:admin). Those 14 are covered by the host and web admin suites. The older \"42 of 46\" credential-baseline figure is the pre-operator snapshot at 3f7261c, when the tree had 45 route files and 46 operations.",
       "r1": "The contract stays partial until the unvalidated operations run against a real body."
     },
     {
