@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,7 @@ import { appendMoney, type MoneyLedger } from '@quicksilver/kernel/playbooks/eco
 import type { ApprovedPlan } from '@quicksilver/kernel/playbooks/operate'
 import type { ShadowLog } from '@quicksilver/kernel/playbooks/shadow'
 
+import { openNativeShadowStore } from './native-shadow-log.ts'
 import { departmentStatus, OperateStore } from './operate-store.ts'
 
 const run = promisify(execFile)
@@ -96,8 +97,12 @@ test('status: effective autonomy is min(grant, shadow evidence)', async () => {
       ...Array.from({ length: 20 }, (_, i) => ({ id: `c${i}`, department: 'collections', description: 'remind', proposedAt: at, kernel: { recommendation: 'execute-autonomously' as const, riskLevel: 1 }, executed: false as const, verdict: { value: 'accepted' as const, by: 'entity-founder', at } })),
       { id: 's1', department: 'sales', description: 'follow up', proposedAt: at, kernel: { recommendation: 'request-approval' as const, riskLevel: 2 }, executed: false as const },
     ] }
-    await mkdir(join(intent, 'onboard', 'intent-1'), { recursive: true })
-    await writeFile(join(intent, 'onboard', 'intent-1', 'shadow.json'), JSON.stringify(log))
+    const shadow = openNativeShadowStore(intent)
+    for (const rec of log.recommendations) {
+      await shadow.create('nuera', { intentId: 'intent-1', department: rec.department, description: rec.description, proposedAt: rec.proposedAt, kernel: rec.kernel, ...(rec.features ? { features: rec.features } : {}), ...(rec.prediction ? { prediction: rec.prediction } : {}) }, rec.verdict?.by ?? founder.id, rec.id)
+      if (rec.verdict) await shadow.updateOverlay('nuera', rec.id, { expectedRevision: 0, verdict: rec.verdict.value, ...(rec.verdict.note ? { note: rec.verdict.note } : {}) }, rec.verdict.by)
+      if (rec.outcome) await shadow.updateOverlay('nuera', rec.id, { expectedRevision: rec.verdict ? 1 : 0, outcome: rec.outcome.value, ...(rec.outcome.note ? { note: rec.outcome.note } : {}) }, rec.outcome.by)
+    }
     const { departments } = await departmentStatus(intent, 'nuera', { minJudged: 20, minAgreement: 0.8 })
     const by = Object.fromEntries(departments.map((d) => [d.department, d]))
     assert.equal(by.collections!.effective, 'act-within-limits')

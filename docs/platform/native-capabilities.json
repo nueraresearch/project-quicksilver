@@ -172,6 +172,10 @@
         "quicksilver/host/shadow-store.ts",
         "quicksilver/host/server.ts",
         "quicksilver/host/shadow-admin.test.ts",
+        "packages/host/src/native-shadow-log.ts",
+        "packages/host/src/onboard-cli.ts",
+        "packages/host/src/operate-store.ts",
+        "packages/host/src/shadow-removal.test.ts",
         "apps/web/lib/native-shadow.ts",
         "apps/web/lib/native-shadow.test.ts",
         "apps/web/app/api/shadow/route.ts",
@@ -180,7 +184,7 @@
         "docs/api/openapi.json"
       ],
       "gaps": "",
-      "r1": "The native tenant-scoped host shadow store is the only console and API shadow read/write path. The legacy host file store and Sanity adapter are deleted. A Sanity-selected source is refused with 503 sanity-shadow-not-native (apps/web/lib/native-shadow.test.ts), so a refused request cannot fall back to a legacy store."
+      "r1": "The native tenant-scoped host shadow store is the only shadow read/write path for the web console, host API, Onboard CLI, Operate and What-if. The legacy host file store, per-intent file log and Sanity adapter are deleted. A Sanity-selected source is refused with 503 sanity-shadow-not-native (apps/web/lib/native-shadow.test.ts), a repo-wide removal test fails if a file or Sanity shadow writer reappears, and no refused request can fall back to a legacy store."
     },
     {
       "id": "content.seed-fixtures",

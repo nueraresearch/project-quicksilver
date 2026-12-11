@@ -73,10 +73,10 @@ npm run onboard -- handover nuera collections act-with-approval "20 of 21 accept
 
 ## Shadow mode in the Onboard pilot
 
-`npm run onboard` keeps its own per-intent shadow log and learner under
-`<intent>/onboard/<intentId>/`. This pilot is CLI-only: the host no longer
-serves, generates, or judges it. Tenant shadow review is in the web console
-at `/shadow`, on the native host shadow store.
+`npm run onboard` records recommendations and verdicts in the native
+tenant-scoped host shadow store, the same store the web console uses. The
+host no longer has intent-scoped shadow endpoints. Tenant shadow review is in
+the web console at `/shadow`.
 
 **Host console:** open `http://127.0.0.1:<port>/console` while the host runs
 (`npm run host`). Sign in with your bearer token; it is kept only in that
@@ -117,18 +117,20 @@ What the host does with each one:
   that aren't in the graph are dropped, and so are proposals left with none.
 - **Nothing executes.** Every record stays `executed: false`.
 
-Aura's learner lives in `learner.json` next to `shadow.json`. It is Aura's
-inference about you: it never writes to the intent ledger and grants
+Aura's learner is derived from the judged native shadow records when read. It
+is Aura's inference about you: it never writes to the intent ledger and grants
 nothing. Hand-over is still your own `handover` entry.
 
 ## Persistence
 
-The pilot's shadow log and Aura's learner are files: `shadow.json` and
-`learner.json` under `<intent>/onboard/<intentId>/`, next to the file run
-store (in memory when the run store is not a file store). They are read and
-written by the `npm run onboard` CLI only. The host API, the host console and
-the web app do not read or write them; they use the native tenant-scoped host
-shadow store. The Sanity shadow adapter and its env switch are deleted.
+The pilot uses the one native tenant-scoped host shadow store. Recommendations
+are `qs_shadow_recommendations` rows; the verdict, outcome and note are
+`qs_shadow_overlays` rows. The root is `QUICKSILVER_NATIVE_SHADOW_STORE_DIR`,
+or `<intent>/shadow-native` for a local pilot; the tenant is
+`QUICKSILVER_TENANT_ID` (default `nuera`). The CLI, the host API, the host
+console and the web console all use this store. There is no per-intent file
+log and no separate learner file. The Sanity shadow adapter and its env switch
+are deleted.
 
 Set `QUICKSILVER_COMPANY_ID` to the company id of your intent ledger (the one
 created with `npm run onboard -- company`) to give the shadow-stage agent your
@@ -148,9 +150,8 @@ and as a test of Aura's predictions.
 
 ### The daily 5-minute routine
 
-1. **Judge pending verdicts (about 2 minutes).** In the console, open the
-   intent. The shadow section lists **Waiting for your verdict** first; the
-   badge shows how many are waiting. Tap accepted, modified or rejected.
+1. **Judge pending verdicts (about 2 minutes).** In the web console, open
+   `/shadow`. Pending records come first; tap accepted, modified or rejected.
    From the command line: `npm run onboard -- judge <intentId> <recId> accepted|modified|rejected "note"`.
 2. **Dismiss bad questions (about 1 minute).** Under "Aura still needs to
    know", answer what matters and tap **Not worth asking** on the rest.
@@ -182,8 +183,8 @@ and as a test of Aura's predictions.
   nothing. (Sanity storage is not implemented for the journal yet.)
 - **Shadow verdicts count too.** Every judged recommendation is also read
   as a decision between *accept*, *modify* and *reject* it, with your
-  verdict note. These are derived from `shadow.json` when read, not stored
-  twice.
+  verdict note. These are derived from the native shadow store when read, not
+  stored twice.
 
 ### How they become examples
 

@@ -334,7 +334,7 @@ The effective autonomy is `min(the provider's grant, the shadow evidence)`,
 read as `npm run operate -- status` reads it:
 
 - the grant, from the intent ledger of `QUICKSILVER_COMPANY_ID`
-- the evidence, from the Onboard shadow logs under `<data>/intent/onboard/`
+- the evidence, from the native tenant-scoped shadow store
 
 Without a company id or a file store, every department is `advise`. Then
 every allowed task is a recommendation and nothing runs on its own.
@@ -345,5 +345,5 @@ every allowed task is a recommendation and nothing runs on its own.
   today.
 - Executors for effectful work. Tasks run only through the existing host
   workflows, which are read-only query workflows at this version.
-- Sanity-hosted shadow logs. The adapter is deleted; autonomy evidence is
-  read from the Onboard CLI's file logs only.
+- Sanity-hosted or file-backed shadow logs. Both are deleted; autonomy
+  evidence is read only from the native tenant-scoped store.

@@ -14,6 +14,7 @@
  */
 import { FileStore } from '../cms/file-store.ts'
 import { createRepositories, type ContentRecord, type RepositoryMap } from '../cms/repositories.ts'
+import type { Clock } from '../cms/store.ts'
 import { refuse } from '../utils/refusal.ts'
 import { TENANT_ID_PATTERN } from '../utils/types.ts'
 
@@ -244,14 +245,19 @@ function mapError(error: unknown): never {
   throw error
 }
 
-export function createHostShadowStore(root: string): HostShadowStore {
+export interface HostShadowStoreOptions {
+  /** Tests and migration imports inject a clock; production uses the system clock. */
+  clock?: Clock
+}
+
+export function createHostShadowStore(root: string, options: HostShadowStoreOptions = {}): HostShadowStore {
   if (typeof root !== 'string' || root.trim() === '') {
     refuse('invalid-input', 'The shadow store needs a data directory.')
   }
   const directory = root.trim()
 
   function open(): { store: FileStore; repositories: RepositoryMap } {
-    const store = new FileStore({ root: directory })
+    const store = new FileStore({ root: directory, ...(options.clock ? { clock: options.clock } : {}) })
     return { store, repositories: createRepositories(store) }
   }
 

@@ -86,7 +86,7 @@ export function taskSetup(config: HostConfig, options: { baseDir: string; env?: 
   if (!companyId || !intentDir) notes.push('QUICKSILVER_COMPANY_ID or a file store is not set: every department is advise-only, so tasks are recommendations and nothing runs on its own.')
   const autonomy = async (department: string): Promise<DepartmentAutonomy> => {
     if (!companyId || !intentDir) return departmentAutonomy(undefined, undefined, department)
-    const status = await departmentStatus(intentDir, companyId, DEFAULT_HAND_OVER)
+    const status = await departmentStatus(intentDir, companyId, DEFAULT_HAND_OVER, config.tenantId)
     return status.departments.find((d) => d.department === department) ?? departmentAutonomy(undefined, undefined, department)
   }
 

@@ -82,7 +82,7 @@ docker compose -f deploy/docker-compose.yml up -d --build
 | `QUICKSILVER_GENESIS_DIR` | Optional durable directory for Genesis ledger, experiments, and hosted-site history; Render uses `/data/genesis` |
 | `QUICKSILVER_LOG_LEVEL` | Overrides `log.level` |
 | Model provider keys and `SANITY_CONTEXT_MCP_URL` / `SANITY_CONTEXT_TOKEN` | Enable the read-only query agent. Without them, agent steps fail closed |
-| `NEXT_PUBLIC_SANITY_PROJECT_ID` and `SANITY_WRITE_TOKEN` | Store each step evaluation as an `evaluationRecord` document (and the Sanity shadow, Genesis and task stores when chosen). The legacy challenge project is refused. See [Sanity tokens](#sanity-tokens-read-and-write) |
+| `NEXT_PUBLIC_SANITY_PROJECT_ID` and `SANITY_WRITE_TOKEN` | Store each step evaluation as an `evaluationRecord` document (and the Genesis stores when chosen). The legacy challenge project is refused. See [Sanity tokens](#sanity-tokens-read-and-write) |
 | `SANITY_READ_TOKEN` | Read-only Sanity paths (none in the host today; the web app's decision log uses it) |
 
 ### Sanity tokens: read and write
