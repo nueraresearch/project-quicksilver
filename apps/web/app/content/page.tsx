@@ -91,8 +91,6 @@ export default function ContentAdminPage() {
     let current = true
     setLoading(true)
     setError(null)
-    setSelected(null)
-    setRevisions([])
     const query = includeDeleted ? '?includeDeleted=1&limit=100' : '?limit=100'
     call(`/api/content/${encodeURIComponent(storeName)}${query}`)
       .then((body) => { if (current) setRecords((body.records as ContentRecord[] | undefined) ?? []) })
@@ -236,7 +234,7 @@ export default function ContentAdminPage() {
             <span>Store</span>
             <select
               value={storeName}
-              onChange={(event) => { setStoreName(event.currentTarget.value); setCreating(false); setSelected(null) }}
+              onChange={(event) => { setStoreName(event.currentTarget.value); setCreating(false); setSelected(null); setRevisions([]) }}
             >
               {(overview?.sections ?? []).map((section) => (
                 <optgroup key={section.id} label={section.title}>
