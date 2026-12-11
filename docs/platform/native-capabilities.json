@@ -180,7 +180,7 @@
         "docs/api/openapi.json"
       ],
       "gaps": "",
-      "r1": "The native host shadow store is the console and host API default. The legacy Sanity shadow adapter remains reachable only through QUICKSILVER_SHADOW_STORE=sanity for the headless process; the console refuses it, and it is removed with the adapter rather than made a requirement."
+      "r1": "The native tenant-scoped host shadow store is the only console and API shadow read/write path. The legacy host file store and Sanity adapter are deleted. A Sanity-selected source is refused with 503 sanity-shadow-not-native (apps/web/lib/native-shadow.test.ts), so a refused request cannot fall back to a legacy store."
     },
     {
       "id": "content.seed-fixtures",

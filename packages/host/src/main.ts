@@ -19,8 +19,6 @@
  *     Defaults to <data dir>/trace-spans.jsonl; without either, span emission is off and the host says so on startup.
  *   Model provider and SANITY_CONTEXT_* variables enable the read-only query agent.
  *   NEXT_PUBLIC_SANITY_PROJECT_ID + SANITY_WRITE_TOKEN (legacy: SANITY_AUTH_TOKEN) enable durable evaluation records.
- *   QUICKSILVER_SHADOW_STORE=sanity keeps shadow recommendations and Aura's verdict
- *     learner in Sanity (shadowRecommendation, auraVerdictLearner) instead of files.
  *   The task interface (M7 part 4) is always on: /api/tasks, task clients from
  *     `npm run tasks -- client add`, the catalog in deploy/tasks/catalog.json.
  *     QUICKSILVER_COMPANY_ID names the intent ledger whose autonomy grants apply;
@@ -41,9 +39,7 @@ import { ConfigError, assertNoDevelopmentFlagsInProduction, loadHostConfig, type
 import type { AgentRunner, EvaluationSink } from './handlers.ts'
 import { QuicksilverHost } from './host.ts'
 import { Logger, parseLogLevel } from './log.ts'
-import { createSanityClient, createSanityStoreClient } from './sanity-client.ts'
-import { FileShadowStore, MemoryShadowStore, type ShadowApiDeps, type ShadowStore } from './shadow-api.ts'
-import { SanityShadowStore } from './shadow-store-sanity.ts'
+import { createSanityClient } from './sanity-client.ts'
 import { FileGenesisStore, MemoryGenesisStore, type GenesisApiDeps } from './genesis-api.ts'
 import { FileHostingAdapter, FileHostingStore, MemoryHostingStore } from './hosting.ts'
 import type { HostingApiDeps } from './hosting-api.ts'
@@ -140,48 +136,11 @@ async function buildIntent(config: HostConfig, log: Logger, dataDir?: string) {
   return { graphs, ledger, ranker, ...(parser ? { parser } : {}) }
 }
 
-/**
- * Shadow mode (M4): the log and Aura's verdict learner sit next to the intent
- * graphs (<intent>/onboard/<intentId>/), where `npm run onboard` keeps them too.
- * QUICKSILVER_SHADOW_STORE=sanity keeps them in Sanity instead (one shadowRecommendation
- * per recommendation, one auraVerdictLearner per intent), through the same client
- * configuration as evaluation records; the legacy challenge project is refused.
- * The shadow-stage agent needs a model provider; without one, proposals are entered by hand.
- * QUICKSILVER_COMPANY_ID names the company whose intent ledger holds the owner's decision
- * principles; when set, the agent is given them (read fresh on every generate).
- */
-async function buildShadowStore(config: HostConfig, log: Logger, dataDir?: string): Promise<ShadowStore> {
-  if ((process.env.QUICKSILVER_SHADOW_STORE ?? '').trim() === 'sanity') {
-    const client = await createSanityStoreClient()
-    if (!client) throw new Error('QUICKSILVER_SHADOW_STORE=sanity needs NEXT_PUBLIC_SANITY_PROJECT_ID and SANITY_WRITE_TOKEN (or the legacy SANITY_AUTH_TOKEN).')
-    log.info('shadow records are kept in Sanity')
-    return new SanityShadowStore(client)
-  }
-  return dataDir
-    ? new FileShadowStore(join(dataDir, 'intent', 'onboard'))
-    : new MemoryShadowStore()
-}
-
 /** Aura decision journal: data/intent/decisions.jsonl next to the intent graphs (where `npm run onboard -- decide` writes), in memory otherwise. */
-async function buildDecisions(config: HostConfig, shadow: ShadowApiDeps, dataDir?: string) {
+async function buildDecisions(dataDir?: string) {
   const aura = await import('@quicksilver/aura')
   const store = dataDir ? new aura.FileDecisionStore(join(dataDir, 'intent', 'decisions.jsonl')) : new aura.MemoryDecisionStore()
-  return { store, shadow: { store: shadow.store, graphs: shadow.graphs } }
-}
-
-async function buildShadow(config: HostConfig, log: Logger, intent: { graphs: import('@quicksilver/aura').IntentGraphStore; ledger: import('@quicksilver/aura').LedgerStore }, dataDir?: string): Promise<ShadowApiDeps> {
-  const { graphs } = intent
-  const store = await buildShadowStore(config, log, dataDir)
-  const agent = await import('@quicksilver/agent')
-  if (!agent.isLlmConfigured()) {
-    log.warn('no model provider is configured; shadow recommendations can only be entered by hand')
-    return { store, graphs }
-  }
-  const { proposeShadowActions } = await import('@quicksilver/agent/shadow')
-  const companyId = process.env.QUICKSILVER_COMPANY_ID?.trim()
-  const { loadPrincipleTexts } = await import('@quicksilver/aura')
-  if (companyId) log.info('the shadow-stage agent follows the principles in the company intent ledger', { companyId })
-  return { store, graphs, generator: async (ctx) => proposeShadowActions({ ...ctx, principles: companyId ? await loadPrincipleTexts(intent.ledger, companyId) : [] }) }
+  return { store }
 }
 
 /**
@@ -488,13 +447,12 @@ async function main(): Promise<void> {
   if (!traceSpans) log.warn('host trace spans are NOT persisted: set QUICKSILVER_TRACE_SPAN_PATH, or QUICKSILVER_DATA_DIR so queue, schedule and webhook spans survive a restart')
   const { store, close, ready } = await buildStore(config, log)
   const intent = await buildIntent(config, log, dataDir)
-  const shadow = await buildShadow(config, log, intent, dataDir)
   const genesis = await buildGenesis(config, log, dataDir)
   const hosting = buildHosting(config, genesis, log, dataDir)
   const media = buildMedia(config, log)
   const actions = buildActions(config, log)
   const memory = buildGovernedMemory(config, dataDir)
-  const decisions = await buildDecisions(config, shadow, dataDir)
+  const decisions = await buildDecisions(dataDir)
   if (!memory.persistent) log.warn('governed memory is held in memory only and is lost on restart; use the file run store to keep it')
   const tasks = taskSetup(config, { baseDir })
   for (const note of tasks.notes) log.warn(note)
@@ -513,7 +471,6 @@ async function main(): Promise<void> {
     agentRunner: await buildAgentRunner(log, memory.store),
     evaluationSink: await buildEvaluationSink(log),
     intent,
-    shadow,
     decisions,
     memory: {
       store: memory.store,
@@ -529,7 +486,6 @@ async function main(): Promise<void> {
       catalog: tasks.catalog,
       boundaries: tasks.boundaries,
       autonomy: tasks.autonomy,
-      shadow: { store: shadow.store, intentId: config.tasks.shadowIntentId },
       soleOperatorId: tasks.soleOperatorId,
     },
     ...(close ? { onStop: close } : {}),

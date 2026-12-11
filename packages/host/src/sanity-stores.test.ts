@@ -1,13 +1,11 @@
-/** Durable shadow (M4) and Genesis (M5) stores, against an in-memory Sanity fake. Run with `npm run host:test`. */
+/** Durable Genesis (M5) stores, against an in-memory Sanity fake. Run with `npm run host:test`. */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { newVerdictLearner } from '@quicksilver/aura'
 import { appendMoney, draftExperiment, experimentDigest, recordMeasurement, startExperiment, type Experiment, type ExperimentDefinition, type MoneyLedger } from '@quicksilver/kernel/playbooks/economics'
-import { judge, recommend, recordOutcome, type ShadowLog } from '@quicksilver/kernel/playbooks/shadow'
 
 import {
   ExperimentConflictError,
@@ -27,8 +25,6 @@ import {
 } from './genesis-store.ts'
 import { ContentReviewConflictError, createManualReview } from './genesis-reviews.ts'
 import { LegacySanityProjectError, sanityConfigFromEnv, type SanityDoc, type SanityMutation, type SanityStoreClient } from './sanity-client.ts'
-import { ShadowRecordConflictError } from './shadow-api.ts'
-import { SanityShadowStore } from './shadow-store-sanity.ts'
 
 // ── In-memory Sanity ──────────────────────────────────────────────────────
 
@@ -81,76 +77,10 @@ class FakeSanity implements SanityStoreClient {
   }
 }
 
-// ── Shadow records ────────────────────────────────────────────────────────
+// ── Money ledger ──────────────────────────────────────────────────────────
 
 const human = { id: 'entity-founder', kind: 'human' as const }
 const T0 = new Date('2026-11-01T12:00:00Z')
-
-function shadowLog(): ShadowLog {
-  let log: ShadowLog = { recommendations: [] }
-  for (const [id, dept] of [['rec-1', 'finance'], ['rec-2', 'sales']] as const) {
-    const r = recommend(log, { id, department: dept, description: `Do the ${dept} thing.`, proposedAt: T0.toISOString(), kernel: { recommendation: 'request-approval', riskLevel: 2 }, source: 'agent', features: { risk: 0.4 }, prediction: { accept: 0.6, observations: 0, model: 'verdict-logistic' } })
-    assert.ok(r.ok)
-    log = r.log
-  }
-  return log
-}
-
-test('shadow records round-trip through Sanity: one document per recommendation, one learner per intent', async () => {
-  const sanity = new FakeSanity()
-  const store = new SanityShadowStore(sanity)
-  const judged = judge(shadowLog(), 'rec-1', human, 'accepted', T0, 'fine')
-  assert.ok(judged.ok)
-  const learner = { ...newVerdictLearner(), observations: 1 }
-  await store.save('intent-demo', judged.log, learner)
-
-  assert.deepEqual(await store.load('intent-demo'), { log: judged.log, learner })
-  assert.deepEqual([...sanity.docs.keys()].sort(), ['aura-verdict-learner.intent-demo', 'shadow-recommendation.intent-demo.rec-1', 'shadow-recommendation.intent-demo.rec-2'])
-  assert.equal(sanity.docs.get('aura-verdict-learner.intent-demo')!.provenance, 'AGENT_INFERRED')
-  assert.deepEqual(await store.load('intent-other'), { log: { recommendations: [] }, learner: null })
-
-  // Outcome is added once, later.
-  const out = recordOutcome(judged.log, 'rec-1', human, 'good', T0)
-  assert.ok(out.ok)
-  await store.save('intent-demo', out.log, learner)
-  assert.equal((await store.load('intent-demo')).log.recommendations[0]!.outcome?.value, 'good')
-})
-
-test('a verdict (or outcome) once stored is never rewritten or removed', async () => {
-  const store = new SanityShadowStore(new FakeSanity())
-  const base = shadowLog()
-  await store.save('intent-demo', base, null)
-  // Two writers load the same log; the first judges "accepted".
-  const a = judge(base, 'rec-1', human, 'accepted', T0)
-  const b = judge(base, 'rec-1', { id: 'entity-other', kind: 'human' }, 'rejected', T0)
-  assert.ok(a.ok && b.ok)
-  await store.save('intent-demo', a.log, null)
-  await assert.rejects(store.save('intent-demo', b.log, null), ShadowRecordConflictError)
-  await assert.rejects(store.save('intent-demo', base, null), /not rewritten/, 'dropping the verdict is refused too')
-  assert.equal((await store.load('intent-demo')).log.recommendations[0]!.verdict?.value, 'accepted')
-})
-
-test('recommendations are append-only, and a racing writer loses on the revision check', async () => {
-  const sanity = new FakeSanity()
-  const store = new SanityShadowStore(sanity)
-  const base = shadowLog()
-  await store.save('intent-demo', base, null)
-  const edited = { recommendations: base.recommendations.map((r) => (r.id === 'rec-2' ? { ...r, description: 'Something else.' } : r)) }
-  await assert.rejects(store.save('intent-demo', edited, null), /append-only/)
-  await assert.rejects(store.save('intent-demo', { recommendations: base.recommendations.slice(0, 1) }, null), /missing from this save/)
-
-  const judged = judge(base, 'rec-2', human, 'modified', T0)
-  assert.ok(judged.ok)
-  sanity.beforeMutate = () => {
-    sanity.beforeMutate = undefined
-    const doc = sanity.docs.get('shadow-recommendation.intent-demo.rec-2')!
-    sanity.docs.set(doc._id, { ...doc, verdict: { value: 'rejected', by: 'entity-other', at: T0.toISOString() }, _rev: 'someone-else' })
-  }
-  await assert.rejects(store.save('intent-demo', judged.log, null), ShadowRecordConflictError)
-  assert.equal((await store.load('intent-demo')).log.recommendations[1]!.verdict?.value, 'rejected', 'the first writer\'s verdict stands')
-})
-
-// ── Money ledger ──────────────────────────────────────────────────────────
 
 const RUN = 'genesis-500'
 
@@ -274,7 +204,6 @@ test('experiments: a stale write loses to the revision check in Sanity', async (
 
 test('the legacy challenge project is refused by every Sanity store and by the env config', async () => {
   const legacy = new FakeSanity('d280bqjc')
-  assert.throws(() => new SanityShadowStore(legacy), LegacySanityProjectError)
   assert.throws(() => new SanityMoneyLedgerStore(legacy), LegacySanityProjectError)
   assert.throws(() => new SanityExperimentStore(legacy), LegacySanityProjectError)
   assert.throws(() => new SanityContentReviewStore(legacy), LegacySanityProjectError)

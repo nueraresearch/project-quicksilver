@@ -64,7 +64,7 @@ test('the web shadow client writes only the overlay and refuses stale or source 
   }
 })
 
-test('a service caller and the Sanity read source are refused', async () => {
+test('a service caller is refused, and a Sanity-refused shadow request never falls back to a legacy store', async () => {
   const root = await mkdtemp(join(tmpdir(), 'qs-shadow-refuse-'))
   const env = { QUICKSILVER_NATIVE_SHADOW_STORE_DIR: root, QUICKSILVER_TENANT_ID: 'tenant-a' }
   try {
@@ -76,6 +76,12 @@ test('a service caller and the Sanity read source are refused', async () => {
       () => shadowOverview(caller, { ...env, QUICKSILVER_READ_SOURCE: 'sanity' }),
       (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 503 && error.code === 'sanity-shadow-not-native',
     )
+    await assert.rejects(
+      () => shadowCreate(caller, source, 'shadow-refused', { ...env, QUICKSILVER_READ_SOURCE: 'sanity' }),
+      (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 503 && error.code === 'sanity-shadow-not-native',
+    )
+    assert.deepEqual((await shadowOverview(caller, env)).records, [], 'the refusal wrote nothing to the native store')
+    assert.deepEqual((await shadowOverview(caller, { ...env, QUICKSILVER_SHADOW_STORE: 'sanity' })).records, [], 'the deleted legacy switch selects no fallback')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

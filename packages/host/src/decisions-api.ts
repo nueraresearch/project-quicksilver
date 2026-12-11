@@ -3,14 +3,10 @@ import {
   newDecisionId,
   prequentialOnDecisions,
   recordDecision,
-  verdictsAsDecisions,
   type Decision,
   type DecisionStore,
-  type IntentGraphStore,
 } from '@quicksilver/aura'
 import type { AccessController, Principal } from '@quicksilver/kernel/identity'
-
-import type { ShadowStore } from './shadow-api.ts'
 
 /**
  * Aura decision journal on the host.
@@ -18,16 +14,14 @@ import type { ShadowStore } from './shadow-api.ts'
  *   POST /api/decisions   { situation, options: [text | {id?, text}] (2–5), chosen, note?, category? }   intent:provide, humans only
  *   GET  /api/decisions   ?limit=n (default 50)                                                         decision:read
  *
- * The GET returns journal entries plus judged shadow recommendations (as
- * accept / modify / reject decisions, derived on read), newest first, and the
- * prequential baseline over all of them. The baseline is labeled as such: a
- * keyword-feature learner, not Aura's model. Nothing here acts or grants.
+ * The GET returns journal entries newest first and the prequential baseline
+ * over them. The baseline is labeled as such: a keyword-feature learner, not
+ * Aura's model. Nothing here acts or grants. The legacy intent-scoped shadow
+ * log is not read: tenant shadow reviews live in the native host shadow store.
  */
 
 export interface DecisionApiDeps {
   store: DecisionStore
-  /** When present, judged shadow recommendations are listed and scored as decisions too. */
-  shadow?: { store: ShadowStore; graphs: IntentGraphStore }
   now?: () => number
 }
 
@@ -43,17 +37,9 @@ export interface DecisionApiContext {
 
 type Response = { status: number; body: unknown }
 
-/** Journal entries and shadow verdicts, as decisions, oldest first. `tenantId`, when given, limits the shadow graphs scanned to that tenant's own. */
-export async function allDecisions(deps: Pick<DecisionApiDeps, 'store' | 'shadow'>, tenantId?: string): Promise<Decision[]> {
-  const journal = await deps.store.list()
-  const shadow: Decision[] = []
-  if (deps.shadow) {
-    for (const g of await deps.shadow.graphs.list(tenantId).catch(() => [])) {
-      const { log } = await deps.shadow.store.load(g.id).catch(() => ({ log: { recommendations: [] } }))
-      shadow.push(...verdictsAsDecisions(log, { intentId: g.id }))
-    }
-  }
-  return [...journal, ...shadow].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
+/** Journal entries, oldest first. */
+export async function allDecisions(deps: Pick<DecisionApiDeps, 'store'>): Promise<Decision[]> {
+  return (await deps.store.list()).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
 }
 
 export async function handleDecisionRoute(ctx: DecisionApiContext, deps: DecisionApiDeps): Promise<Response | undefined> {
@@ -72,7 +58,7 @@ export async function handleDecisionRoute(ctx: DecisionApiContext, deps: Decisio
     const input = (body.value ?? {}) as Record<string, unknown>
     const now = new Date(deps.now?.() ?? Date.now())
     const actor = { id: principal.id, kind: principal.kind === 'human' ? 'human' as const : principal.kind === 'agent' ? 'agent' as const : 'service' as const }
-    // Logged through the journal only; shadow and scenario decisions come from their own records.
+    // Logged through the journal only; scenario decisions come from their own records.
     const r = recordDecision(actor, { situation: input.situation, options: input.options, chosen: input.chosen, note: input.note, category: input.category, source: 'journal' }, { id: newDecisionId(now), now })
     if (!r.ok) return { status: r.status, body: { error: r.reason } }
     try {
@@ -88,7 +74,7 @@ export async function handleDecisionRoute(ctx: DecisionApiContext, deps: Decisio
     const denied = allow('decision:read')
     if (denied) return denied
     const limit = Math.min(500, Math.max(1, Number(ctx.query?.get('limit') ?? 50) || 50))
-    const all = await allDecisions(deps, tenantId)
+    const all = await allDecisions(deps)
     const counts = { journal: 0, shadow: 0, scenario: 0 }
     for (const d of all) counts[d.source]++
     return { status: 200, body: { decisions: all.slice().reverse().slice(0, limit), total: all.length, counts, baseline: prequentialOnDecisions(all) } }

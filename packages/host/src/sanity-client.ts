@@ -6,8 +6,8 @@
  * Every path to a client goes through assertAllowedSanityProject: the legacy
  * challenge project stays refused, here and in the stores themselves.
  *
- * Tokens: every Sanity path the host has today writes (the evaluation sink,
- * the shadow, Genesis and task stores), so each uses `SANITY_WRITE_TOKEN`
+ * Tokens: every Sanity path the host has today writes (the evaluation sink
+ * and the Genesis stores), so each uses `SANITY_WRITE_TOKEN`
  * (an Editor token). A read-only path must ask for `'read'`, which uses
  * `SANITY_READ_TOKEN` (a Viewer token). Either falls back to the legacy
  * combined `SANITY_AUTH_TOKEN` with a one-time warning (see

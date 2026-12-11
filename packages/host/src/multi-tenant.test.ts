@@ -124,7 +124,6 @@ import { MemoryTaskStore } from './tasks.ts'
 import { generateMasterKey, SecretsVault } from './vault.ts'
 import { AccessController } from '@quicksilver/kernel'
 import { MemoryStore } from '@quicksilver/kernel'
-import { MemoryShadowStore } from './shadow-api.ts'
 import { MemoryActionStore } from './actions.ts'
 import { dryRunTools } from './tool-executor.ts'
 import { departmentAutonomy } from '@quicksilver/kernel/playbooks/operate'
@@ -274,7 +273,6 @@ test('cross-tenant requests with foreign tenant principals are strictly refused 
     principals: [principalA],
     env: { QUICKSILVER_VAULT_KEY: masterKey, HOOK_SECRET: webhookSecret, QUICKSILVER_AUTHORIZATION_AUDIT_PATH: join(auditDirA, 'auth.jsonl') },
     logger: new Logger({ level: 'error', sink: { write: () => {} } }),
-    shadow: { store: new MemoryShadowStore() } as any,
     genesis: { config: runConfig(), store: new FileGenesisStore(dir, 'alpha'), vaultNames: async () => [] },
     hosting: { store: new FileHostingStore(dir, 'alpha'), adapter: new MemoryHostingAdapter() },
     media: new MediaService({

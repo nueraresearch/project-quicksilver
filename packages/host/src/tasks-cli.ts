@@ -28,15 +28,12 @@
  * human here. Submit through the running host to have a configured workflow run.
  */
 import { existsSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 
 import { AccessController, type Principal } from '@quicksilver/kernel/identity'
 
 import { loadHostConfig, parseHostConfig, type HostConfig } from './config.ts'
-import { createSanityStoreClient } from './sanity-client.ts'
 import { FileAuthorizationAuditStore, resolveAuthorizationAuditPath } from './authorization-audit.ts'
-import { FileShadowStore, MemoryShadowStore, type ShadowStore } from './shadow-api.ts'
-import { SanityShadowStore } from './shadow-store-sanity.ts'
 import { TaskError, TaskService, taskView, TASK_STATUSES, type Task } from './tasks.ts'
 import { taskSetup } from './tasks-setup.ts'
 import { CLI_VALUE_FLAGS, parseCommandArgs } from './cli-args.ts'
@@ -52,15 +49,6 @@ async function hostConfig(): Promise<HostConfig> {
   const path = isAbsolute(name) ? name : resolve(root, name)
   if (existsSync(path)) return loadHostConfig(path, { tenantId })
   return parseHostConfig({ tenantId, store: { kind: 'file', path: resolve(root, 'data/runs.jsonl') } })
-}
-
-async function shadowStore(config: HostConfig): Promise<ShadowStore> {
-  if ((process.env.QUICKSILVER_SHADOW_STORE ?? '').trim() === 'sanity') {
-    const client = await createSanityStoreClient()
-    if (!client) fail('QUICKSILVER_SHADOW_STORE=sanity needs NEXT_PUBLIC_SANITY_PROJECT_ID and SANITY_WRITE_TOKEN (or the legacy SANITY_AUTH_TOKEN).')
-    return new SanityShadowStore(client)
-  }
-  return config.store.kind === 'file' ? new FileShadowStore(join(dirname(config.store.path), 'intent', 'onboard')) : new MemoryShadowStore()
 }
 
 function line(t: Task): string {
@@ -109,7 +97,6 @@ async function main(): Promise<void> {
     catalog: setup.catalog,
     boundaries: setup.boundaries,
     autonomy: setup.autonomy,
-    shadow: { store: await shadowStore(config), intentId: config.tasks.shadowIntentId },
     rateLimit: config.tasks.rateLimit,
     soleOperatorId: setup.soleOperatorId,
   })

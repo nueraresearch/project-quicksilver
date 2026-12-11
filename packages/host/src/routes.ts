@@ -27,7 +27,7 @@ import type { Permission } from '@quicksilver/kernel/identity'
  * - `tasks`: task submission keeps its own per-client bucket (`tasks.rateLimit`).
  */
 
-export type HostRouteFeature = 'intent' | 'shadow' | 'genesis' | 'decisions' | 'tasks' | 'vault' | 'hosting' | 'media' | 'actions' | 'memory'
+export type HostRouteFeature = 'intent' | 'genesis' | 'decisions' | 'tasks' | 'vault' | 'hosting' | 'media' | 'actions' | 'memory'
 export type HostRateLimitClass = 'write' | 'model' | 'webhook' | 'tasks'
 
 export type HostRouteAccess =
@@ -83,13 +83,6 @@ export const HOST_ROUTES: readonly HostRoute[] = Object.freeze<HostRoute[]>([
   { method: 'POST', path: '/api/intents/:id/dismiss', feature: 'intent', rateLimit: 'write', access: anyOf('intent:provide') },
   { method: 'GET', path: '/api/intent-ledger/:company', feature: 'intent', access: anyOf('decision:read') },
   { method: 'POST', path: '/api/intent-ledger/:company', feature: 'intent', rateLimit: 'write', access: anyOf('intent:provide', 'intent:rules') },
-
-  // ── Shadow mode (M4) ──
-  { method: 'GET', path: '/api/shadow/:intentId', feature: 'shadow', access: anyOf('decision:read') },
-  { method: 'POST', path: '/api/shadow/:intentId/recommendations', feature: 'shadow', rateLimit: 'write', access: anyOf('intent:provide', 'decision:propose') },
-  { method: 'POST', path: '/api/shadow/:intentId/generate', feature: 'shadow', rateLimit: 'model', access: anyOf('intent:provide', 'decision:propose') },
-  { method: 'POST', path: '/api/shadow/:intentId/recommendations/:recId/verdict', feature: 'shadow', rateLimit: 'write', access: anyOf('intent:provide') },
-  { method: 'POST', path: '/api/shadow/:intentId/recommendations/:recId/outcome', feature: 'shadow', rateLimit: 'write', access: anyOf('intent:provide') },
 
   // ── Aura decision journal ──
   { method: 'GET', path: '/api/decisions', feature: 'decisions', access: anyOf('decision:read') },

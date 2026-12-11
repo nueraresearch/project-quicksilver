@@ -24,7 +24,6 @@ import { Logger, redactValue } from './log.ts'
 import { createHostMetrics, type HostMetrics } from './metrics.ts'
 import { SecretsVault, VaultError } from './vault.ts'
 import { handleIntentRoute, type IntentApiDeps } from './intent-api.ts'
-import { handleShadowRoute, type ShadowApiDeps } from './shadow-api.ts'
 import { handleGenesisRoute, withLock, type GenesisApiDeps } from './genesis-api.ts'
 import { handleMediaRoute } from './media-api.ts'
 import { handleActionsRoute } from './actions-api.ts'
@@ -74,8 +73,6 @@ export interface HostDependencies {
   ready?: () => Promise<boolean>
   /** Aura intent entry point and ledger (M3). Routes return 404 when absent. */
   intent?: IntentApiDeps
-  /** Shadow mode for the Onboard pilot (M4). Routes return 404 when absent. */
-  shadow?: ShadowApiDeps
   /** Genesis run (M5): records and evaluates only. Routes return 404 when absent. */
   genesis?: GenesisApiDeps
   /** P-026 experiment hosting. Needs `genesis` too (its review gate and experiments). Routes return 404 when either is absent. */
@@ -84,7 +81,7 @@ export interface HostDependencies {
   media?: MediaService
   /** P-095 approved actions: the tools this host has, which of them are enabled, and where proposals are kept. Routes return 404 when absent. */
   actions?: { store: ActionStore; tools: readonly ToolDefinition[]; policy: ActionServiceOptions['policy'] }
-  /** Aura decision journal: decisions the provider logs, plus judged shadow verdicts. Routes return 404 when absent. */
+  /** Aura decision journal: decisions the provider logs. Routes return 404 when absent. */
   decisions?: DecisionApiDeps
   /**
    * The governed task interface (M7 part 4). The host adds its tenant, access
@@ -575,15 +572,6 @@ export class QuicksilverHost {
         method, parts, principal, tenantId: this.config.tenantId, access: this.access,
         readBody: () => readJson(req, this.config.http.maxBodyBytes),
       }, { ...this.deps.intent, ...(this.deps.now ? { now: this.deps.now } : {}) })
-      if (handled) return handled
-    }
-
-    // Shadow mode (M4)
-    if (parts[1] === 'shadow' && this.deps.shadow) {
-      const handled = await handleShadowRoute({
-        method, parts, principal, tenantId: this.config.tenantId, access: this.access,
-        readBody: () => readJson(req, this.config.http.maxBodyBytes),
-      }, { ...this.deps.shadow, ...(this.deps.now ? { now: this.deps.now } : {}) })
       if (handled) return handled
     }
 
