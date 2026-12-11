@@ -2,7 +2,7 @@
 
 The what-if engine answers "what could happen if…" questions from the
 records Quicksilver already keeps: the money ledger, experiments and the
-Onboard shadow logs. It lives in `packages/kernel/src/simulation/`
+  native shadow history. It lives in `packages/kernel/src/simulation/`
 (`@quicksilver/kernel/simulation`), and `npm run whatif` runs it on the host.
 
 **Every result is an estimate, not a decision.** Nothing in the engine
@@ -171,7 +171,7 @@ npm run whatif -- autonomy [--department collections]
   `--cash` is required. The ledger does not know your bank balance.
 - `--period-days`, `--reserve` and `--block` override the defaults.
 - `experiment` reads the run's `experiments.json`.
-- `autonomy` reads every `data/intent/onboard/*/shadow.json` and uses the
+- `autonomy` reads the native tenant-scoped shadow store and uses the
   Operate config's `handOver` rules (default 20 judged at 80%).
 - Every output says "estimate" and prints the seed, the number of runs and
   the history size (the counterfactuals have no sampling, so they say so).

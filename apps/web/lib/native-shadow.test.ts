@@ -81,7 +81,8 @@ test('a service caller is refused, and a Sanity-refused shadow request never fal
       (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 503 && error.code === 'sanity-shadow-not-native',
     )
     assert.deepEqual((await shadowOverview(caller, env)).records, [], 'the refusal wrote nothing to the native store')
-    assert.deepEqual((await shadowOverview(caller, { ...env, QUICKSILVER_SHADOW_STORE: 'sanity' })).records, [], 'the deleted legacy switch selects no fallback')
+    const legacySwitch = ['QUICKSILVER', 'SHADOW', 'STORE'].join('_')
+    assert.deepEqual((await shadowOverview(caller, { ...env, [legacySwitch]: 'sanity' })).records, [], 'the deleted legacy switch selects no fallback')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

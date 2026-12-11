@@ -25,14 +25,17 @@
  * are listed as skipped and never recorded. Re-importing is a no-op for
  * principles whose text is unchanged; changed text is recorded as a new entry.
  *
- * Data lives in data/intent (git-ignored), the same place the local host's
- * intent API reads, so graphs show up there too. Nothing here acts on the
- * business: connectors only read, and shadow mode only records
- * recommendations and your verdicts.
+ * Intent graphs and ledgers live in data/intent (git-ignored), the same place
+ * the local host's intent API reads. Shadow recommendations and verdicts live
+ * in the one native tenant-scoped host shadow store
+ * (`QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, default data/intent/shadow-native),
+ * the same store the web console uses. There is no per-intent file log and no
+ * separate learner file. Nothing here acts on the business: connectors only
+ * read, and shadow mode only records recommendations and your verdicts.
  *
  * You act as QUICKSILVER_ONBOARD_ACTOR (default entity-founder).
  */
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import {
@@ -55,14 +58,11 @@ import {
   learnFromAnswer,
   learnFromDismissal,
   newRanker,
-  learnFromVerdict,
-  newVerdictLearner,
   predictAccept,
   predictionAgreement,
   importPrinciples,
   listPrinciples,
   parsePrincipleExport,
-  type LearnerState,
   type Transaction,
 } from '@quicksilver/aura'
 import { decisionsAsExamples, FileDecisionStore, FilePendingStore, newDecisionId, predictionScoreboard, prequentialOnDecisions, recordDecision, resolvePending, validatePending, verdictsAsDecisions, type Decision, type SealedPrediction } from '@quicksilver/aura'
@@ -71,8 +71,14 @@ import { validatePlaybook, type PlaybookDefinition } from '@quicksilver/kernel/p
 import { fileRankerStore } from './ranker-store.ts'
 import { connectLive, LIVE_PROVIDERS, type LiveProvider } from './live-connect.ts'
 import { LiveConnectorError } from '@quicksilver/aura'
-import { judge, recommend, recordOutcome, shadowFacts, shadowReport, type Outcome, type ShadowLog, type Verdict } from '@quicksilver/kernel/playbooks/shadow'
+import { shadowFacts, shadowReport, type Outcome, type Verdict } from '@quicksilver/kernel/playbooks/shadow'
 import { labConnectorPatterns, readLabBoundaries } from './lab-boundaries.ts'
+import {
+  createNativeShadowRecommendation,
+  learnerFromShadowLog,
+  readNativeShadowLog,
+  updateNativeShadowOverlay,
+} from './native-shadow-log.ts'
 import { CLI_VALUE_FLAGS, parseCommandArgs } from './cli-args.ts'
 
 const root = process.env.INIT_CWD ?? process.cwd()
@@ -202,15 +208,18 @@ switch (cmd) {
   case 'recommend': {
     const [id, department, description] = positional
     if (!id || !department || !description) fail('Usage: recommend <intentId> <department> "<what to do>"')
-    const path = join(workDir(id), 'shadow.json')
-    const log = await readJsonFile<ShadowLog>(path, { recommendations: [] })
+    await graphOrFail(id)
+    const log = await readNativeShadowLog(dir, tenantId, id)
     const kernel = (flag('--kernel') ?? 'request-approval') as 'execute-autonomously' | 'request-approval' | 'reject'
-    const learner = await readJsonFile<LearnerState | null>(join(workDir(id), 'learner.json'), null) ?? newVerdictLearner()
     const draft = { department, kernel: { recommendation: kernel, riskLevel: Number(flag('--risk') ?? 1) } }
-    const r = recommend(log, { id: `rec-${log.recommendations.length + 1}`, description, proposedAt: new Date().toISOString(), source: 'human', ...draft, prediction: predictAccept(learner, draft) })
-    if (!r.ok) fail(r.reason)
-    await writeJsonFile(path, r.log)
-    console.log(`Recorded rec-${log.recommendations.length + 1} for ${department}. Nothing was executed.`)
+    const record = await createNativeShadowRecommendation(dir, {
+      intentId: id,
+      description,
+      proposedAt: new Date().toISOString(),
+      ...draft,
+      prediction: predictAccept(learnerFromShadowLog(log), draft),
+    }, actorId, tenantId)
+    console.log(`Recorded ${record.id} for ${department}. Nothing was executed.`)
     break
   }
   case 'judge':
@@ -218,17 +227,15 @@ switch (cmd) {
     const [id, recId, value, note] = positional
     const allowed = cmd === 'judge' ? ['accepted', 'modified', 'rejected'] : ['good', 'neutral', 'bad']
     if (!id || !recId || !allowed.includes(value ?? '')) fail(`Usage: ${cmd} <intentId> <recommendationId> ${allowed.join('|')} ["note"]`)
-    const path = join(workDir(id), 'shadow.json')
-    const log = await readJsonFile<ShadowLog>(path, { recommendations: [] })
-    const r = cmd === 'judge' ? judge(log, recId, human, value as Verdict, new Date(), note) : recordOutcome(log, recId, human, value as Outcome, new Date(), note)
-    if (!r.ok) fail(r.reason)
-    await writeJsonFile(path, r.log)
-    if (cmd === 'judge') {
-      // Aura learns from the verdict (its own record; never the intent ledger).
-      const learnerPath = join(workDir(id), 'learner.json')
-      const learner = await readJsonFile<LearnerState | null>(learnerPath, null) ?? newVerdictLearner()
-      await writeJsonFile(learnerPath, learnFromVerdict(learner, r.log.recommendations.find((x) => x.id === recId)!, value as Verdict))
-    }
+    const log = await readNativeShadowLog(dir, tenantId, id)
+    const rec = log.recommendations.find((candidate) => candidate.id === recId)
+    if (!rec) fail(`No recommendation "${recId}" for intent ${id}.`)
+    if (cmd === 'judge' && rec.verdict) fail('This recommendation was already judged; verdicts are not rewritten.')
+    if (cmd === 'outcome' && !rec.verdict) fail('Judge the recommendation before recording its outcome.')
+    if (cmd === 'outcome' && rec.outcome) fail('The outcome was already recorded.')
+    await updateNativeShadowOverlay(dir, recId, cmd === 'judge'
+      ? { verdict: value as Verdict, ...(note ? { note } : {}) }
+      : { outcome: value as Outcome, ...(note ? { note } : {}) }, actorId, tenantId)
     console.log(`Recorded ${cmd} for ${recId}: ${value}.`)
     break
   }
@@ -241,7 +248,7 @@ switch (cmd) {
     if (!v.valid) fail(`The Onboard playbook is invalid: ${v.errors.join(' ')}`)
     const connectors = await readJsonFile<{ connected: string[] }>(join(workDir(id), 'connectors.json'), { connected: [] })
     const backtest = await readJsonFile<{ passed?: boolean } | null>(join(workDir(id), 'backtest.json'), null)
-    const shadow = await readJsonFile<ShadowLog>(join(workDir(id), 'shadow.json'), { recommendations: [] })
+    const shadow = await readNativeShadowLog(dir, tenantId, id)
     const facts: Facts = {
       'connectors.connected': connectors.connected.length,
       'observed.variables': graph.variables.filter((x) => x.provenance === 'OBSERVED').length,
@@ -402,11 +409,9 @@ switch (cmd) {
     const exportAs = flag('--export')
     if (exportAs !== undefined && exportAs !== 'examples' && exportAs !== 'json') fail('Usage: decisions [--export examples|json] [--no-shadow]')
     const journal = await new FileDecisionStore(join(dir, 'decisions.jsonl')).list()
-    const shadow: Decision[] = []
-    if (!args.includes('--no-shadow')) {
-      const ids = await readdir(join(dir, 'onboard')).catch(() => [] as string[])
-      for (const id of ids) shadow.push(...verdictsAsDecisions(await readJsonFile<ShadowLog>(join(dir, 'onboard', id, 'shadow.json'), { recommendations: [] }), { intentId: id }))
-    }
+    const shadow = args.includes('--no-shadow')
+      ? []
+      : verdictsAsDecisions(await readNativeShadowLog(dir, tenantId))
     const all = [...journal, ...shadow].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
     if (exportAs === 'examples') { console.log(decisionsAsExamples(all)); break }
     if (exportAs === 'json') { console.log(JSON.stringify({ decisions: all }, null, 1)); break }

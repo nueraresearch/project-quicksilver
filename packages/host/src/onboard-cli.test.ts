@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,9 +48,18 @@ test('Onboard CLI creates and updates the same durable human-specified intent st
     const answeredThroughApi = await apiRead(id)
     assert.equal(answeredThroughApi.body.graph?.variables.find((variable) => variable.id === variableId)?.provenance, 'HUMAN_SPECIFIED')
     assert.equal(answeredThroughApi.body.graph?.variables.find((variable) => variable.id === variableId)?.sources[0]?.ref, 'entity-founder')
+    const recommended = await run('recommend', id, 'operations', 'Move the maintenance window to Friday.')
+    const recId = /Recorded (\S+) for operations/.exec(recommended.stdout)?.[1]
+    assert.ok(recId, recommended.stdout)
+    assert.match((await run('judge', id, recId, 'accepted', 'Proceed.')).stdout, new RegExp(`Recorded judge for ${recId}`))
+    assert.match((await run('outcome', id, recId, 'good')).stdout, new RegExp(`Recorded outcome for ${recId}`))
     const status = await run('status', id)
     assert.match(status.stdout, new RegExp(`Intent ${id}: We run a feed store`))
+    assert.match(status.stdout, /operations: 1\/1 judged, agreement 100%/, 'the native shadow record is the pilot evidence')
     assert.doesNotMatch(status.stdout, new RegExp(`\\? ${variableId}:`), 'answered questions must no longer be presented as open')
+    const files = await readdir(join(dir, 'intent', 'onboard', id)).catch(() => [] as string[])
+    assert.equal(files.includes(['shadow', 'json'].join('.')), false, 'the pilot writes no file shadow log')
+    assert.equal(files.includes(['learner', 'json'].join('.')), false, 'the learner is derived, not stored as a file')
   } finally {
     await host.stop({ abort: true })
     await rm(dir, { recursive: true, force: true })

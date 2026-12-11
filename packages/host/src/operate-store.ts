@@ -7,9 +7,9 @@
  * - Every write goes to a temp file and is renamed into place, mode 0o600.
  * - Department autonomy reads the provider's grants from the Aura intent
  *   ledger (as `npm run onboard -- handover` records them) and the shadow
- *   evidence from data/intent/onboard/<intentId>/shadow.json.
+ *   evidence from the one native tenant-scoped host shadow store.
  */
-import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import { FileLedgerStore, loadLedger, replay, type CompanyIntent } from '@quicksilver/aura'
@@ -17,6 +17,8 @@ import { verifyMoneyLedger, type Experiment, type MoneyLedger } from '@quicksilv
 import { AUTONOMY_DEPTHS, departmentAutonomy, minDepth, type ApprovedPlan, type AutonomyDepth, type DepartmentAutonomy } from '@quicksilver/kernel/playbooks/operate'
 import { verifyDepartmentPortfolioApproval, verifyDepartmentPortfolioProposal, type DepartmentPortfolioApproval, type DepartmentPortfolioProposal } from '@quicksilver/kernel/playbooks/department-economics'
 import { shadowReport, type HandOverRules, type ShadowLog } from '@quicksilver/kernel/playbooks/shadow'
+
+import { readNativeShadowLog } from './native-shadow-log.ts'
 
 export async function readJson<T>(path: string, fallback: T): Promise<T> {
   try { return JSON.parse(await readFile(path, 'utf8')) as T } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return fallback; throw e }
@@ -128,18 +130,13 @@ export function grantedAutonomy(state: CompanyIntent | null, department: string)
   return granted
 }
 
-/** All Onboard shadow logs under <intentDir>/onboard/*, merged. */
-export async function loadShadowLogs(intentDir: string): Promise<ShadowLog> {
-  const base = join(intentDir, 'onboard')
-  let ids: string[] = []
-  try { ids = (await readdir(base, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name).sort() } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
-  const recommendations: ShadowLog['recommendations'] = []
-  for (const id of ids) recommendations.push(...(await readJson<ShadowLog>(join(base, id, 'shadow.json'), { recommendations: [] })).recommendations)
-  return { recommendations }
+/** All native shadow records for the tenant, merged across intents. */
+export async function loadShadowLogs(intentDir: string, tenantId?: string): Promise<ShadowLog> {
+  return readNativeShadowLog(intentDir, tenantId)
 }
 
-/** Each department's granted vs effective autonomy, from the intent ledger and the shadow logs. */
-export async function departmentStatus(intentDir: string, companyId: string, rules: HandOverRules): Promise<{ departments: DepartmentAutonomy[]; notes: string[] }> {
+/** Each department's granted vs effective autonomy, from the intent ledger and the native shadow records. */
+export async function departmentStatus(intentDir: string, companyId: string, rules: HandOverRules, tenantId?: string): Promise<{ departments: DepartmentAutonomy[]; notes: string[] }> {
   const notes: string[] = []
   let state: CompanyIntent | null = null
   try {
@@ -149,7 +146,7 @@ export async function departmentStatus(intentDir: string, companyId: string, rul
   } catch (error) {
     notes.push(`The intent ledger could not be read: ${(error as Error).message}. Treating every department as advise.`)
   }
-  const reports = shadowReport(await loadShadowLogs(intentDir), rules)
+  const reports = shadowReport(await loadShadowLogs(intentDir, tenantId), rules)
   const granted = new Set<string>()
   for (const byGoal of Object.values(state?.autonomy ?? {})) for (const g of Object.keys(byGoal)) if (g.startsWith('dept.')) granted.add(g.slice(5))
   const names = [...new Set([...reports.map((r) => r.department), ...granted])].sort()

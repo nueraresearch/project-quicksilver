@@ -11,6 +11,7 @@ import { promisify } from 'node:util'
 import { appendMoney, draftExperiment, recordMeasurement, startExperiment, type Experiment, type MoneyLedger } from '@quicksilver/kernel/playbooks/economics'
 import type { ShadowLog, ShadowRecommendation } from '@quicksilver/kernel/playbooks/shadow'
 
+import { createHostShadowStore } from '@quicksilver/strapi-plugin-quicksilver/host/shadow-store.ts'
 import { OperateStore } from './operate-store.ts'
 
 const run = promisify(execFile)
@@ -159,8 +160,20 @@ test('autonomy: counterfactual tables from the shadow logs; unknown outcomes sta
       recs.push({ id: `c${i}`, department: 'collections', description: `c${i}`, proposedAt: at, executed: false, kernel: { recommendation: 'execute-autonomously', riskLevel: 1 }, verdict: { value: verdict, by: 'entity-founder', at }, ...(i < 20 ? { outcome: { value: 'good' as const, by: 'entity-founder', at } } : {}) })
     }
     const log: ShadowLog = { recommendations: recs }
-    await mkdir(join(dir, 'intent', 'onboard', 'intent-1'), { recursive: true })
-    await writeFile(join(dir, 'intent', 'onboard', 'intent-1', 'shadow.json'), JSON.stringify(log))
+    let clockMs = t0
+    const shadow = createHostShadowStore(join(dir, 'intent', 'shadow-native'), { clock: { now: () => new Date(clockMs).toISOString() } })
+    for (const rec of log.recommendations) {
+      clockMs = Date.parse(rec.proposedAt)
+      await shadow.create('nuera', { intentId: 'intent-1', department: rec.department, description: rec.description, proposedAt: rec.proposedAt, kernel: rec.kernel, ...(rec.features ? { features: rec.features } : {}), ...(rec.prediction ? { prediction: rec.prediction } : {}) }, rec.verdict?.by ?? 'entity-founder', rec.id)
+      if (rec.verdict) {
+        clockMs = Date.parse(rec.verdict.at)
+        await shadow.updateOverlay('nuera', rec.id, { expectedRevision: 0, verdict: rec.verdict.value, ...(rec.verdict.note ? { note: rec.verdict.note } : {}) }, rec.verdict.by)
+      }
+      if (rec.outcome) {
+        clockMs = Date.parse(rec.outcome.at)
+        await shadow.updateOverlay('nuera', rec.id, { expectedRevision: rec.verdict ? 1 : 0, outcome: rec.outcome.value, ...(rec.outcome.note ? { note: rec.outcome.note } : {}) }, rec.outcome.by)
+      }
+    }
     const r = await whatif(dir, ['autonomy'])
     assert.equal(r.code, 0, r.out)
     assert.match(r.out, /ESTIMATE from recorded shadow history, not a decision; it grants nothing/)

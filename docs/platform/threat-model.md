@@ -75,7 +75,7 @@ tests that prove the fix.
 | Intent ledger | `data/intent/ledger/<company>.intent-ledger.jsonl` or `intentLedgerEntry` documents | The founder's goals, weights, autonomy grants and hand-overs. Hash-chained; optional Ed25519 signatures (not enabled on the host) |
 | Decision records and audit | Sanity `decision` documents (approval records, execution audits), `evaluationRecord` documents, run event logs, task audit trails | Accountability: who asked, who proposed, who approved, what ran |
 | Policies and capabilities (the company model) | Sanity `policy`, `capability`, `entity` documents; `deploy/tasks/catalog.json` | They decide what the kernel allows |
-| Shadow logs and the decision journal | `data/intent/onboard/<intentId>/shadow.json`, `learner.json`, `data/intent/decisions.jsonl`, `pending.json` | The founder's own judgments and reasons: personal business data, and the evidence for hand-over |
+| Shadow records and the decision journal | Native host shadow store (`data/intent/shadow-native/snapshot.json` by default), `data/intent/decisions.jsonl`, `pending.json` | The founder's own judgments and reasons: personal business data, and the evidence for hand-over |
 | Task client tokens | `data/tasks/clients.json` (digests only, mode 0600); the token itself sits in each client's config | A client token submits tasks and reads that client's results |
 | Human principal tokens | `QUICKSILVER_PRINCIPALS` (digests only) | Approval, money recording, intent |
 | Sanity tokens | `SANITY_AUTH_TOKEN` (Editor on the dataset), `SANITY_CONTEXT_TOKEN` (org-level Context Viewer), `SANITY_DEPLOY_TOKEN` (schema deploy) in `.env` | Editor can write every document, including approval records and policies |
