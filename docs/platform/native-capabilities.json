@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-09",
+  "updated": "2026-12-11",
   "gate": "default-backend removal gate",
   "providers": [
     {
@@ -139,16 +139,27 @@
       "provider": "sanity",
       "feature": "Content administration and editing UI",
       "core": true,
-      "native": "absent",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
-        "apps/studio",
         "quicksilver/cms/catalog-sections.ts",
+        "quicksilver/host/content-store.ts",
         "quicksilver/host/server.ts",
-        "quicksilver/repository/index.ts"
+        "quicksilver/host/content-admin.test.ts",
+        "apps/web/app/content/page.tsx",
+        "apps/web/lib/native-content-admin.ts",
+        "apps/web/lib/native-content-admin.test.ts",
+        "apps/web/app/api/content/route.ts",
+        "apps/web/app/api/content/[store]/route.ts",
+        "apps/web/app/api/content/[store]/[id]/route.ts",
+        "apps/web/app/api/content/[store]/[id]/publish/route.ts",
+        "apps/web/app/api/content/[store]/[id]/archive/route.ts",
+        "apps/web/app/api/content/[store]/[id]/delete/route.ts",
+        "apps/web/app/api/content/[store]/[id]/restore/route.ts",
+        "apps/web/app/api/content/[store]/[id]/revisions/route.ts"
       ],
-      "gaps": "The native host serves content-type listings and CMS content sections, and the repository supports read, upsert and delete. There is still no native editor or admin UI, so Studio remains the only content administration surface.",
-      "r1": "Sanity Studio stays the admin surface until a native one passes parity."
+      "gaps": "",
+      "r1": "The native Content workspace is the default admin surface for tenant-scoped C1 records. Sanity Studio remains an optional read-only adapter and is not required for content administration."
     },
     {
       "id": "content.seed-fixtures",
@@ -213,7 +224,7 @@
       "evidence": [
         "apps/web/lib/api-response-schema.test.ts"
       ],
-      "gaps": "37 of 51 operations validate against a mocked empty store with 0 unimportable route modules; the remaining 14 are not successful (8 answer 500, 5 answer 503, 1 answers 401) and need seeded data, a model provider, product-memory root, entity store, or a browser session. The older \"42 of 46\" credential-baseline figure is the pre-operator snapshot at 3f7261c, when the tree had 45 route files and 46 operations.",
+      "gaps": "36 of 61 operations validate against a mocked empty store with 0 unimportable route modules; the remaining 25 are not successful (15 pre-existing refusals and 10 content-admin operations that answer 403 because the fixture does not hold tenant:admin). Those 10 are covered by the host and web content-admin suites. The older \"42 of 46\" credential-baseline figure is the pre-operator snapshot at 3f7261c, when the tree had 45 route files and 46 operations.",
       "r1": "The contract stays partial until the unvalidated operations run against a real body."
     },
     {

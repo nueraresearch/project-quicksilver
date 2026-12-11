@@ -121,6 +121,7 @@ const TOKEN_PATHS: ReadonlySet<string> = new Set([
   '/api/dashboard/overview',
   '/api/dashboard/finance',
   '/api/entities',
+  '/api/content',
   '/api/agents/catalog',
   '/api/agents/definitions',
   '/api/agents/drafts',
@@ -178,6 +179,8 @@ export function mayCarryConsoleToken(url: string): boolean {
   if (/^\/api\/workflows\/diff\?workflowId=[a-zA-Z0-9._:%-]{1,256}&from=[0-9]{1,9}&to=[0-9]{1,9}$/.test(url)) return true
   if (isDecisionListPath(url)) return true
   if (/^\/api\/decisions\/[A-Za-z0-9._:-]{1,200}$/.test(url)) return true
+  if (/^\/api\/content\/[a-z0-9_]+(?:\?[^#]*)?$/.test(url)) return true
+  if (/^\/api\/content\/[a-z0-9_]+\/[A-Za-z0-9._:-]{1,128}(?:\/(publish|archive|delete|restore|revisions))?$/.test(url)) return true
   return /^\/api\/decisions\/[^/?#]+\/(action|execute|observe|resume|rollback|audit)$/.test(url) || TOKEN_PATHS.has(url)
 }
 
@@ -197,6 +200,7 @@ export type ConsoleRoute = ConsoleDecisionRoute | 'plan' | 'query' | 'chat' | 'i
   | 'operator/queue' | 'operator/reviews'
   | 'dashboard/overview' | 'dashboard/finance'
   | 'entities'
+  | 'content'
   | 'monitoring/workflows' | 'monitoring/traces'
   | 'agents/catalog' | 'agents/definitions' | 'agents/drafts' | 'agents/drafts/submit' | 'agents/review' | 'agents/publish' | 'agents/rollback'
   | 'workflows/validate' | 'workflows/simulate' | 'workflows/run'
@@ -225,6 +229,7 @@ export const CONSOLE_ROUTE_PERMISSION: Readonly<Record<ConsoleRoute, string>> = 
   'dashboard/overview': 'decision:read',
   'dashboard/finance': 'finance:read',
   entities: 'decision:read',
+  content: 'tenant:admin',
   'agents/catalog': 'agent:read',
   'agents/definitions': 'agent:read',
   'agents/drafts': 'agent:write',

@@ -29,6 +29,7 @@ import {
   type HostOperatorCollection,
   type HostOperatorStore,
 } from './operator-store.ts'
+import { createHostContentStore, type HostContentStore } from './content-store.ts'
 import {
   getCapabilityGraph,
   getDecisionHistory,
@@ -54,6 +55,8 @@ export interface NativeHostOptions {
   authorize?: AuthorizeFn
   /** Defaults to a C1 store under `config.operatorDataDir ?? config.dataDir`. */
   operatorStore?: HostOperatorStore
+  /** Defaults to the same C1 root as the operator store. */
+  contentStore?: HostContentStore
   /** Overrides where the default C1 operator store is opened. */
   operatorDataDir?: string
 }
@@ -194,6 +197,8 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
   const repository: OntologyRepository = options.repository ?? new TenantRepository(new FileStore(config.dataDir))
   const operatorStore: HostOperatorStore =
     options.operatorStore ?? createHostOperatorStore(options.operatorDataDir ?? config.operatorDataDir ?? config.dataDir)
+  const contentStore: HostContentStore =
+    options.contentStore ?? createHostContentStore(options.operatorDataDir ?? config.operatorDataDir ?? config.dataDir)
   const contentTypes = registerPluginContentTypes()
   const sections = contentSections()
   const maxBodyBytes = config.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
@@ -296,6 +301,115 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
     if (segments.length === 2 && segments[1] === 'content-types') {
       if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
       return send(response, 200, { plugin: 'quicksilver', contentTypes, sections, excludedStores: EXCLUDED_CONTENT_STORES })
+    }
+
+    // The native content administration surface: list, read, create, edit,
+    // publish, archive, soft delete, restore and revision history. Only a
+    // verified human may use it, and the tenant is the credential's.
+    if (segments[1] === 'content') {
+      if (!principal.human) {
+        return fail(response, 403, 'unauthorized', 'Only a verified human principal may administer content.')
+      }
+      if (segments.length === 2) {
+        if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
+        return send(response, 200, {
+          sections,
+          stores: contentStore.stores(),
+          excludedStores: EXCLUDED_CONTENT_STORES,
+        })
+      }
+      const store = segments[2] ?? ''
+      if (segments.length === 3) {
+        if (request.method === 'GET') {
+          const includeDeleted = queryParam(url, 'includeDeleted') === '1'
+          const rawLimit = queryParam(url, 'limit')
+          const limit = rawLimit === undefined ? 50 : Number(rawLimit)
+          if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+            refuse('invalid-input', 'limit must be a whole number from 1 to 100.')
+          }
+          return send(response, 200, await contentStore.list(scope.tenantId, store, {
+            includeDeleted,
+            limit,
+            ...(queryParam(url, 'cursor') === undefined ? {} : { cursor: queryParam(url, 'cursor') }),
+          }))
+        }
+        if (request.method === 'POST') {
+          const body = await readJson(request, maxBodyBytes)
+          if (!isPlainObject(body) || !isPlainObject(body.fields)) {
+            refuse('invalid-input', 'A create body is required: { fields, id? }.')
+          }
+          if (body.id !== undefined && typeof body.id !== 'string') refuse('invalid-input', 'id must be a string when given.')
+          return send(response, 201, {
+            record: await contentStore.create(
+              scope.tenantId,
+              store,
+              body.fields,
+              principal.principalId,
+              typeof body.id === 'string' ? body.id : undefined,
+            ),
+          })
+        }
+        return methodNotAllowed(response, ['GET', 'POST'])
+      }
+      const id = segments[3] ?? ''
+      if (segments.length === 4) {
+        if (request.method === 'GET') return send(response, 200, { record: await contentStore.get(scope.tenantId, store, id) })
+        if (request.method === 'POST') {
+          const body = await readJson(request, maxBodyBytes)
+          if (!isPlainObject(body) || !isPlainObject(body.fields)) {
+            refuse('invalid-input', 'An update body is required: { fields, expectedRevision }.')
+          }
+          return send(response, 200, {
+            record: await contentStore.update(
+              scope.tenantId,
+              store,
+              id,
+              body.fields,
+              body.expectedRevision as number,
+              principal.principalId,
+            ),
+          })
+        }
+        return methodNotAllowed(response, ['GET', 'POST'])
+      }
+      if (segments.length === 5) {
+        const action = segments[4]
+        if (request.method === 'GET' && action === 'revisions') {
+          return send(response, 200, { revisions: await contentStore.revisions(scope.tenantId, store, id) })
+        }
+        if (request.method !== 'POST') return methodNotAllowed(response, ['GET', 'POST'])
+        const body = await readJson(request, maxBodyBytes, true)
+        if (!isPlainObject(body)) refuse('invalid-input', 'The action body must be an object.')
+        if (action === 'publish') {
+          return send(response, 200, {
+            record: await contentStore.publish(
+              scope.tenantId,
+              store,
+              id,
+              body.revision as number,
+              body.expectedRevision as number,
+              principal.principalId,
+            ),
+          })
+        }
+        if (action === 'archive') {
+          return send(response, 200, {
+            record: await contentStore.archive(scope.tenantId, store, id, body.expectedRevision as number, principal.principalId),
+          })
+        }
+        if (action === 'delete') {
+          return send(response, 200, {
+            record: await contentStore.softDelete(scope.tenantId, store, id, body.expectedRevision as number, principal.principalId),
+          })
+        }
+        if (action === 'restore') {
+          return send(response, 200, {
+            record: await contentStore.restore(scope.tenantId, store, id, body.expectedRevision as number, principal.principalId),
+          })
+        }
+        return fail(response, 404, 'not-found', `Unknown content action ${action}.`)
+      }
+      return fail(response, 404, 'not-found', 'Unknown content route.')
     }
 
     if (segments.length === 2 && segments[1] === 'context') {

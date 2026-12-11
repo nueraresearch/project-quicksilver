@@ -27,7 +27,7 @@ Both exits are worse than accepting the rule as written. The rest of this memo i
 | non-content core | 9 | 1 | 1 | 7 |
 | **total core** | **23** | **1** | **6** | **16** |
 
-The 5 partial content rows: `ontology`, `query.tenant`, `migration-rehearsal`, `api-response-contract`, `tenant-isolation`. The 5 absent: `chat-inbox`, `studio-admin`, `context-retrieval`, `backup-restore`, `credential-free-startup`. `decisions`, `agent-catalog`, `workflow-publication` and `seed-fixtures` are native.
+The 5 partial content rows: `ontology`, `query.tenant`, `migration-rehearsal`, `api-response-contract`, `tenant-isolation`. The 4 absent: `chat-inbox`, `context-retrieval`, `backup-restore`, `credential-free-startup`. `decisions`, `agent-catalog`, `workflow-publication`, `seed-fixtures` and `studio-admin` are native.
 
 The 9 non-content rows: `inference.local-planning` (**native**), `inference.local-install` (absent), `identity.oidc-signin`, `identity.local-enrollment`, `identity.session-store` (all absent), `email.smtp-submission` (partial), `email.starttls`, `email.inbound`, `email.live-delivery` (absent).
 
@@ -61,7 +61,7 @@ C0 blockers ──▶ C1 exit ──▶ C2 routes ──▶ C3 admin/seed/contex
 |---|---|
 | C0 | Read-only baseline export with manifests and digests; signed ownership manifest (zero unresolved); C0 scope signature; C1 entry bundle. Two of six decisions are recorded (`playbook` retained 2026-11-19; chassis = direct native repositories 2026-11-19). |
 | C1 | Production persistence adapter; production export with project/dataset/counts/digests; entry-bundle signatures; redaction review; owner sign-off. The 50/50 matrix and 53 tests are green **on the in-memory fixture store only**, and the report says so in its first line. |
-| C2 | Every retained route on native repositories; 51/51 operations validated against seeded native data (today 37/51; the other 14 are 8 × 500, 5 × 503, 1 × 401); per-route auth and tenant-refusal tests; soft-delete 404 / purge 410 behavior. |
+| C2 | Every retained route on native repositories; 61/61 operations validated against seeded native data (today 36/61 validated; the rest need seeded data, a provider or the `tenant:admin` fixture); per-route auth and tenant-refusal tests; soft-delete 404 / purge 410 behavior. |
 | C3 | Native admin covering every retained Studio workflow; deterministic clean-install seed; context assembly citing resolvable native IDs and refusing fabricated or cross-tenant ones; Context MCP off the core path. |
 | C4 | Two-tenant isolation with colliding IDs across collections, relations, queries, admin and tombstones; backup/restore drill preserving decisions, approvals, audit chains and tombstones; credential-free startup proving the variables are **absent**, not empty. |
 | C5 | A real read-only production export; content comparison at zero missing/extra/changed; the asset gate (§5.5); the deletion-evidence ledger (§5.6); snapshot verify and restore; reverse migration; timed R2 drill (RPO 0 committed writes, RTO 4h). |
