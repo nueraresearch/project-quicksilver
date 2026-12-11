@@ -9,14 +9,21 @@ verbatim:
 
 - Repository: `nueraresearch/project-quicksilver`
 - Current `main` when this note was written: `7bbb071` (PR #172 merged)
-- This change: the pull request that carries this note
-- Where the lock was observed: PR **#170**, head commit `a6f98cf`, workflow run
-  `48863347816`, job `150259932897`
+- This change: PR **#173**
+- Where the lock was observed most recently: PR **#172**, commit `d01ab0d`,
+  workflow run `48866939922`
+- Earlier observation: PR **#170**, commit `a6f98cf`, run `48863347816`,
+  job `150259932897`
 
-The job was created and then failed before any step started. No test, build,
-type check or deployment step ran in Actions for that commit. The same billing
-lock applies to later runs, including this host-shadow cleanup, until the
-account billing issue is cleared.
+Run `48866939922` created seven jobs (`150272697547`, `150272697850`,
+`150272697926`, `150272697981`, `150272697987`, `150272698014`,
+`150272698126`). Each one completed as `failure` after about two seconds,
+before any step started. Their annotations all say the quote above. No test,
+build, type check or deployment step ran in Actions for that commit.
+
+No Actions run was created for PR #173. The Actions runs API returned zero
+runs for the first PR head `bc37f82`; only Vercel created a check. The billing
+lock still applies until the account issue is cleared.
 
 Vercel also failed on the #170 commit. That failure is independent of this
 billing lock, and the same Vercel failure already existed on `main` at `8455b03`.
