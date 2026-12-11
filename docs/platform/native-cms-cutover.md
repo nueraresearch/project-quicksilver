@@ -19,22 +19,22 @@ These are constraints, not stage objectives.
 7. **Real exports, not fixtures, are the cutover evidence.** Fixtures prove the harness works; they do not prove migration parity.
 8. **R1 — retire after replacement.** Sanity may not be demoted in the same milestone that introduces its replacement. Replacement evidence lands first; demotion is a later, separately approved change.
 
-## 2. Current baseline (matrix v1, updated 2026-12-09; API counts re-measured at HEAD)
+## 2. Current baseline (matrix v1, updated 2026-12-11; API counts re-measured at HEAD)
 
 The executable gate currently exits **1**:
 
-- **23 core capabilities:** 5 native, 6 partial, 12 absent.
-- **14 content capabilities:** 4 native, 5 partial, 5 absent.
+- **23 core capabilities:** 6 native, 6 partial, 11 absent.
+- **14 content capabilities:** 5 native, 5 partial, 4 absent.
 - Sanity is still `required`; the Strapi chassis is an optional, non-runtime-registered scaffold and is not the C1 chassis (decided 2026-11-19: direct native repositories, [C0 packet §3](native-cms-c0-unblock-packet.md#3-decision-2--persistence-adapterchassis)).
 - The current Sanity Studio defines **36 schema types**.
-- **48 route files / 51 operations**, matching the 51 operations declared in `docs/api/openapi.json`. The invocation harness enumerates all 51 with **0 unimportable** modules, validates **37 of 51** against the declared response schema, and leaves **14 of 51** not successful: 8 answer 500 (unconfigured model provider, product-memory root, or entity store), 5 answer 503, and 1 answers 401 (no browser session). Those 14 need native seeded data or another configured dependency. Measured with `QS_SCHEMA_REPORT=1` against `apps/web/lib/api-response-schema.test.ts`.
-- The older **42 of 46** figure is the pre-operator credential-baseline snapshot at `3f7261c` (45 route files / 46 operations), not a second inventory: PR #120 added three operator route files and five operations, producing today's 48 files / 51 operations. See [C0's reconciliation](native-cms-c0-inventory.md#the-46-importable-handlers-figure).
+- **56 route files / 61 operations**, matching the 61 operations declared in `docs/api/openapi.json`. The invocation harness enumerates all 61 with **0 unimportable** modules, validates **36 of 61** against the declared response schema, and leaves **25 of 61** not successful: the 15 pre-existing refusals plus the 10 native content-admin operations, which answer 403 because the shared schema fixture does not hold `tenant:admin`. Those 10 are covered by `quicksilver/host/content-admin.test.ts` and `apps/web/lib/native-content-admin.test.ts`. Measured with `QS_SCHEMA_REPORT=1` against `apps/web/lib/api-response-schema.test.ts`.
+- The older **42 of 46** figure is the pre-operator credential-baseline snapshot at `3f7261c` (45 route files / 46 operations), not a second inventory: PR #120 added three operator route files and five operations. See [C0's reconciliation](native-cms-c0-inventory.md#the-46-importable-handlers-figure).
 - The export rehearsal proves export-to-export parity, snapshot integrity, and JSONL restore. The native-corpus rehearsal (`npm run native:rehearsal`) imports 58 records across 14 ontology and operator domains through the native stores on a clean root, with per-domain counts and SHA-256 content digests (total `1064bb4b64b9d575c02a9b47dd74135cc03aec693ac724889ce065fa449ed9b6`), and proves a second import is identical, a second tenant is isolated and the path has no Sanity client or GROQ. It has **not** run against a real Sanity export, does not handle assets or tombstones, does not prove a deployed restart/restore, and has no owner sign-off.
-- **One matrix row flipped in this block:** `content.seed-fixtures` moved to `native`. The seed, demo reset, history reset and demo decision seeding now write the native store by default; Sanity is reachable only behind `QUICKSILVER_DECISION_SOURCE=sanity`. The totals are 5 native, 6 partial and 12 absent of 23 core rows.
+- **Two matrix rows flipped in this block:** `content.seed-fixtures` and `content.studio-admin` moved to `native`. The seed, demo reset, history reset and demo decision seeding write the native store by default, and the native Content workspace creates, edits, publishes, archives, soft-deletes, restores and shows revision history through the tenant-scoped C1 store. Sanity is reachable only behind `QUICKSILVER_DECISION_SOURCE=sanity`. The totals are 6 native, 6 partial and 11 absent of 23 core rows.
 
 No cutover is authorized from this baseline.
 
-### 2.1 Current blocking rows (18 of 23 core)
+### 2.1 Current blocking rows (17 of 23 core)
 
 Every row below is a blocker in `docs/platform/native-capabilities.json`; the
 full gap text lives there.
@@ -44,10 +44,9 @@ full gap text lives there.
 | `content.ontology` | partial | No Strapi host is runtime-registered, and relations do not enforce same-tenant composite keys. |
 | `content.query.tenant` | partial | No route executes the six tenant-scoped query contracts with a principal-derived tenant. |
 | `content.chat-inbox` | absent | Chat history and writes are Sanity-backed; the inbox read model is native. |
-| `content.studio-admin` | absent | Native content listings and CMS sections exist, but there is no native editor or admin UI; Studio remains the only content administration surface. |
 | `content.context-retrieval` | absent | Context assembly is a placeholder; grounded query uses Sanity Context MCP. |
 | `content.migration-rehearsal` | partial | No real Sanity export, asset or tombstone handling, deployed restart/restore, or owner sign-off. |
-| `content.api-response-contract` | partial | 37 of 51 operations validate; 14 need seeded data or a configured dependency. |
+| `content.api-response-contract` | partial | 36 of 61 operations validate; 15 need seeded data or a configured dependency, and 10 content-admin operations need a `tenant:admin` fixture. |
 | `content.tenant-isolation` | partial | Same-tenant relations are not enforced in a production repository, and not every route derives tenant from a credential. |
 | `content.backup-restore` | absent | No native backup, restore, lifecycle or disaster-recovery procedure. |
 | `content.credential-free-startup` | absent | Data-backed routes still require Sanity or the mock when Sanity is unset. |
@@ -105,10 +104,10 @@ Work:
 - Keep the NQC Kernel as the authority. Content storage does not approve, execute, or grant capability.
 - Port every data-backed web route and host content store to the native repositories.
 - Public delivery follows the [native CMS public-delivery contract](native-cms-public-delivery-contract.md) for URL stability, slug aliases, publish/delete events, and cache revalidation. C2 does not wire the public plane before that contract is approved.
-- Validate all 51 API operations against native seeded data, including the 14 that currently need real data or per-route provider stubs.
+- Validate all 61 API operations against native seeded data, including those that currently need real data or per-route provider stubs.
 - Preserve 401/403 behavior and add explicit cross-tenant 404/403 tests.
 
-**Exit gate:** no retained route reaches Sanity; the native path answers with Sanity unset; P-118 has 51/51 operations validated with no CMS-caused 401/503; every route has an auth and tenant-refusal test.
+**Exit gate:** no retained route reaches Sanity; the native path answers with Sanity unset; P-118 has 61/61 operations validated with no CMS-caused 401/503; every route has an auth and tenant-refusal test.
 
 ### C3 — Native administration, seeding, and context retrieval
 
@@ -199,7 +198,7 @@ A row becomes `native` only when its implementation and a test exist, the test i
 | `content.seed-fixtures` | Deterministic native seed/demo fixtures on a clean install. IDs and digests are stable; the demo needs no external dataset or credential. | Re-running the seed is idempotent; seed refuses production/destructive mode; a missing fixture fails rather than silently skipping. |
 | `content.context-retrieval` | Deterministic, bounded context built from tenant-scoped native queries, with provenance for every cited record. Tombstoned records are excluded. Sanity Context MCP is not required. | Fabricated or missing ID is rejected; cross-tenant source is excluded; tombstoned source is excluded; unavailable model/provider produces an explicit refusal or dry-run, never a silent provider switch. |
 | `content.migration-rehearsal` | A real Sanity export, canonical projection, native import/export, asset export/import/verify, deletion evidence and tombstone reconciliation, zero-divergence compare, snapshot verify, restore, reverse migration, and Rollback Authority sign-off. Evidence records counts, digests, asset totals, deletion counts, commands, date, and differences. | One changed/missing/extra active record fails; one missing asset, unresolved reference, or SHA-256 mismatch fails; one unexplained missing, unexpected deletion, restored-missing record, restore-audit mismatch, unresolved resurrection, or tombstone digest mismatch fails; duplicate `_id`, empty, or malformed input exits 2; tampered snapshot fails verify; restore re-verifies the written data; no stage reports success on a skipped check. |
-| `content.api-response-contract` | All 51 operations validate against native seeded data; every handler has auth/tenant coverage; no route returns 401/503 merely because a CMS is unconfigured. Soft-deleted reads return 404, purged reads return 410, and audit-scoped reads have an explicit response. The OpenAPI version and response schemas remain current. | A control mutation to a response schema fails the suite; request-validation 400/422 is not counted as response-schema evidence; missing/unknown credentials refuse; a tombstoned record is never returned as active. |
+| `content.api-response-contract` | All 61 operations validate against native seeded data; every handler has auth/tenant coverage; no route returns 401/503 merely because a CMS is unconfigured. Soft-deleted reads return 404, purged reads return 410, and audit-scoped reads have an explicit response. The OpenAPI version and response schemas remain current. | A control mutation to a response schema fails the suite; request-validation 400/422 is not counted as response-schema evidence; missing/unknown credentials refuse; a tombstoned record is never returned as active. |
 | `content.tenant-isolation` | Every native collection, relation, query, route, admin action, and context path derives tenant from the principal. Same-tenant composite relations are enforced in the repository, not only in the UI. Two tenants with colliding IDs remain isolated, including tombstones. | Cross-tenant relation refused; cross-tenant read is 404/403; cross-tenant tombstone is invisible; foreign tenant ID in a body is ignored/refused; unauthenticated request is 401. |
 | `content.backup-restore` | Native backup includes database, media/object store, tombstones, audit records, and configuration; restore works into a clean install and survives restart. Backup cadence supports the R3 target of RPO 15 minutes and RTO 4 hours. Retention and disaster-recovery procedure are documented and tested. | Corrupt/partial backup fails closed; restored audit chain verifies; a tombstoned or purged record is not silently resurrected; a restore that loses a decision/approval/tombstone is a failure. |
 | `content.credential-free-startup` | `git clone` + `npm ci` + native setup + `npm run dev` works with all Sanity and external-Strapi variables unset. Core content features, seed, admin, and API work against the native backend. This row is the removal gate itself and is marked native last. | A test proves the variables are absent; missing CMS configuration never falls back to a mock in production; core routes do not answer 401/503 because a CMS is unset. |
@@ -438,7 +437,7 @@ All of the following must be true in the same reviewed evidence package:
    - **Deletion:** the section 5.6 gate passes with 0 unexplained missing, 0 unexpected deletions, 0 restored-missing records, 0 restore-audit mismatches, 0 resurrected IDs, and 0 tombstone digest mismatches; every deletion has evidence and a latest `deleted` state; every `restored` state has matching `content.restore.requested` and `content.restored` audit events; tombstones and audit chains survive restore.
    - The active and tombstone snapshots verify, and their restores re-verify the written data.
 5. **Reverse path and recovery.** A native-to-Sanity reverse migration passes on the disposable dataset with zero divergence in active records, assets, and the reverse deletion ledger. R2 is recorded at **RPO 0 committed native writes and RTO 4 hours**; R3 at **RPO 15 minutes and RTO 4 hours**; the Rollback Authority signs both. A JSONL-only restore is not a Sanity rollback proof.
-6. **Contract and isolation.** P-118 validates all 51 operations against native seeded data; every route has auth and tenant-refusal coverage; soft-deleted reads return 404 and purged reads return 410; two-tenant isolation passes for collections, relations, queries, admin, context, and tombstones; P-121 passes on the native path.
+6. **Contract and isolation.** P-118 validates all 61 operations against native seeded data; every route has auth and tenant-refusal coverage; soft-deleted reads return 404 and purged reads return 410; two-tenant isolation passes for collections, relations, queries, admin, context, and tombstones; P-121 passes on the native path.
 7. **Operational evidence.** At least 7 consecutive days of read shadow and 14 consecutive days of real native writes, with zero unresolved divergence and no open Sev-1/Sev-2 data-integrity incident. If no real use occurs, the condition is not met.
 8. **Backup and audit.** A backup/restore drill preserves decisions, approvals, authorization/execution audits, tombstones, and hash chains; the native backup cadence supports the R3 target; retention and disaster recovery are documented; a failed audit write still aborts the mutation.
 9. **Adapter and governance.** The Sanity adapter is read-only by default, write-back is disabled, no required build/CI/runtime path imports Sanity, and the optional adapter's read path is tested. `native-capabilities.json` is version-bumped, `providers[].sanity.status` is `optional`, the R1 disposition is updated, a dated evidence record is linked, and the Rollback Authority signs off. Demotion lands after the replacement proof, not in the replacement PR.

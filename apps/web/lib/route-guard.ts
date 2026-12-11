@@ -45,6 +45,7 @@ export type WebRoute =
   | 'actions/tools'
   | 'memory/read' | 'memory/write' | 'memory/review'
   | 'entities'
+  | 'content'
   | 'monitoring/workflows' | 'monitoring/traces'
   | 'agents/catalog' | 'agents/definitions' | 'agents/drafts' | 'agents/drafts/submit' | 'agents/review' | 'agents/publish' | 'agents/rollback'
   | 'workflows/validate' | 'workflows/simulate' | 'workflows/run' | 'workflows/diff'
@@ -78,6 +79,9 @@ export const WEB_ROUTE_ACCESS: Readonly<Record<WebRoute, { permissions: readonly
   'agents/run': { permissions: Object.freeze<Permission[]>(['decision:read']), rateLimit: 'model' },
   // The entity directory uses the same company-read boundary as Ask mode.
   entities: { permissions: Object.freeze<Permission[]>(['decision:read']) },
+  // Native content administration is tenant authority, not kernel authority.
+  // The route guard checks it before any record is read or written.
+  content: { permissions: Object.freeze<Permission[]>(['tenant:admin']) },
   'dashboard/overview': { permissions: Object.freeze<Permission[]>(['decision:read']) },
   'dashboard/finance': { permissions: Object.freeze<Permission[]>(['finance:read']) },
   'monitoring/workflows': { permissions: Object.freeze<Permission[]>(['workflow:read']) },

@@ -35,6 +35,8 @@ export interface PageRequest {
   cursor?: string
   /** 1..100; a caller cannot raise the server maximum. */
   limit: number
+  /** Admin listings may include soft-deleted rows; normal reads never do. */
+  includeDeleted?: boolean
 }
 
 export interface WriteOptions {
@@ -452,7 +454,7 @@ export class BaseRepository<T extends ContentRecord> {
     const after = decodeCursor(page?.cursor, tenant)
     const rows = this.store
       .rows(this.table)
-      .filter((row) => row.tenant_id === tenant && typeof row.deleted_at !== 'string')
+      .filter((row) => row.tenant_id === tenant && (page.includeDeleted === true || typeof row.deleted_at !== 'string'))
       .sort((left, right) => String(left.id).localeCompare(String(right.id)))
     const start = after === null ? 0 : rows.findIndex((row) => String(row.id) > after)
     const from = start === -1 ? rows.length : start

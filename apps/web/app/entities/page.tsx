@@ -45,7 +45,7 @@ export default function EntitiesPage() {
   const [needsSignIn, setNeedsSignIn] = useState(false)
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([])
   // `native` means the Quicksilver host served this directory; `sanity` is the
-  // labelled legacy path. Editing has no native route yet and stays Sanity-only.
+  // labelled legacy path. Editing lives on the native Content page.
   const [source, setSource] = useState<'sanity' | 'native' | null>(null)
 
   useEffect(() => {
@@ -87,14 +87,14 @@ export default function EntitiesPage() {
   return (
     <main className="app-main">
       <div className="qs-page-heading">
-        <div><p className="qs-eyebrow">Company workspace</p><h1>Company data</h1><p>Browse your people, agents, teams, and capabilities. Editing and Studio links remain on the Sanity-backed path.</p></div>
-        <a className="qs-action-primary" href="/studio">Manage records in Studio <span aria-hidden="true">↗</span></a>
+        <div><p className="qs-eyebrow">Company workspace</p><h1>Company data</h1><p>Browse your people, agents, teams, and capabilities. Edit content records in the native Content workspace.</p></div>
+        <a className="qs-action-primary" href="/content">Manage content records</a>
       </div>
 
       {source && (
         <p className="qs-helper" role="status" data-source={source}>
           {source === 'native'
-            ? 'Directory and capabilities read from the native Quicksilver host. Record editing, Studio and creation remain Sanity-only and are not offered here.'
+            ? 'Directory and capabilities read from the native Quicksilver host. Content records are edited in the native Content workspace.'
             : 'Reading from Sanity: QUICKSILVER_NATIVE_API_URL and QUICKSILVER_NATIVE_ASSERTION_KEY are not configured on the console.'}
         </p>
       )}
@@ -117,7 +117,7 @@ export default function EntitiesPage() {
                 <p className="qs-helper mt-2">{[entity.department, entity.reportsTo?.name ? `Reports to ${entity.reportsTo.name}` : null].filter(Boolean).join(' · ') || 'No team or reporting relationship recorded'}</p>
                 {(entity.capabilities?.length ?? 0) > 0 && <p className="qs-helper mt-2">Capabilities: {entity.capabilities!.map(({ name }) => name).join(', ')}</p>}
                 <p className="qs-helper mt-2">{[entity.availability, entity.costProfile ? `Cost ${entity.costProfile}` : null, entity.riskProfile != null ? `Risk ${entity.riskProfile}/5` : null].filter(Boolean).join(' · ') || 'No operating profile recorded'}</p>
-                <a className="qs-action-secondary mt-4" href={`/studio?intent=edit&id=${encodeURIComponent(entity.id)}&type=entity&path=name`}>Open record in Studio <span aria-hidden="true">↗</span></a>
+                <a className="qs-action-secondary mt-4" href="/content">Manage content records</a>
               </li>
             ))}
           </ul>

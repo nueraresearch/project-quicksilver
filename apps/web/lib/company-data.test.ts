@@ -19,8 +19,11 @@ test('company directory is discoverable, read-only, and exposes relationships', 
   assert.match(route, /companyModelReads/)
   assert.match(reads, /getSanityClient\('read'\)/)
   assert.doesNotMatch(route + directory + reads, /getSanityClient\('write'\)|\.create\(|\.patch\(/)
-  assert.match(page, /href="\/studio"/)
-  assert.match(page, /intent=edit&id=/)
+  assert.match(page, /href="\/content"/)
+  assert.match(page, /Manage content records/)
+  assert.equal(mayCarryConsoleToken('/api/content'), true)
+  assert.equal(mayCarryConsoleToken('/api/content/qs_policies'), true)
+  assert.equal(mayCarryConsoleToken('https://example.com/api/content'), false)
 })
 
 test('company directory console token is limited to its exact same-origin API path', () => {
