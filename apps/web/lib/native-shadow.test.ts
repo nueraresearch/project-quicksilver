@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import { createNativeHost } from '@quicksilver/strapi-plugin-quicksilver/host/server.ts'
+import { digestToken } from '@quicksilver/strapi-plugin-quicksilver/host/config.ts'
+import {
+  ShadowAdminRefusal,
+  nativeShadowStoreDir,
+  shadowCreate,
+  shadowGet,
+  shadowOverview,
+  shadowUpdateOverlay,
+} from './native-shadow.ts'
+
+const caller = { principalId: 'entity-shadow-reviewer', principalKind: 'human' as const }
+const source = {
+  intentId: 'intent-web-shadow',
+  department: 'operations',
+  description: 'Move the maintenance window to Friday.',
+  kernel: { recommendation: 'request-approval', riskLevel: 2 },
+}
+
+test('the web shadow client writes only the overlay and refuses stale or source fields', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'qs-shadow-web-'))
+  const env = { QUICKSILVER_NATIVE_SHADOW_STORE_DIR: root, QUICKSILVER_TENANT_ID: 'tenant-a' }
+  try {
+    assert.equal(nativeShadowStoreDir(env), root)
+    const empty = await shadowOverview(caller, env)
+    assert.equal(empty.source, 'native-local')
+    assert.deepEqual(empty.records, [])
+
+    const created = await shadowCreate(caller, source, 'shadow-web-1', env)
+    assert.equal(created.id, 'shadow-web-1')
+    assert.equal(created.revision, 0)
+
+    // The HTTP body is not narrowed to overlay keys: the store must refuse a
+    // source field even when the TypeScript caller sends one.
+    const sourceWrite = { department: 'finance' } as unknown as { verdict?: string | null }
+    await assert.rejects(
+      () => shadowUpdateOverlay(caller, 'shadow-web-1', sourceWrite, 0, env),
+      (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 400,
+    )
+    const judged = await shadowUpdateOverlay(caller, 'shadow-web-1', { verdict: 'accepted', note: 'Proceed.' }, 0, env)
+    assert.equal(judged.verdict, 'accepted')
+    assert.equal(judged.revision, 1)
+    assert.equal(judged.description, source.description)
+
+    await assert.rejects(
+      () => shadowUpdateOverlay(caller, 'shadow-web-1', { verdict: 'rejected' }, 0, env),
+      (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 409,
+    )
+
+    const tenantB = { ...env, QUICKSILVER_TENANT_ID: 'tenant-b' }
+    assert.deepEqual((await shadowOverview(caller, tenantB)).records, [])
+    await assert.rejects(
+      () => shadowGet(caller, 'shadow-web-1', tenantB),
+      (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 404,
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a service caller and the Sanity read source are refused', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'qs-shadow-refuse-'))
+  const env = { QUICKSILVER_NATIVE_SHADOW_STORE_DIR: root, QUICKSILVER_TENANT_ID: 'tenant-a' }
+  try {
+    await assert.rejects(
+      () => shadowOverview({ principalId: 'entity-service', principalKind: 'service' }, env),
+      (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 403,
+    )
+    await assert.rejects(
+      () => shadowOverview(caller, { ...env, QUICKSILVER_READ_SOURCE: 'sanity' }),
+      (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 503 && error.code === 'sanity-shadow-not-native',
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the web shadow client uses the native host when one is configured', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'qs-shadow-host-'))
+  const token = `shadow-web-host-${'k'.repeat(24)}`
+  const assertionKey = `shadow-web-assertion-${'z'.repeat(24)}`
+  const host = createNativeHost({
+    config: {
+      dataDir: root,
+      assertionKey,
+      tokens: [{ digest: digestToken(token), tenantId: 'tenant-a', principalId: 'entity-shadow-host', human: true }],
+    },
+  })
+  try {
+    const { url } = await host.listen(0, '127.0.0.1')
+    const env = {
+      QUICKSILVER_NATIVE_API_URL: url,
+      QUICKSILVER_NATIVE_ASSERTION_KEY: assertionKey,
+      QUICKSILVER_TENANT_ID: 'tenant-a',
+    }
+    const overview = await shadowOverview(caller, env)
+    assert.equal(overview.source, 'native')
+    const created = await shadowCreate(caller, source, 'shadow-host-1', env)
+    assert.equal(created.id, 'shadow-host-1')
+    const updated = await shadowUpdateOverlay(caller, 'shadow-host-1', { verdict: 'modified' }, 0, env)
+    assert.equal(updated.verdict, 'modified')
+    assert.equal((await shadowGet(caller, 'shadow-host-1', env)).kernel.riskLevel, 2)
+  } finally {
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})

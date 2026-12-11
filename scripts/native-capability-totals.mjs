@@ -8,8 +8,8 @@
  * Only the documented sentence shape is read, because a bare pair of numbers is
  * not a totals claim:
  *
- *   - **23 core capabilities:** 2 native, 6 partial, 15 absent.
- *   - **14 content capabilities:** 1 native, 5 partial, 8 absent.
+ *   - **24 core capabilities:** 2 native, 6 partial, 16 absent.
+ *   - **15 content capabilities:** 1 native, 5 partial, 9 absent.
  *
  * A doc set that quotes nothing fails rather than passing over nothing: an empty
  * scan would report agreement with a matrix it never read.
@@ -22,7 +22,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { createReport, labelWithin, listDocs, loadMatrix, parseTargets } from './native-capability-docs.mjs'
 
-/** `**23 core capabilities:** 2 native, 6 partial, 15 absent.` */
+/** `**24 core capabilities:** 2 native, 6 partial, 16 absent.` */
 const QUOTED_TOTALS =
   /(?:\*\*)?(\d+)\s+(core|content)\s+capabilities:\*{0,2}\s*(\d+)\s+native,\s*(\d+)\s+partial,\s*(\d+)\s+absent/gi
 

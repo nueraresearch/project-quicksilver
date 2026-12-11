@@ -23,18 +23,18 @@ These are constraints, not stage objectives.
 
 The executable gate currently exits **1**:
 
-- **23 core capabilities:** 6 native, 6 partial, 11 absent.
-- **14 content capabilities:** 5 native, 5 partial, 4 absent.
+- **24 core capabilities:** 7 native, 6 partial, 11 absent.
+- **15 content capabilities:** 6 native, 5 partial, 4 absent.
 - Sanity is still `required`; the Strapi chassis is an optional, non-runtime-registered scaffold and is not the C1 chassis (decided 2026-11-19: direct native repositories, [C0 packet §3](native-cms-c0-unblock-packet.md#3-decision-2--persistence-adapterchassis)).
 - The current Sanity Studio defines **36 schema types**.
 - **56 route files / 61 operations**, matching the 61 operations declared in `docs/api/openapi.json`. The invocation harness enumerates all 61 with **0 unimportable** modules, validates **36 of 61** against the declared response schema, and leaves **25 of 61** not successful: the 15 pre-existing refusals plus the 10 native content-admin operations, which answer 403 because the shared schema fixture does not hold `tenant:admin`. Those 10 are covered by `quicksilver/host/content-admin.test.ts` and `apps/web/lib/native-content-admin.test.ts`. Measured with `QS_SCHEMA_REPORT=1` against `apps/web/lib/api-response-schema.test.ts`.
 - The older **42 of 46** figure is the pre-operator credential-baseline snapshot at `3f7261c` (45 route files / 46 operations), not a second inventory: PR #120 added three operator route files and five operations. See [C0's reconciliation](native-cms-c0-inventory.md#the-46-importable-handlers-figure).
 - The export rehearsal proves export-to-export parity, snapshot integrity, and JSONL restore. The native-corpus rehearsal (`npm run native:rehearsal`) imports 58 records across 14 ontology and operator domains through the native stores on a clean root, with per-domain counts and SHA-256 content digests (total `1064bb4b64b9d575c02a9b47dd74135cc03aec693ac724889ce065fa449ed9b6`), and proves a second import is identical, a second tenant is isolated and the path has no Sanity client or GROQ. It has **not** run against a real Sanity export, does not handle assets or tombstones, does not prove a deployed restart/restore, and has no owner sign-off.
-- **Two matrix rows flipped in this block:** `content.seed-fixtures` and `content.studio-admin` moved to `native`. The seed, demo reset, history reset and demo decision seeding write the native store by default, and the native Content workspace creates, edits, publishes, archives, soft-deletes, restores and shows revision history through the tenant-scoped C1 store. Sanity is reachable only behind `QUICKSILVER_DECISION_SOURCE=sanity`. The totals are 6 native, 6 partial and 11 absent of 23 core rows.
+- **Two matrix rows flipped in this block:** `content.seed-fixtures` and `content.studio-admin` moved to `native`. The seed, demo reset, history reset and demo decision seeding write the native store by default, and the native Content workspace creates, edits, publishes, archives, soft-deletes, restores and shows revision history through the tenant-scoped C1 store. Sanity is reachable only behind `QUICKSILVER_DECISION_SOURCE=sanity`. The totals were 6 native, 6 partial and 11 absent of 23 core rows at that point. The later host-shadow row (`content.host-shadow`) is native, so the current totals are 7 native, 6 partial and 11 absent of 24 core rows.
 
 No cutover is authorized from this baseline.
 
-### 2.1 Current blocking rows (17 of 23 core)
+### 2.1 Current blocking rows (17 of 24 core)
 
 Every row below is a blocker in `docs/platform/native-capabilities.json`; the
 full gap text lives there.

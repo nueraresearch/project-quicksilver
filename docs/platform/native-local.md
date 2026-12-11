@@ -93,8 +93,8 @@ capability and its gap printed; `2` the matrix itself is missing, empty,
 malformed, references a missing evidence path, or claims `native` without a
 test as evidence. A blocked gate is the expected state today: local BYO-model
 planning, the native decision store, the agent catalog, native workflow
-publication, native seed fixtures and native content administration are the
-native core rows, the ontology scaffold, tenant-scoped query contracts, API
+publication, native seed fixtures, native content administration and the native
+host shadow store are the native core rows, the ontology scaffold, tenant-scoped query contracts, API
 response contracts, tenant isolation, SMTP submission and the migration
 rehearsal harness are partial, and chat/inbox history, context retrieval,
 backup/restore, credential-free startup, local identity, model provisioning,
@@ -130,7 +130,7 @@ seed contained no operator rows; it exists so every migrated store is exercised.
 npm run native:rehearsal -- --root data/rehearsal
 ```
 
-Recorded on an empty root (`core 6 native, 6 partial, 11 absent` matrix):
+Recorded on an empty root (`core 7 native, 6 partial, 11 absent` matrix):
 
 | Domain | Records | Content digest (SHA-256) |
 |---|---:|---|

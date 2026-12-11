@@ -41,7 +41,7 @@ const runDoc = (file, matrix = matrixPath) => run('--docs', file, '--matrix', ma
 test('the committed sentence names every core row in its matrix group', () => {
   const result = run()
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /capability enumeration: \d+ sentence\(s\) name all 23 core rows/)
+  assert.match(result.stdout, /capability enumeration: \d+ sentence\(s\) name all 24 core rows/)
 })
 
 test('the unchanged fixture passes while a row that changed status fails', () => {

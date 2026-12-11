@@ -39,6 +39,7 @@ const NAMED = [
   { phrase: 'native workflow publication', ids: ['content.workflow-publication'] },
   { phrase: 'native seed fixtures', ids: ['content.seed-fixtures'] },
   { phrase: 'native content administration', ids: ['content.studio-admin'] },
+  { phrase: 'the native host shadow store', ids: ['content.host-shadow'] },
   { phrase: 'the ontology scaffold', ids: ['content.ontology'] },
   { phrase: 'tenant-scoped query contracts', ids: ['content.query.tenant'] },
   { phrase: 'API response contracts', ids: ['content.api-response-contract'] },

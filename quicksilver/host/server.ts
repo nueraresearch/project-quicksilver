@@ -30,6 +30,7 @@ import {
   type HostOperatorStore,
 } from './operator-store.ts'
 import { createHostContentStore, type HostContentStore } from './content-store.ts'
+import { createHostShadowStore, type HostShadowStore } from './shadow-store.ts'
 import {
   getCapabilityGraph,
   getDecisionHistory,
@@ -57,6 +58,8 @@ export interface NativeHostOptions {
   operatorStore?: HostOperatorStore
   /** Defaults to the same C1 root as the operator store. */
   contentStore?: HostContentStore
+  /** Defaults to the same C1 root as the operator store. */
+  shadowStore?: HostShadowStore
   /** Overrides where the default C1 operator store is opened. */
   operatorDataDir?: string
 }
@@ -199,6 +202,8 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
     options.operatorStore ?? createHostOperatorStore(options.operatorDataDir ?? config.operatorDataDir ?? config.dataDir)
   const contentStore: HostContentStore =
     options.contentStore ?? createHostContentStore(options.operatorDataDir ?? config.operatorDataDir ?? config.dataDir)
+  const shadowStore: HostShadowStore =
+    options.shadowStore ?? createHostShadowStore(options.operatorDataDir ?? config.operatorDataDir ?? config.dataDir)
   const contentTypes = registerPluginContentTypes()
   const sections = contentSections()
   const maxBodyBytes = config.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
@@ -301,6 +306,51 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
     if (segments.length === 2 && segments[1] === 'content-types') {
       if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
       return send(response, 200, { plugin: 'quicksilver', contentTypes, sections, excludedStores: EXCLUDED_CONTENT_STORES })
+    }
+
+    // The native host shadow store: tenant-scoped source records with a
+    // human-owned overlay. Source fields are read-only; the overlay is
+    // revision-checked. Only a verified human may use it.
+    if (segments[1] === 'shadow') {
+      if (!principal.human) {
+        return fail(response, 403, 'unauthorized', 'Only a verified human principal may use the host shadow store.')
+      }
+      if (segments.length === 2) {
+        if (request.method === 'GET') {
+          return send(response, 200, { records: await shadowStore.list(scope.tenantId), source: 'native' })
+        }
+        if (request.method === 'POST') {
+          const body = await readJson(request, maxBodyBytes)
+          if (!isPlainObject(body) || !isPlainObject(body.fields)) {
+            refuse('invalid-input', 'A shadow create body is required: { fields, id? }.')
+          }
+          if (body.id !== undefined && typeof body.id !== 'string') refuse('invalid-input', 'id must be a string when given.')
+          return send(response, 201, {
+            record: await shadowStore.create(
+              scope.tenantId,
+              body.fields,
+              principal.principalId,
+              typeof body.id === 'string' ? body.id : undefined,
+            ),
+          })
+        }
+        return methodNotAllowed(response, ['GET', 'POST'])
+      }
+      if (segments.length === 3) {
+        const id = segments[2] ?? ''
+        if (request.method === 'GET') {
+          return send(response, 200, { record: await shadowStore.get(scope.tenantId, id) })
+        }
+        if (request.method === 'POST') {
+          const body = await readJson(request, maxBodyBytes)
+          if (!isPlainObject(body)) refuse('invalid-input', 'A shadow overlay body must be an object.')
+          return send(response, 200, {
+            record: await shadowStore.updateOverlay(scope.tenantId, id, body, principal.principalId),
+          })
+        }
+        return methodNotAllowed(response, ['GET', 'POST'])
+      }
+      return fail(response, 404, 'not-found', 'Unknown shadow route.')
     }
 
     // The native content administration surface: list, read, create, edit,
