@@ -217,6 +217,31 @@ function auditTrail(record: OntologyRecord): AuditEntry[] {
   return audit.filter(isPlainObject).map((entry) => entry as unknown as AuditEntry)
 }
 
+export interface RecordedDeviation {
+  at?: string
+  note?: string
+  evidenceId?: string
+}
+
+/**
+ * The last observation that recorded a deviation, if any. Adapters that can
+ * propose a rollback read this instead of asserting a deviation themselves: a
+ * rollback is only allowed after the outcome was observed moving the wrong way.
+ */
+export function recordedDeviation(record: OntologyRecord): RecordedDeviation | undefined {
+  const observations = Array.isArray(record.fields.observations) ? record.fields.observations.filter(isPlainObject) : []
+  for (let index = observations.length - 1; index >= 0; index--) {
+    const entry = observations[index]!
+    if (entry.deviation !== true) continue
+    return {
+      ...(typeof entry.at === 'string' ? { at: entry.at } : {}),
+      ...(typeof entry.note === 'string' ? { note: entry.note } : {}),
+      ...(typeof entry.evidenceId === 'string' ? { evidenceId: entry.evidenceId } : {}),
+    }
+  }
+  return undefined
+}
+
 export class DecisionLifecycle {
   private readonly repository: OntologyRepository
   private readonly authorize: AuthorizeFn

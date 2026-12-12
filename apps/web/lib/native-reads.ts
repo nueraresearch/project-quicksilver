@@ -1,20 +1,17 @@
 /**
- * Reading the native Quicksilver host into the console's own view shapes.
+ * Mapping native records into the console's view shapes.
  *
- * Everything here reads the host's authorized HTTP API. Nothing imports the
- * Sanity client or the host's file store: the console is a client of the host,
- * exactly as it used to be a client of Sanity.
+ * The host path reads its authorized HTTP API and the in-process path passes
+ * the same repository records through these same mappers. Nothing imports the
+ * Sanity client or the host's file store.
  *
- * Fields native decision records do not carry (policy snapshot, action
- * fingerprint, risk arithmetic, kernel explanation, evidence titles, process
- * history) are null here and labelled in the UI. They are the remaining
- * Sanity-only surface for decision detail, not values to invent.
+ * A field a record does not carry is null and labelled in the UI; it is never
+ * invented.
  */
 import { nativeGet, type NativeHostSettings } from './native-host.ts'
 import { decisionActionFingerprint } from './decision-fingerprint.ts'
 import { capRows } from './list-bounds.ts'
-import { ENTITY_DIRECTORY_LIMIT } from './entity-directory.ts'
-import type { CapabilityRow, Company, DecisionDetail, DecisionList, DecisionRow, EntityRow } from './company-model.ts'
+import { ENTITY_DIRECTORY_LIMIT, type CapabilityRow, type Company, type DecisionDetail, type DecisionList, type DecisionRow, type EntityRow } from './company-model.ts'
 
 export const NATIVE_SOURCE = 'native' as const
 
@@ -44,6 +41,14 @@ function recordId(record: unknown): string {
 function listRecords(body: unknown): unknown[] {
   const records = asRecord(body).records
   return Array.isArray(records) ? records : []
+}
+
+/** True when a native observation recorded a deviation; null when no observation exists. */
+function observedDeviation(fields: Json): boolean | null {
+  const observations = Array.isArray(fields.observations) ? fields.observations : []
+  if (observations.some((entry) => asRecord(entry).deviation === true)) return true
+  if (fields.deviation !== undefined) return fields.deviation === true
+  return observations.length > 0 ? false : null
 }
 
 const STATUSES_NEEDING_APPROVAL = ['awaiting-approval', 'proposed', 'rollback-proposed']
@@ -113,7 +118,7 @@ export function toDecisionDetail(record: unknown, viewerId: string, soleOperator
     createdAt: text(outer.createdAt),
     executedAt: text(fields.executedAt),
     kind: text(fields.kind),
-    observedDeviation: fields.deviation ?? null,
+    observedDeviation: observedDeviation(fields),
     policyChecks: Array.isArray(snapshot.checks) ? snapshot.checks : null,
     policyResolutions: Array.isArray(snapshot.resolutions) ? snapshot.resolutions : null,
     evidenceTitles: null,
@@ -201,15 +206,16 @@ export async function loadNativeCompany(host: NativeHostSettings, fetcher: Fetch
   const entities = entityRecords.map((record): EntityRow => {
     const fields = recordFields(record)
     const reportsTo = text(fields.reportsTo)
-    const department = idList(fields.departments)[0]
+    const departmentId = idList(fields.departments)[0] ?? text(fields.department)
+    const risk = fields.riskProfile
     return {
       id: recordId(record),
       name: text(fields.name) ?? recordId(record),
       entityType: text(fields.kind) ?? 'unknown',
-      availability: null,
-      riskProfile: null,
-      costProfile: null,
-      department: department === undefined ? null : departments.get(department) ?? null,
+      availability: text(fields.availability),
+      riskProfile: typeof risk === 'number' && Number.isFinite(risk) ? risk : null,
+      costProfile: text(fields.costProfile),
+      department: departmentId === null ? null : departments.get(departmentId) ?? departmentId,
       reportsTo: reportsTo === null ? null : { id: reportsTo, name: entityNames.get(reportsTo) ?? reportsTo },
       capabilities: idList(fields.capabilities).map((id) => ({ id, name: capabilityNames.get(id) ?? id })),
     }

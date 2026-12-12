@@ -3,11 +3,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   CAPABILITIES_QUERY,
-  ENTITY_QUERY,
   POLICIES_QUERY,
   authorize,
   capabilityFromSanity,
-  entityFromSanity,
   policyFromSanity,
   policyScopesToFetch,
   scopesWithAncestors,
@@ -16,14 +14,13 @@ import {
 import type { SanityCapabilityDocument, SanityPolicyDocument } from './index.ts'
 
 test('Queries are parameterized and project the M7 fields', () => {
-  for (const q of [CAPABILITIES_QUERY, ENTITY_QUERY, POLICIES_QUERY]) assert.doesNotMatch(q, /\$\{/)
+  for (const q of [CAPABILITIES_QUERY, POLICIES_QUERY]) assert.doesNotMatch(q, /\$\{/)
   for (const p of ['$ids', '$scopes', '$actorId']) assert.ok(POLICIES_QUERY.includes(p), p)
   assert.match(POLICIES_QUERY, /lineageId in \*\[_type == "policy"/, 'lineage siblings are fetched')
   assert.match(POLICIES_QUERY, /version, lineageId \}$/)
   for (const f of ['"inheritsIds": inherits[]._ref', '"requiresIds": requires[]._ref', '"conflictsWithIds": conflictsWith[]._ref', 'riskMultiplier']) {
     assert.ok(CAPABILITIES_QUERY.includes(f), f)
   }
-  assert.ok(ENTITY_QUERY.includes('$id'))
 })
 
 test('Scopes to fetch: each scope plus every ancestor, exact scopes always kept', () => {
@@ -71,7 +68,6 @@ test('Policy and entity mapping: legacy documents map exactly as before; version
   assert.equal(v.version, 2)
   assert.equal(v.lineageId, 'refund-limit')
   assert.equal(policyFromSanity({ ...legacy, lineageId: '  ' }).lineageId, undefined)
-  assert.deepEqual(entityFromSanity({ _id: 'e', name: 'E', entityType: 'agent', capabilityIds: null }), { id: 'e', name: 'E', entityType: 'agent', capabilityIds: [] })
 })
 
 test('End to end from documents: ancestor-scope policy, lineage sibling, requirements and the snapshot ids', () => {
@@ -91,7 +87,7 @@ test('End to end from documents: ancestor-scope policy, lineage sibling, require
   assert.deepEqual(policyScopesToFetch('pay', capabilities), ['finance', 'finance.payments'])
   const run = (held: string[]) => authorize({
     action: { description: 'Pay', actorId: 'agent', capabilityId: 'pay', applicablePolicyIds: [], evidenceIds: ['ev'], reversible: true, operationalImpact: 0, uncertainty: 0 },
-    actor: entityFromSanity({ _id: 'agent', name: 'Agent', entityType: 'agent', capabilityIds: held }),
+    actor: { id: 'agent', name: 'Agent', entityType: 'agent', capabilityIds: held },
     capabilities,
     policies: docs.map(policyFromSanity),
     evidence: [{ id: 'ev', title: 'E', confidence: 0.9 }],

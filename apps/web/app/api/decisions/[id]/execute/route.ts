@@ -36,6 +36,7 @@ import { getSanityClient } from '@/lib/sanity-client'
 import { authorizeDecisionRoute, currentPolicySnapshotVersion, evaluateDecisionExecutionGate, type DecisionApprovalRecord } from '@/lib/nqc-approval'
 import { takeWebRateLimit } from '@/lib/route-guard'
 import { decisionStorageSource, executeNativeDecision, openNativeDecisionDomain } from '@/lib/native-decision-store'
+import { nativeEntityKind } from '@/lib/native-entity-store'
 import { nativeDecisionRefusal } from '@/lib/native-decision-http'
 import { z } from 'zod'
 import { authorizeTransition } from '@quicksilver/kernel'
@@ -239,11 +240,12 @@ export async function POST(
     const { approvalRequired, actionFingerprint } = executionGate
     const approval = decision.approvalRecord
     if (approvalRequired) {
-      const supervisor = await client.fetch<{ _id: string; entityType: string } | null>(
-        '*[_type == "entity" && _id == $id][0]{ _id, entityType }',
-        { id: approval!.supervisorId },
-      )
-      if (supervisor?.entityType !== 'human') {
+      const supervisorId = approval?.supervisorId
+      if (typeof supervisorId !== 'string' || supervisorId.trim() === '') {
+        return NextResponse.json({ error: 'The recorded approver is no longer an active human entity.', code: 'conflict' }, { status: 409 })
+      }
+      const supervisorKind = await nativeEntityKind({ principalId: supervisorId }, supervisorId)
+      if (supervisorKind !== 'human') {
         return NextResponse.json({ error: 'The recorded approver is no longer an active human entity.', code: 'conflict' }, { status: 409 })
       }
       const currentPolicies = await client.fetch<Array<{ _id: string; approvalRequirementIds?: string[] }>>(

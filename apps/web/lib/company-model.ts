@@ -1,11 +1,13 @@
 /**
  * The console's backend-neutral company-model views.
  *
- * One shape for both read sources. The Sanity adapter and the native adapter
- * fill the same fields, and a conformance test runs both. Anything a source
- * genuinely cannot serve is null (or absent) and labelled in the UI — never
- * synthesized from an id or copied from another source.
+ * One shape for both native transports: the host API and the in-process tenant
+ * repository. A field a record does not carry is null (or absent) and labelled
+ * in the UI — never synthesized from an id or copied from another record.
  */
+
+/** The directory is bounded: the first 500 entities by name are served. */
+export const ENTITY_DIRECTORY_LIMIT = 500
 
 export type ReadSourceName = 'native' | 'sanity'
 
@@ -42,10 +44,10 @@ export interface DecisionList {
 }
 
 /**
- * One decision in full. The fields native records do not carry yet (policy
- * snapshot, action fingerprint, risk arithmetic, kernel explanation, evidence
- * titles, process history) are absent or null for the native source and
- * labelled as Sanity-only in the detail view.
+ * One decision in full. The stored native record supplies the policy snapshot,
+ * approval fingerprint, process history and execution audit; fields it does not
+ * carry (the kernel explanation and evidence titles) are null and labelled in
+ * the detail view.
  */
 export interface DecisionDetail {
   id: string

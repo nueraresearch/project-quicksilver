@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-11",
+  "updated": "2026-12-12",
   "gate": "default-backend removal gate",
   "providers": [
     {
@@ -89,7 +89,24 @@
         "quicksilver/host/kernel-authorize.ts"
       ],
       "gaps": "",
-      "r1": "Native is the default store for decision list/detail/action/execute/audit/rollback, with policy snapshots, process definitions, approval and execution fingerprints, append-only audit and rollback. Sanity remains only an explicit non-default adapter (QUICKSILVER_DECISION_SOURCE=sanity or QUICKSILVER_READ_SOURCE=sanity). Existing Sanity decision records have not been migrated into the native store; that is content.migration-rehearsal."
+      "r1": "Native is the default store for decision list/detail/action/execute/observe/resume/audit/rollback, with policy snapshots, process definitions, approval and execution fingerprints, append-only audit and rollback. Observe records the newest native metric and the decision's own evidence as an observation, with a deviation as its own audit event; a rollback refuses until an observation recorded a deviation. Resume re-runs the kernel on the stored proposal and auto-approves only an execute-autonomously answer. Sanity remains only an explicit non-default adapter (QUICKSILVER_DECISION_SOURCE=sanity or QUICKSILVER_READ_SOURCE=sanity) and has no observe or resume adapter. Existing Sanity decision records have not been migrated into the native store; that is content.migration-rehearsal."
+    },
+    {
+      "id": "content.entity-directory",
+      "provider": "sanity",
+      "feature": "Entity directory: people, organizations, departments and their relations",
+      "core": true,
+      "native": "native",
+      "externalRequired": false,
+      "evidence": [
+        "quicksilver/engine/entityDirectory.ts",
+        "quicksilver/engine/entityDirectory.test.ts",
+        "apps/web/lib/native-entity-store.ts",
+        "apps/web/lib/native-entity-store.test.ts",
+        "quicksilver/host/host.test.ts"
+      ],
+      "gaps": "Entities are read and written through the tenant repository with strict validation: an unknown kind, an unknown field, a duplicate id, a missing id on update and a dangling capability, department or reports-to relation are refused before anything is persisted, and every create or update appends an audit event. The console's directory, the decision detail adapters and the planner's actor read use the native store; the Sanity entity adapter is retired and a Sanity read source is refused with 503. Studio smoke tooling and the MCP verification script still count or sample Sanity entity documents; that is Studio/seeding replacement, not the served directory.",
+      "r1": "Native is the only served entity directory; retire the remaining Studio and MCP tooling queries in the Studio/seeding block."
     },
     {
       "id": "content.agent-catalog",
@@ -121,18 +138,38 @@
       "r1": "Native is the default; retire the mock-harness shim when the response-contract suite can run without it."
     },
     {
+      "id": "content.operator-reads",
+      "provider": "sanity",
+      "feature": "Operator queue, calendar, reviews, dashboard and inbox read models",
+      "core": true,
+      "native": "native",
+      "externalRequired": false,
+      "evidence": [
+        "apps/web/lib/operator-reads.ts",
+        "apps/web/lib/native-operator-store.ts",
+        "apps/web/lib/native-operator-reads.test.ts",
+        "apps/web/lib/native-operator-host.test.ts",
+        "quicksilver/host/operator-shadow.test.ts"
+      ],
+      "gaps": "The queue, calendar, reviews, dashboard overview and inbox attention list read native decisions, entities and the C1 operator records (commitments, scheduled items, reviews, metrics, experiments). With a native host configured every read goes through its authorized API; with none, the console opens the same tenant repository in process. A scheduled item or review write is validated, tenant-scoped and recorded with the acting principal. The Sanity operator adapter is deleted; naming QUICKSILVER_READ_SOURCE=sanity answers 503 sanity-read-retired, and the route tests prove none of the five routes imports the Sanity client.",
+      "r1": "Native is the only served operator read path; the finance ledger rollup still reads Sanity and is not part of these read models."
+    },
+    {
       "id": "content.chat-inbox",
       "provider": "sanity",
       "feature": "Chat history and inbox items",
       "core": true,
-      "native": "absent",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
-        "apps/web/lib/chat-store.ts",
+        "apps/web/lib/chat-history-store.ts",
+        "apps/web/lib/chat-history-store.test.ts",
+        "apps/web/app/api/chat/route.ts",
+        "apps/web/components/agent-chat-widget.tsx",
         "apps/web/lib/inbox-store.ts"
       ],
-      "gaps": "Chat and inbox reads and writes are Sanity-backed.",
-      "r1": "Keep Sanity until chat and inbox have native storage and retention rules."
+      "gaps": "Chat history is stored natively per tenant and principal, with the newest 20 turns kept for 30 days; a new conversation deletes them and the store survives a reload. No Sanity adapter remains. The inbox items, attention fingerprints and source statuses are native under content.operator-reads.",
+      "r1": "Native is the only chat history store; retention is 20 turns and 30 days."
     },
     {
       "id": "content.studio-admin",
@@ -249,7 +286,7 @@
       "evidence": [
         "apps/web/lib/api-response-schema.test.ts"
       ],
-      "gaps": "36 of 65 operations validate against a mocked empty store with 0 unimportable route modules; the remaining 29 are not successful (15 pre-existing refusals, 10 content-admin operations and 4 shadow operations that answer 403 because the fixture does not hold tenant:admin). Those 14 are covered by the host and web admin suites. The older \"42 of 46\" credential-baseline figure is the pre-operator snapshot at 3f7261c, when the tree had 45 route files and 46 operations.",
+      "gaps": "38 of 67 operations validate against a mocked empty store with 0 unimportable route modules; the remaining 29 are not successful (15 pre-existing refusals, 10 content-admin operations and 4 shadow operations that answer 403 because the fixture does not hold tenant:admin). Those 14 are covered by the host and web admin suites. The older \"42 of 46\" credential-baseline figure is the pre-operator snapshot at 3f7261c, when the tree had 45 route files and 46 operations.",
       "r1": "The contract stays partial until the unvalidated operations run against a real body."
     },
     {

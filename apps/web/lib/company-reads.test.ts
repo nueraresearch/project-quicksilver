@@ -1,19 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { SanityClient } from '@sanity/client'
 
-import type { CompanyModelReads } from './company-model.ts'
 import { companyModelReads } from './company-reads.ts'
 import { NativeHostError } from './native-host.ts'
 import { nativeCompanyReads } from './native-company-reads.ts'
 import { nativeHostFor, readSource } from './native-host.ts'
-import { sanityCompanyReads } from './sanity-company-reads.ts'
 
 /**
- * One suite, two sources. Every assertion below runs against the Sanity adapter
- * and the native adapter with the same logical record, so the two cannot drift
- * silently while pages move across. Source-specific fields are asserted
- * separately rather than normalized away.
+ * The company-model read seam has one entity source now: the native store.
+ * These cases prove the native adapter's row shapes, the 404 refusal, the
+ * half-configured-host refusal and the retired Sanity refusal.
  */
 
 const VIEWER = { id: 'entity-quality-lead' }
@@ -30,59 +26,6 @@ const counts = {
   rejected: 0,
   'rollback-proposed': 0,
   'rolled-back': 0,
-}
-
-function scriptedSanity(): { client: Pick<SanityClient, 'fetch'>; calls: string[] } {
-  const calls: string[] = []
-  const fetch = async (query: string): Promise<unknown> => {
-    calls.push(query)
-    if (query.includes('"total": count(*[_type == "entity"])')) {
-      return {
-        total: 1,
-        entities: [{
-          id: 'entity-engineering-agent',
-          name: 'Engineering Agent',
-          entityType: 'agent',
-          department: 'Engineering',
-          reportsTo: null,
-          capabilities: [{ id: 'cap-parameter-change', name: 'Process parameter change' }],
-        }],
-      }
-    }
-    if (query.includes('_id == $id')) {
-      return {
-        _id: 'decision-a',
-        question: 'Raise line pressure',
-        selectedAction: 'Raise line pressure to 14 bar',
-        status: 'proposed',
-        riskLevel: null,
-        requiredApproval: true,
-        safetyDecision: null,
-        requestedBy: 'entity-engineering-agent',
-        createdAt: AT,
-        kind: 'plan',
-        policyIds: [],
-        evidenceTitles: ['Line measurement'],
-      }
-    }
-    if (query.includes('count($statuses)')) {
-      return [{
-        _id: 'decision-a',
-        question: 'Raise line pressure',
-        selectedAction: 'Raise line pressure to 14 bar',
-        status: 'proposed',
-        riskLevel: null,
-        requiredApproval: true,
-        safetyDecision: null,
-        requestedBy: 'entity-engineering-agent',
-        createdAt: AT,
-        kind: 'plan',
-      }]
-    }
-    if (query.includes('"proposed": count(')) return counts
-    return []
-  }
-  return { client: { fetch } as unknown as Pick<SanityClient, 'fetch'>, calls }
 }
 
 const nativeRecord = {
@@ -105,7 +48,7 @@ const nativeRecord = {
   },
 }
 
-function scriptedNative(): { fetch: typeof fetch; calls: string[] } {
+function scriptedNative(): typeof fetch {
   const routes: Record<string, unknown> = {
     '/api/decisions/recent': { observedAt: AT, hasMore: false, counts, decisions: [nativeRecord] },
     '/api/decisions/decision-a': { record: nativeRecord },
@@ -135,95 +78,66 @@ function scriptedNative(): { fetch: typeof fetch; calls: string[] } {
       records: [{ id: 'department-engineering', type: 'department', fields: { name: 'Engineering' } }],
     },
   }
-  const calls: string[] = []
-  const fetcher = (async (input: RequestInfo | URL) => {
+  return (async (input: RequestInfo | URL) => {
     const url = new URL(String(input))
-    calls.push(url.pathname)
     const body = routes[url.pathname]
     if (body === undefined) throw new Error(`unexpected native read: ${url.pathname}`)
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
   }) as unknown as typeof fetch
-  return { fetch: fetcher, calls }
 }
 
-function sources(): Array<{ name: string; reads: CompanyModelReads }> {
-  const sanity = scriptedSanity()
-  const native = scriptedNative()
-  return [
-    { name: 'sanity', reads: sanityCompanyReads(sanity.client) },
-    { name: 'native', reads: nativeCompanyReads({ url: 'http://127.0.0.1:8788', token: 'service-token-0123456789' }, native.fetch) },
-  ]
-}
+const reads = nativeCompanyReads({ url: 'http://127.0.0.1:8788', token: 'service-token-0123456789' }, scriptedNative())
 
-test('conformance: both sources produce the same decision list row', async () => {
-  for (const { name, reads } of sources()) {
-    const list = await reads.listDecisions({ statuses: ['proposed'], limit: 25 })
-    assert.equal(list.source, name)
-    assert.equal(list.hasMore, false)
-    assert.deepEqual(list.counts, counts)
-    assert.deepEqual(list.decisions, [{
-      id: 'decision-a',
-      title: 'Raise line pressure',
-      action: 'Raise line pressure to 14 bar',
-      status: 'proposed',
-      riskLevel: null,
-      requiredApproval: true,
-      safetyDecision: null,
-      requestedBy: 'entity-engineering-agent',
-      createdAt: AT,
-      kind: 'plan',
-    }], `${name} row shape`)
-  }
+test('the native source produces the decision list row', async () => {
+  const list = await reads.listDecisions({ statuses: ['proposed'], limit: 25 })
+  assert.equal(list.source, 'native')
+  assert.equal(list.hasMore, false)
+  assert.deepEqual(list.counts, counts)
+  assert.deepEqual(list.decisions, [{
+    id: 'decision-a',
+    title: 'Raise line pressure',
+    action: 'Raise line pressure to 14 bar',
+    status: 'proposed',
+    riskLevel: null,
+    requiredApproval: true,
+    safetyDecision: null,
+    requestedBy: 'entity-engineering-agent',
+    createdAt: AT,
+    kind: 'plan',
+  }])
 })
 
-test('conformance: both sources agree on the decision detail core, and differ only where documented', async () => {
-  for (const { name, reads } of sources()) {
-    const detail = await reads.getDecision('decision-a', VIEWER)
-    assert.ok(detail)
-    assert.equal(detail.id, 'decision-a')
-    assert.equal(detail.question, 'Raise line pressure')
-    assert.equal(detail.selectedAction, 'Raise line pressure to 14 bar')
-    assert.equal(detail.status, 'proposed')
-    assert.equal(detail.requiredApproval, true)
-    assert.equal(detail.viewer.id, VIEWER.id)
-    // Neither source names a sole operator in this fixture; the native lifecycle
-    // has no sole-operator override, so it reports false rather than claiming one.
-    assert.equal(detail.viewer.soleOperator, false)
-    assert.equal(detail.source, name)
-
-    if (name === 'native') {
-      // The host serves evidence ids, not titles, and has no kernel arithmetic yet.
-      assert.equal(detail.evidenceTitles, null)
-      assert.equal(detail.policyChecks, null)
-      assert.equal(detail.approvalFingerprint, null)
-    } else {
-      assert.deepEqual(detail.evidenceTitles, ['Line measurement'])
-      assert.equal(typeof detail.approvalFingerprint === 'string' || detail.approvalFingerprint === null, true)
-    }
-  }
+test('the native source produces the decision detail core and its documented gaps', async () => {
+  const detail = await reads.getDecision('decision-a', VIEWER)
+  assert.ok(detail)
+  assert.equal(detail.id, 'decision-a')
+  assert.equal(detail.question, 'Raise line pressure')
+  assert.equal(detail.selectedAction, 'Raise line pressure to 14 bar')
+  assert.equal(detail.status, 'proposed')
+  assert.equal(detail.requiredApproval, true)
+  assert.equal(detail.viewer.id, VIEWER.id)
+  assert.equal(detail.viewer.soleOperator, false)
+  assert.equal(detail.source, 'native')
+  // The host serves evidence ids, not titles, and has no kernel arithmetic yet.
+  assert.equal(detail.evidenceTitles, null)
+  assert.equal(detail.policyChecks, null)
+  assert.equal(detail.approvalFingerprint, null)
 })
 
-test('conformance: both sources produce the same entity row, and only native serves capabilities', async () => {
-  for (const { name, reads } of sources()) {
-    const company = await reads.listCompany()
-    assert.equal(company.source, name)
-    assert.equal(company.total, 1)
-    assert.equal(company.truncated, false)
-    assert.equal(company.entities[0]?.id, 'entity-engineering-agent')
-    assert.equal(company.entities[0]?.name, 'Engineering Agent')
-    assert.equal(company.entities[0]?.entityType, 'agent')
-    assert.equal(company.entities[0]?.department, 'Engineering')
-    assert.deepEqual(company.entities[0]?.capabilities, [{ id: 'cap-parameter-change', name: 'Process parameter change' }])
-    assert.equal(Array.isArray(company.capabilities), true)
-    if (name === 'native') assert.equal(company.capabilities.length, 1)
-    else assert.equal(company.capabilities.length, 0, 'the Sanity directory has no capability catalog')
-  }
+test('the native source produces the entity row and the capability catalog', async () => {
+  const company = await reads.listCompany()
+  assert.equal(company.source, 'native')
+  assert.equal(company.total, 1)
+  assert.equal(company.truncated, false)
+  assert.equal(company.entities[0]?.id, 'entity-engineering-agent')
+  assert.equal(company.entities[0]?.name, 'Engineering Agent')
+  assert.equal(company.entities[0]?.entityType, 'agent')
+  assert.equal(company.entities[0]?.department, 'Engineering')
+  assert.deepEqual(company.entities[0]?.capabilities, [{ id: 'cap-parameter-change', name: 'Process parameter change' }])
+  assert.deepEqual(company.capabilities.map((row) => row.id), ['cap-parameter-change'])
 })
 
-test('a missing decision is null from Sanity and a 404 from the host, never fabricated', async () => {
-  const empty = sanityCompanyReads({ fetch: async () => null } as unknown as Pick<SanityClient, 'fetch'>)
-  assert.equal(await empty.getDecision('decision-zzz', VIEWER), null)
-
+test('a missing decision is a 404 from the host, never fabricated', async () => {
   const notFound = nativeCompanyReads(
     { url: 'http://127.0.0.1:8788', token: 'service-token-0123456789' },
     (async () => new Response(JSON.stringify({ error: 'No decision', code: 'not-found' }), { status: 404 })) as unknown as typeof fetch,
@@ -254,4 +168,11 @@ test('the seam refuses a half-configured host and never falls back to a shared i
   assert.equal(human.assertion?.human, true)
   assert.equal(service.assertion?.principalId, 'entity-service')
   assert.equal(service.assertion?.human, false, 'only a verified human is marked human')
+})
+
+test('the retired Sanity read source is refused rather than served from a second store', () => {
+  const retired = companyModelReads({ principalId: 'entity-founder' }, { QUICKSILVER_READ_SOURCE: 'sanity' })
+  assert.equal(retired.ok, false)
+  assert.equal(retired.ok ? 0 : retired.status, 503)
+  assert.equal(retired.ok ? '' : retired.body.code, 'sanity-read-retired')
 })

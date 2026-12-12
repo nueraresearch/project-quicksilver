@@ -9,7 +9,9 @@ import { register } from 'node:module'
 
 register('./route-test-loader.mjs', import.meta.url)
 const { capRows } = await import('./list-bounds.ts')
-const { ENTITY_DIRECTORY_LIMIT, loadEntityDirectory } = await import('./entity-directory.ts')
+const { ENTITY_DIRECTORY_LIMIT } = await import('./company-model.ts')
+const { listEntityDirectory } = await import('../../../quicksilver/engine/entityDirectory.ts')
+const { MemoryStore, TenantRepository } = await import('../../../quicksilver/repository/index.ts')
 const { listWorkflowExecutions, listWorkflowPublications } = await import('./workflow-publication-store.ts')
 
 /** A read client over a fixed pool of rows that honors `[0...N]` and `[0...$limit]` the way GROQ does. */
@@ -33,36 +35,21 @@ test('capRows is truncated only when a row exists beyond the cap', () => {
   assert.deepEqual(capRows([], 3), { rows: [], truncated: false })
 })
 
-const entity = (n: number) => ({ id: `entity-${n}`, name: `Entity ${n}`, entityType: 'human' })
-
-function directoryClient(count: number) {
-  return {
-    fetch: async (query: string) => {
-      const limit = Number(/\[0\.\.\.(\d+)\]/.exec(query)![1])
-      return { total: count, entities: Array.from({ length: Math.min(count, limit) }, (_, n) => entity(n)) }
-    },
+test('the native company directory reports truncated:false at exactly the cap and true one row past it', async () => {
+  const repository = new TenantRepository(new MemoryStore())
+  const scope = { tenantId: 'tenant-truncation', principalId: 'entity-seed' }
+  for (let n = 0; n <= ENTITY_DIRECTORY_LIMIT; n++) {
+    await repository.put(scope, { id: `entity-${n}`, type: 'entity', fields: { name: `Entity ${n}`, kind: 'human', capabilities: [] } })
   }
-}
 
-test('the company directory reports truncated:false at exactly the cap and true one row past it', async () => {
-  const exact = await loadEntityDirectory(directoryClient(ENTITY_DIRECTORY_LIMIT) as never)
-  assert.equal(exact.entities.length, ENTITY_DIRECTORY_LIMIT)
-  assert.equal(exact.truncated, false)
-
-  const over = await loadEntityDirectory(directoryClient(ENTITY_DIRECTORY_LIMIT + 1) as never)
+  const over = await listEntityDirectory(repository, scope, ENTITY_DIRECTORY_LIMIT)
   assert.equal(over.entities.length, ENTITY_DIRECTORY_LIMIT)
   assert.equal(over.total, ENTITY_DIRECTORY_LIMIT + 1)
   assert.equal(over.truncated, true)
-})
 
-test('the company directory keeps its total and never returns the probe row', async () => {
-  const client = {
-    fetch: async (query: string) => {
-      assert.match(query, /\[0\.\.\.501\]/, 'asks for one row more than it returns')
-      return { total: 3, entities: [entity(1), entity(2), entity(3)] }
-    },
-  }
-  assert.deepEqual(await loadEntityDirectory(client as never), { total: 3, entities: [entity(1), entity(2), entity(3)], truncated: false })
+  const exact = await listEntityDirectory(repository, scope, ENTITY_DIRECTORY_LIMIT + 1)
+  assert.equal(exact.entities.length, ENTITY_DIRECTORY_LIMIT + 1)
+  assert.equal(exact.truncated, false)
 })
 
 const execution = (n: number) => ({ runId: `run-${n}`, workflowId: 'w1', version: 1, digest: 'd', requestedBy: 'entity-ana', status: 'completed', startedAt: '2026-01-01T00:00:00.000Z', completedAt: '2026-01-01T00:00:01.000Z', durationMs: 1000, evaluationCount: 0 })

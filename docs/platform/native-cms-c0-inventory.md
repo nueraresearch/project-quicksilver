@@ -184,7 +184,7 @@ The web app has **18 query families**. The six native query contracts required b
 | Q4 | Workflow publication/execution: `lib/workflow-publication-store.ts`, workflow routes | `automationWorkflow`, `workflowPublicationHead`, `workflowPublicationAudit`, `workflowExecution` | **Native / derived** | Native versions and pointers; native derived audit/run history. |
 | Q5 | Agent catalog: `lib/agent-catalog-store.ts`, agent routes | `agentDefinition`, `agentPublicationHead`, `agentPublicationAudit` | **Native / derived** | Native definitions and pointers; native derived audit. |
 | Q6 | Operator queue/calendar/reviews: `app/api/operator/*`, `packages/operator` | `decision`, `commitment`, `scheduledItem`, `review` | **Native / derived** | Native commitments/calendar; native generated reviews. |
-| Q7 | Entity directory: `lib/entity-directory.ts` | `entity`, `department`, `capability` references | **Native** | Native directory with same-tenant reference projection and bound. |
+| Q7 | Entity directory: `quicksilver/engine/entityDirectory.ts` | `entity`, `department`, `capability` references | **Native** | Native directory with same-tenant reference projection and bound; the Sanity adapter is retired. |
 | Q8 | Business overview: `app/api/dashboard/overview` | `decision`, `metric`, `experimentRecord` | **Derived** | Native dashboard read model. |
 | Q9 | Finance rollup: `app/api/dashboard/finance` | `moneyEntry` | **Derived** | Native ledger aggregate. |
 | Q10 | Evaluation writes: `lib/evaluation-store.ts` | `evaluationRecord` | **Derived** | Native append-only evaluation audit; no read query exists today. |

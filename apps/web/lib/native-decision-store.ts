@@ -9,34 +9,22 @@
  * The repository is the same one the native host serves, so a console action
  * and a host action write the same records under the same tenant.
  */
-import { mkdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-
 import {
   DecisionLifecycle,
-  decisionActionFingerprint as nativeDecisionActionFingerprint,
+  recordedDeviation,
   type DecisionProcessDefinition,
 } from '@quicksilver/strapi-plugin-quicksilver/engine/decisionLifecycle.ts'
 import { createKernelAuthorizer } from '@quicksilver/strapi-plugin-quicksilver/host/kernel-authorize.ts'
 import { FileStore, TenantRepository, type OntologyRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
-import { refuse } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
+import { isPlainObject, QuicksilverRefusal, refuse } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
 import type { OntologyRecord, TenantScope } from '@quicksilver/strapi-plugin-quicksilver/utils/types.ts'
 
 import { toDecisionDetail, toDecisionRow } from './native-reads.ts'
 import { decisionActionFingerprint } from './decision-fingerprint.ts'
-import { capRows } from './list-bounds.ts'
-import { ENTITY_DIRECTORY_LIMIT } from './entity-directory.ts'
 import { soleOperatorId } from './nqc-approval.ts'
-import type {
-  CapabilityRow,
-  Company,
-  CompanyModelReads,
-  DecisionDetail,
-  DecisionList,
-  DecisionRow,
-  EntityRow,
-} from './company-model.ts'
+import { nativeEntityDirectory, openNativeEntityDomain } from './native-entity-store.ts'
+import { nativeDataDir } from './native-store-dir.ts'
+import type { CompanyModelReads, DecisionDetail, DecisionList, DecisionRow } from './company-model.ts'
 import type { NativeCaller } from './native-host.ts'
 
 export const NATIVE_DECISION_STORE_ENV = 'QUICKSILVER_NATIVE_DECISION_STORE_DIR'
@@ -75,14 +63,7 @@ export function decisionStorageSource(env: Readonly<Record<string, string | unde
 
 /** Where the native decision records live. Tests get an isolated directory. */
 export function nativeDecisionStoreDir(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  const configured = env[NATIVE_DECISION_STORE_ENV]?.trim() || env.QUICKSILVER_NATIVE_DATA_DIR?.trim() || env.QUICKSILVER_DATA_DIR?.trim()
-  if (configured) return configured
-  if (env.NODE_TEST_CONTEXT) {
-    const dir = join(tmpdir(), `quicksilver-web-decisions-${process.pid}`)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    return dir
-  }
-  return join(process.cwd(), 'data', 'native')
+  return env[NATIVE_DECISION_STORE_ENV]?.trim() || nativeDataDir(env, 'quicksilver-web-decisions')
 }
 
 function tenantId(env: Readonly<Record<string, string | undefined>>): string {
@@ -120,6 +101,259 @@ export async function ensureDecisionProcess(domain: NativeDecisionDomain): Promi
   return domain.lifecycle.defineProcess(domain.scope, DECISION_LIFECYCLE_PROCESS)
 }
 
+const KERNEL_ACTOR_ID = 'quicksilver-kernel'
+
+function fieldText(record: OntologyRecord, key: string): string | undefined {
+  const value = record.fields[key]
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+function fieldIds(record: OntologyRecord, key: string): string[] {
+  const value = record.fields[key]
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '') : []
+}
+
+/**
+ * The newest native metric, validated. A malformed value, baseline or direction
+ * refuses rather than inventing a comparison.
+ */
+async function latestNativeMetric(domain: NativeDecisionDomain): Promise<OntologyRecord | undefined> {
+  const records = await domain.repository.list(domain.scope, 'metric')
+  const newest = [...records].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id))[0]
+  if (newest === undefined) return undefined
+  const { value, baseline, direction } = newest.fields
+  if (typeof value !== 'number' || !Number.isFinite(value)) refuse('invalid-input', `Metric ${newest.id} has no numeric value.`)
+  if (typeof baseline !== 'number' || !Number.isFinite(baseline)) refuse('invalid-input', `Metric ${newest.id} has no numeric baseline.`)
+  if (baseline === 0) refuse('invalid-input', `Metric ${newest.id} has a zero baseline, so a change cannot be compared.`)
+  if (direction !== 'lower-better' && direction !== 'higher-better') refuse('invalid-input', `Metric ${newest.id} has no known direction.`)
+  return newest
+}
+
+interface ConfidentEvidence {
+  title: string
+  claim: string
+  confidence: number
+}
+
+async function highConfidenceEvidence(domain: NativeDecisionDomain, decision: OntologyRecord): Promise<ConfidentEvidence[]> {
+  const found: ConfidentEvidence[] = []
+  for (const id of fieldIds(decision, 'evidenceIds')) {
+    const record = await domain.repository.get(domain.scope, 'evidence', id)
+    if (record === undefined) continue
+    const content = isPlainObject(record.fields.content) ? record.fields.content : {}
+    const confidence = typeof content.confidence === 'number'
+      ? content.confidence
+      : typeof record.fields.confidence === 'number' ? record.fields.confidence : 0
+    if (confidence <= 0.85) continue
+    found.push({
+      title: fieldText(record, 'title') ?? id,
+      claim: typeof content.claim === 'string' ? content.claim : fieldText(record, 'claim') ?? '',
+      confidence,
+    })
+  }
+  return found.sort((left, right) => right.confidence - left.confidence)
+}
+
+export interface NativeObserveInput {
+  note?: string | undefined
+  deviation?: boolean | undefined
+}
+
+export interface NativeObservation {
+  metric: string
+  unit: string
+  baseline: number
+  value: number
+  delta: number
+  pctChange: number
+}
+
+export interface NativeObserveResult {
+  record: OntologyRecord
+  observed: NativeObservation | null
+  diagnosis: string
+  deviationDetected: boolean
+  recommendedRollback: { summary: string; rationale: string } | null
+}
+
+function rollbackRecommendation(rationale: string): { summary: string; rationale: string } {
+  return { summary: 'Roll back the change and inspect the underlying cause.', rationale }
+}
+
+/**
+ * Record an observation against a native decision. The newest native metric and
+ * the decision's own evidence decide the deviation; the observation is written
+ * through the lifecycle, so it appends an audit event and never changes the
+ * status. With no metric and no explicit deviation there is nothing to record,
+ * and the decision is returned unchanged.
+ */
+export async function observeNativeDecision(
+  domain: NativeDecisionDomain,
+  decisionId: string,
+  input: NativeObserveInput = {},
+): Promise<NativeObserveResult> {
+  await ensureDecisionProcess(domain)
+  const decision = await domain.repository.get(domain.scope, 'decision', decisionId)
+  if (decision === undefined) refuse('unknown-record', `Decision ${decisionId} is not in tenant ${domain.tenantId}.`)
+  if (input.note !== undefined && (typeof input.note !== 'string' || input.note.trim() === '')) {
+    refuse('invalid-input', 'An observation note must be text when given.')
+  }
+  if (input.deviation !== undefined && typeof input.deviation !== 'boolean') {
+    refuse('invalid-input', 'deviation must be a boolean when given.')
+  }
+  const note = input.note?.trim()
+  const metric = await latestNativeMetric(domain)
+
+  if (metric === undefined) {
+    if (input.deviation === undefined) {
+      return {
+        record: decision,
+        observed: null,
+        diagnosis: 'No metric observed yet. Was the decision executed?',
+        deviationDetected: false,
+        recommendedRollback: null,
+      }
+    }
+    const recorded = await domain.lifecycle.observe(domain.scope, decisionId, {
+      observedBy: domain.scope.principalId,
+      human: true,
+      note: note ?? 'The operator recorded the outcome; no metric is stored for this tenant.',
+      deviation: input.deviation,
+    })
+    return {
+      record: recorded,
+      observed: null,
+      diagnosis: note ?? 'No metric observed; the operator recorded the outcome.',
+      deviationDetected: input.deviation,
+      recommendedRollback: input.deviation ? rollbackRecommendation('An operator recorded a deviation without a stored metric.') : null,
+    }
+  }
+
+  const name = fieldText(metric, 'name') ?? metric.id
+  const value = metric.fields.value as number
+  const baseline = metric.fields.baseline as number
+  const direction = metric.fields.direction as 'lower-better' | 'higher-better'
+  const unit = fieldText(metric, 'unit') ?? ''
+  const delta = value - baseline
+  const worse = direction === 'lower-better' ? value > baseline : value < baseline
+  const improved = direction === 'lower-better' ? value < baseline : value > baseline
+  const pctChange = Math.round((delta / baseline) * 100 * 10) / 10
+  const confident = await highConfidenceEvidence(domain, decision)
+  const diagnosis = confident.length > 0
+    ? `High-confidence evidence contradicts the change: ${confident[0]!.claim}`
+    : improved
+      ? 'Change moved the metric in the expected direction.'
+      : 'No change detected.'
+  const deviation = input.deviation ?? worse
+  const recorded = await domain.lifecycle.observe(domain.scope, decisionId, {
+    observedBy: domain.scope.principalId,
+    human: true,
+    note: note ?? `Metric "${name}" moved ${Math.abs(pctChange).toFixed(1)}% ${worse ? 'in the wrong direction' : improved ? 'in the expected direction' : 'with no change'} after the action.`,
+    deviation,
+  })
+  return {
+    record: recorded,
+    observed: { metric: name, unit, baseline, value, delta, pctChange },
+    diagnosis,
+    deviationDetected: deviation,
+    recommendedRollback: deviation
+      ? rollbackRecommendation(`Metric "${name}" moved ${Math.abs(pctChange).toFixed(1)}% in the wrong direction after the action.`)
+      : null,
+  }
+}
+
+export interface NativeResumeResult {
+  record: OntologyRecord
+  transition: { id: string; from: string; to: string }
+  recommendation: 'execute-autonomously'
+  reasons: string[]
+}
+
+/**
+ * Re-run the kernel's automatic step for a decision still waiting in
+ * `proposed`. The stored recommendation is not trusted: the kernel is asked
+ * again from the stored proposal, policies and evidence. Only an
+ * `execute-autonomously` answer moves the decision, and the process definition
+ * it was stored with is stamped on the record. Anything else stays proposed.
+ */
+export async function resumeNativeDecision(
+  domain: NativeDecisionDomain,
+  decisionId: string,
+): Promise<NativeResumeResult> {
+  await ensureDecisionProcess(domain)
+  const decision = await domain.repository.get(domain.scope, 'decision', decisionId)
+  if (decision === undefined) refuse('unknown-record', `Decision ${decisionId} is not in tenant ${domain.tenantId}.`)
+  const status = fieldText(decision, 'status') ?? 'proposed'
+  if (status !== 'proposed') {
+    refuse('conflict', `Decision ${decisionId} is ${status}; only a proposed decision can be resumed.`)
+  }
+  const transition = DECISION_LIFECYCLE_PROCESS.transitions.find(
+    (entry) => entry.id === 'approve' && entry.from === 'proposed' && entry.to === 'approved',
+  )
+  if (transition === undefined) {
+    refuse('conflict', `The ${DECISION_LIFECYCLE_PROCESS.name} process definition does not allow a proposed decision to be approved.`)
+  }
+  const proposal = isPlainObject(decision.fields.proposal) ? decision.fields.proposal : {}
+  const actorId = typeof proposal.actorId === 'string' ? proposal.actorId : ''
+  const capabilityId = typeof proposal.capabilityId === 'string' ? proposal.capabilityId : ''
+  if (actorId === '' || capabilityId === '') {
+    refuse('invalid-input', `Decision ${decisionId} has no recorded actor and capability to authorize.`)
+  }
+
+  let outcome
+  try {
+    outcome = await createKernelAuthorizer({ repository: domain.repository })({
+      tenantId: domain.tenantId,
+      decisionId,
+      actorId,
+      capabilityId,
+      policyIds: fieldIds(decision, 'policyIds'),
+      evidenceIds: fieldIds(decision, 'evidenceIds'),
+      description: fieldText(decision, 'description') ?? fieldText(decision, 'title') ?? decisionId,
+    })
+  } catch (error) {
+    if (error instanceof QuicksilverRefusal) throw error
+    refuse('unauthorized', `The kernel could not authorize decision ${decisionId}; refusing to resume it.`)
+  }
+  if (!outcome.authorized || outcome.recommendation !== 'execute-autonomously') {
+    refuse('conflict', `Decision ${decisionId} needs a human approval; the kernel returned ${outcome.recommendation}.`)
+  }
+
+  const at = domain.repository.now().toISOString()
+  const audit = Array.isArray(decision.fields.audit) ? decision.fields.audit : []
+  const reasons = outcome.reasons ?? []
+  const stored = await domain.repository.put(domain.scope, {
+    id: decision.id,
+    type: 'decision',
+    fields: {
+      ...decision.fields,
+      status: 'approved',
+      autoApproved: {
+        at,
+        transitionId: transition.id,
+        processVersion: DECISION_LIFECYCLE_PROCESS.version,
+        recommendation: outcome.recommendation,
+        reasons,
+      },
+      process: {
+        id: DECISION_LIFECYCLE_PROCESS.id,
+        name: DECISION_LIFECYCLE_PROCESS.name,
+        version: DECISION_LIFECYCLE_PROCESS.version,
+      },
+      audit: [
+        ...audit,
+        { at, event: 'auto-approved', actorId: KERNEL_ACTOR_ID, status: 'approved', detail: 'the kernel returned execute-autonomously' },
+      ],
+    },
+  })
+  return {
+    record: stored,
+    transition: { id: transition.id, from: transition.from, to: transition.to },
+    recommendation: 'execute-autonomously',
+    reasons,
+  }
+}
+
 type DecisionAction = 'approve' | 'reject' | 'request-evidence'
 
 export interface NativeActionInput {
@@ -131,7 +365,7 @@ export interface NativeActionInput {
 
 /** What an approval covers, computed from the stored record only. */
 export function expectedActionFingerprint(record: OntologyRecord): string | null {
-  const selectedAction = typeof record.fields.selectedAction === 'string' ? record.fields.selectedAction : record.fields.description
+  const selectedAction = record.fields.selectedAction
   const policySnapshotVersion = record.fields.policySnapshotVersion
   if (typeof selectedAction !== 'string' || selectedAction.trim() === '' || typeof policySnapshotVersion !== 'string') return null
   return decisionActionFingerprint({
@@ -153,8 +387,8 @@ export async function applyNativeDecisionAction(
   if (action === 'approve') {
     const decision = await domain.repository.get(domain.scope, 'decision', decisionId)
     if (decision === undefined) refuse('unknown-record', `Decision ${decisionId} is not in tenant ${domain.tenantId}.`)
-    const current = expectedActionFingerprint(decision)
-    if (current === null || input.expectedActionFingerprint === undefined || input.expectedActionFingerprint !== current) {
+    const fingerprint = expectedActionFingerprint(decision)
+    if (fingerprint === null || input.expectedActionFingerprint === undefined || input.expectedActionFingerprint !== fingerprint) {
       refuse('conflict', 'This action or policy snapshot differs from the version you reviewed. Reload the plan before approving.')
     }
     return domain.lifecycle.approve(domain.scope, decisionId, {
@@ -162,17 +396,8 @@ export async function applyNativeDecisionAction(
       human: true,
       soleOperator: domain.soleOperator,
       ...(comment === undefined || comment.trim() === '' ? {} : { justification: comment }),
-      expectedFingerprint: nativeDecisionActionFingerprint({
-        decisionId,
-        selectedAction: String(decision.fields.selectedAction ?? ''),
-        policySnapshotVersion: String(decision.fields.policySnapshotVersion ?? ''),
-        riskLevel: typeof decision.fields.riskLevel === 'number' ? decision.fields.riskLevel : 0,
-        requiredApproval: decision.fields.requiredApproval === true,
-      }),
-      // The approval is bound to the same native fingerprint that execution checks.
-      ...(typeof decision.fields.policySnapshotVersion === 'string'
-        ? { expectedPolicySnapshotVersion: decision.fields.policySnapshotVersion }
-        : {}),
+      // The fingerprint binds the action and the policy snapshot; execution checks the same one.
+      expectedFingerprint: fingerprint,
     })
   }
   if (action === 'reject') {
@@ -209,42 +434,18 @@ export async function rollbackNativeDecision(
   summary: string | undefined,
 ): Promise<OntologyRecord> {
   await ensureDecisionProcess(domain)
+  const decision = await domain.repository.get(domain.scope, 'decision', decisionId)
+  if (decision === undefined) refuse('unknown-record', `Decision ${decisionId} is not in tenant ${domain.tenantId}.`)
+  const observed = recordedDeviation(decision)
+  if (observed === undefined) {
+    refuse('conflict', `Decision ${decisionId} has no observed deviation. Record an observation with a deviation before proposing a rollback.`)
+  }
   return domain.lifecycle.rollback(domain.scope, decisionId, {
     requestedBy: domain.scope.principalId,
     human: true,
-    reason: summary?.trim() || 'A deviation was observed after execution; rolling back to the last known-good state.',
-    deviation: { detected: true },
+    reason: summary?.trim() || observed.note || 'A deviation was observed after execution; rolling back to the last known-good state.',
+    deviation: { detected: true, ...(observed.evidenceId === undefined ? {} : { evidenceId: observed.evidenceId }) },
   })
-}
-
-/** The decision as the audit export records it. */
-export function nativeDecisionAuditRecord(record: OntologyRecord): Record<string, unknown> {
-  return {
-    _id: record.id,
-    _type: 'decision',
-    _rev: record.updatedAt,
-    question: record.fields.title ?? record.id,
-    selectedAction: record.fields.selectedAction ?? record.fields.description,
-    reasoningSummary: record.fields.description,
-    riskLevel: record.fields.riskLevel,
-    requiredApproval: record.fields.requiredApproval,
-    status: record.fields.status,
-    requestedBy: record.fields.proposedBy,
-    proposedBy: record.fields.proposedBy,
-    createdAt: record.createdAt,
-    executedAt: record.fields.executedAt,
-    policySnapshotVersion: record.fields.policySnapshotVersion,
-    policySnapshot: record.fields.policySnapshot,
-    policyResolutions: record.fields.policySnapshot && typeof record.fields.policySnapshot === 'object'
-      ? (record.fields.policySnapshot as Record<string, unknown>).resolutions
-      : undefined,
-    approvalRecord: record.fields.approvalRecord,
-    executionAudit: record.fields.executionAudit,
-    process: record.fields.process,
-    processHistory: record.fields.audit,
-    audit: record.fields.audit,
-    source: 'native',
-  }
 }
 
 const STATUSES = [
@@ -274,68 +475,12 @@ async function localList(
   const ordered = [...matching].sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id))
   const window = query.before === undefined ? ordered : ordered.filter((record) => record.createdAt < query.before!)
   return {
-    observedAt: new Date().toISOString(),
+    observedAt: domain.repository.now().toISOString(),
     hasMore: window.length > query.limit,
     counts,
     decisions: window.slice(0, query.limit).map((record): DecisionRow => toDecisionRow(record)),
     source: 'native',
   }
-}
-
-async function localCompany(domain: NativeDecisionDomain): Promise<Company> {
-  const [entityRecords, capabilityRecords, departmentRecords] = await Promise.all([
-    domain.repository.list(domain.scope, 'entity'),
-    domain.repository.list(domain.scope, 'capability'),
-    domain.repository.list(domain.scope, 'department'),
-  ])
-  const capabilityNames = new Map(
-    capabilityRecords.map((record) => [record.id, typeof record.fields.name === 'string' ? record.fields.name : record.id]),
-  )
-  const departmentNames = new Map(
-    departmentRecords.map((record) => [record.id, typeof record.fields.name === 'string' ? record.fields.name : record.id]),
-  )
-  const entityNames = new Map(
-    entityRecords.map((record) => [record.id, typeof record.fields.name === 'string' ? record.fields.name : record.id]),
-  )
-  const entities = entityRecords.map((record): EntityRow => {
-    const capabilities = Array.isArray(record.fields.capabilities)
-      ? record.fields.capabilities.filter((id): id is string => typeof id === 'string')
-      : []
-    const reportsTo = typeof record.fields.reportsTo === 'string' ? record.fields.reportsTo : null
-    const departments = Array.isArray(record.fields.departments)
-      ? record.fields.departments.filter((id): id is string => typeof id === 'string')
-      : []
-    const departmentId = departments[0] ?? (typeof record.fields.department === 'string' ? record.fields.department : null)
-    return {
-      id: record.id,
-      name: typeof record.fields.name === 'string' ? record.fields.name : record.id,
-      entityType: typeof record.fields.kind === 'string' ? record.fields.kind : 'unknown',
-      availability: typeof record.fields.availability === 'string' ? record.fields.availability : null,
-      riskProfile: typeof record.fields.riskProfile === 'number' && Number.isFinite(record.fields.riskProfile) ? record.fields.riskProfile : null,
-      costProfile: typeof record.fields.costProfile === 'string' ? record.fields.costProfile : null,
-      department: departmentId === null ? null : departmentNames.get(departmentId) ?? departmentId,
-      reportsTo: reportsTo === null ? null : { id: reportsTo, name: entityNames.get(reportsTo) ?? reportsTo },
-      capabilities: capabilities.map((id) => ({ id, name: capabilityNames.get(id) ?? id })),
-    }
-  })
-  const capabilities = capabilityRecords
-    .map((record): CapabilityRow => {
-      const risk = record.fields.baseRiskLevel
-      const authorized = Array.isArray(record.fields.entities)
-        ? record.fields.entities.filter((entry) => typeof entry === 'string').length
-        : 0
-      return {
-        id: record.id,
-        name: typeof record.fields.name === 'string' ? record.fields.name : record.id,
-        resource: typeof record.fields.resource === 'string' ? record.fields.resource : null,
-        action: typeof record.fields.action === 'string' ? record.fields.action : null,
-        riskLevel: typeof risk === 'number' && Number.isFinite(risk) ? risk : null,
-        authorizedEntities: authorized,
-      }
-    })
-    .sort((left, right) => left.name.localeCompare(right.name))
-  const { rows, truncated } = capRows(entities, ENTITY_DIRECTORY_LIMIT)
-  return { total: entities.length, entities: rows, truncated, capabilities, source: 'native' }
 }
 
 /** The local repository as the console's one read boundary, with no HTTP hop. */
@@ -348,6 +493,6 @@ export function nativeLocalCompanyReads(caller: NativeCaller): CompanyModelReads
       const record = await domain.repository.get(domain.scope, 'decision', id)
       return record === undefined ? null : toDecisionDetail(record, viewer.id, domain.soleOperator)
     },
-    listCompany: async () => localCompany(openNativeDecisionDomain(caller)),
+    listCompany: async () => nativeEntityDirectory(openNativeEntityDomain(caller)),
   }
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { register } from 'node:module'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -10,6 +11,7 @@ import { workflowDigest, type WorkflowGraph } from '@quicksilver/kernel'
 import { setSanitySeedDocuments } from './sanity-client.ts'
 import { agentDefinitionDigest } from './agent-catalog-contract.ts'
 import { digestToken } from '../../../packages/kernel/src/identity/tokens.ts'
+import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
 
 // Route modules import `next/server` and use the `@/` alias, neither of which
 // plain Node ESM resolves. app-routes.test.ts registers the same loader for
@@ -659,6 +661,29 @@ test('P-118: a successful API response validates against its declared response s
   delete process.env.QUICKSILVER_OIDC_ONLY
   process.env.QS_SANITY_MOCK = '1'
 
+  // The company-model read seam is native-only: the mock no longer selects the
+  // retired Sanity adapter, so the fixture seeds the local native store the
+  // decision list, detail and audit routes now read.
+  const nativeDir = mkdtempSync(join(tmpdir(), 'qs-schema-native-'))
+  process.env.QUICKSILVER_NATIVE_DATA_DIR = nativeDir
+  // Native reads make the route guard append its authorization audit locally;
+  // an unset path fails closed with 503 before any handler runs.
+  process.env.QUICKSILVER_AUTHORIZATION_AUDIT_PATH = join(nativeDir, 'authorization-audit.jsonl')
+  const native = new TenantRepository(new FileStore(nativeDir))
+  await native.put({ tenantId: 'acme', principalId: 'entity-founder' }, {
+    id: 'test-id',
+    type: 'decision',
+    fields: {
+      title: 'Schema coverage decision',
+      description: 'A decision the response-contract suite can read.',
+      status: 'proposed',
+      kind: 'plan',
+      proposedBy: 'entity-founder',
+      proposal: { actorId: 'entity-founder', capabilityId: 'capability-schema', description: 'Do the thing' },
+      audit: [],
+    },
+  })
+
   const { routes, unimportable } = await loadHandlers()
   const validated: string[] = []
   const withoutSuccessSchema: string[] = []
@@ -714,6 +739,7 @@ test('P-118: a successful API response validates against its declared response s
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key]
     Object.assign(process.env, previous)
+    rmSync(nativeDir, { recursive: true, force: true })
   }
 
   assert.deepEqual(failures, [], 'every successful response must match its declared response schema')

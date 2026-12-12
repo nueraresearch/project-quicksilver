@@ -10,7 +10,6 @@ import type { CompanyModelReads, ReadSourceName } from './company-model.ts'
 import { NativeHostError, nativeHostFor, readSource, type NativeCaller } from './native-host.ts'
 import { nativeCompanyReads } from './native-company-reads.ts'
 import { nativeLocalCompanyReads } from './native-decision-store.ts'
-import { createSanityCompanyReads } from './sanity-company-reads.ts'
 
 export interface ReadsRefusal {
   ok: false
@@ -34,11 +33,16 @@ export function companyModelReads(
   if (source.kind === 'native-local') {
     return { ok: true, reads: nativeLocalCompanyReads(caller) }
   }
-  try {
-    return { ok: true, reads: createSanityCompanyReads() }
-  } catch (error) {
-    console.error('[reads] Sanity client is not configured', error instanceof Error ? error.name : 'UnknownError')
-    return { ok: false, status: 503, body: { error: 'The Quicksilver read data source is not configured.', code: 'unavailable' } }
+  // The Sanity company-model adapter is retired. Naming Sanity refuses rather
+  // than falling back to a store the decision list and entity directory no
+  // longer read; the native store is the only source for both.
+  return {
+    ok: false,
+    status: 503,
+    body: {
+      error: 'The Sanity company-model read adapter has been retired; the decision list and entity directory are served by the native store.',
+      code: 'sanity-read-retired',
+    },
   }
 }
 

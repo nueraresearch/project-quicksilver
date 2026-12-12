@@ -20,7 +20,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { isPlainObject, QuicksilverRefusal, refuse, type RefusalCode } from '../utils/refusal.ts'
 import type { OntologyRecord, OntologyType, TenantScope } from '../utils/types.ts'
 import { FileStore, TenantRepository, type OntologyRepository } from '../repository/index.ts'
-import { DecisionLifecycle, decisionActionFingerprint, type AuthorizeFn } from '../engine/decisionLifecycle.ts'
+import { DecisionLifecycle, decisionActionFingerprint, recordedDeviation, type AuthorizeFn } from '../engine/decisionLifecycle.ts'
+import { writeEntity } from '../engine/entityDirectory.ts'
 import { CONTEXT_ORDER, buildContextForTenant, type ContextType } from '../context/contextBuilder.ts'
 import { contentSections, EXCLUDED_CONTENT_STORES } from '../cms/catalog-sections.ts'
 import {
@@ -655,8 +656,17 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
       if (!isPlainObject(body)) refuse('invalid-input', 'A rollback body is required: { reason, evidenceId? }.')
       if (typeof body.reason !== 'string' || body.reason.trim() === '') refuse('invalid-input', 'A rollback reason is required.')
       if (body.evidenceId !== undefined && typeof body.evidenceId !== 'string') refuse('invalid-input', 'evidenceId must be a string when given.')
-      const evidenceId = typeof body.evidenceId === 'string' ? body.evidenceId : undefined
-      const decision = await lifecycle.rollback(scope, segments[2] ?? '', {
+      const decisionId = segments[2] ?? ''
+      const existing = await repository.get(scope, 'decision', decisionId)
+      if (existing === undefined) refuse('unknown-record', `Decision ${decisionId} is not in tenant ${scope.tenantId}.`)
+      // A rollback is only allowed after the outcome was observed moving the
+      // wrong way. The route never asserts the deviation itself.
+      const observed = recordedDeviation(existing)
+      if (observed === undefined) {
+        refuse('conflict', `Decision ${decisionId} has no observed deviation. Record one with /observe before proposing a rollback.`)
+      }
+      const evidenceId = typeof body.evidenceId === 'string' ? body.evidenceId : observed.evidenceId
+      const decision = await lifecycle.rollback(scope, decisionId, {
         requestedBy: principal.principalId,
         human: true,
         reason: body.reason,
@@ -770,6 +780,28 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
         return send(response, 201, { [key]: [row] })
       }
       return methodNotAllowed(response, ['GET', 'POST'])
+    }
+
+    // An entity write is validated here, not by the generic record route: a
+    // malformed kind, an unknown field or a dangling relation is refused.
+    if (segments.length === 2 && segments[1] === 'entity' && request.method === 'POST') {
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may write an entity.')
+      const body = await readJson(request, maxBodyBytes)
+      if (!isPlainObject(body) || typeof body.id !== 'string' || !isPlainObject(body.fields)) {
+        refuse('invalid-input', 'An entity create body is required: { id, fields }.')
+      }
+      const record = await writeEntity(repository, scope, body.id, body.fields, 'create')
+      return send(response, 201, { record })
+    }
+
+    if (segments.length === 3 && segments[1] === 'entity' && request.method === 'PUT') {
+      if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may write an entity.')
+      const body = await readJson(request, maxBodyBytes)
+      if (!isPlainObject(body) || !isPlainObject(body.fields)) {
+        refuse('invalid-input', 'An entity update body is required: { fields }.')
+      }
+      const record = await writeEntity(repository, scope, segments[2] ?? '', body.fields, 'update')
+      return send(response, 200, { record })
     }
 
     if (segments.length === 2) {

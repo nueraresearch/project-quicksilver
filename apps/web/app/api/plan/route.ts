@@ -72,10 +72,8 @@ import {
   evaluateAndAuthorize,
   nextAutomaticTransition,
   CAPABILITIES_QUERY,
-  ENTITY_QUERY,
   POLICIES_QUERY,
   capabilityFromSanity,
-  entityFromSanity,
   policyFromSanity,
   policyScopesToFetch,
   snapshotPolicyIds,
@@ -92,12 +90,12 @@ import {
   type RiskLevel,
   type EvaluationResult,
   type SanityCapabilityDocument,
-  type SanityEntityDocument,
   type SanityPolicyDocument,
 } from '@quicksilver/kernel'
 import { estimateModelCostUsd } from '@quicksilver/agent'
 import { persistTraceSpans } from '@/lib/telemetry-store'
 import { openNativeDecisionDomain } from '@/lib/native-decision-store'
+import { nativeEntityActor } from '@/lib/native-entity-store'
 import { persistNativePlanDecision, planStorageSource, resolveNativePlanAction } from '@/lib/native-plan'
 import type { TraceSpanInput } from '@/lib/telemetry'
 import {
@@ -124,6 +122,7 @@ type Resolved = {
 async function resolveAction(
   client: ReturnType<typeof getSanityClient>,
   action: ProposedAction,
+  requestedBy: string,
 ): Promise<Resolved> {
   // NOTE on the GROQ: reference arrays are read with `arr[]._ref` (the raw
   // reference keys), NOT `arr[]->._ref` — dereferencing returns the target
@@ -133,8 +132,10 @@ async function resolveAction(
   // All capabilities are fetched, not just the action's: conflicts may be
   // declared only on the other capability, and the actor's other grants count
   // for conflicts. Company models are small, so one query cannot under-fetch.
-  const [actorDoc, capabilityDocs, evidenceDocs] = await Promise.all([
-    client.fetch<SanityEntityDocument | null>(ENTITY_QUERY, { id: action.actorId }),
+  // The actor is read from the native entity store, the only entity source: the
+  // Sanity adapter no longer queries an `entity` document.
+  const [actorRecord, capabilityDocs, evidenceDocs] = await Promise.all([
+    nativeEntityActor({ principalId: requestedBy }, action.actorId),
     client.fetch<SanityCapabilityDocument[]>(CAPABILITIES_QUERY),
     client.fetch<Array<{ _id: string; title: string; confidence: number }>>(
       `*[_type == "evidence" && _id in $ids]{ _id, title, confidence }`,
@@ -154,7 +155,14 @@ async function resolveAction(
     actorId: action.actorId,
   })
 
-  const actor: EntityRef | null = actorDoc ? entityFromSanity(actorDoc) : null
+  const actor: EntityRef | null = actorRecord === null
+    ? null
+    : {
+        id: actorRecord.id,
+        name: actorRecord.name,
+        entityType: actorRecord.entityType as EntityRef['entityType'],
+        capabilityIds: actorRecord.capabilityIds,
+      }
   const policies: PolicyRef[] = policyDocs.map(policyFromSanity)
 
   const evidence: EvidenceRef[] = evidenceDocs.map((e) => ({
@@ -401,7 +409,7 @@ async function executePlan(
       plan.candidateActions.map(async (action, i) => {
         const refs = storage === 'native'
           ? await resolveNativePlanAction(domain!, action as ProposedAction)
-          : await resolveAction(client!, action as ProposedAction)
+          : await resolveAction(client!, action as ProposedAction, requester.principalId)
         let decision: AuthorizeResult | null = null
         let evaluation: EvaluationResult | null = null
         let safetyDecision: 'ALLOW' | 'BLOCK' | 'ESCALATE' | null = null

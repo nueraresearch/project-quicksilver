@@ -110,8 +110,8 @@ function Decisions() {
       {source && (
         <p className="qs-helper" role="status" data-source={source}>
           {source === 'native'
-            ? 'Reading from the native Quicksilver host. Decision actions, policy snapshots and risk arithmetic are still Sanity-only and are labelled where they apply.'
-            : 'Reading from Sanity: QUICKSILVER_NATIVE_API_URL and QUICKSILVER_NATIVE_ASSERTION_KEY are not configured on the console.'}
+            ? 'Reading from the native Quicksilver store. Decision actions, policy snapshots and risk arithmetic are served natively too.'
+            : 'The decision list is not available from the selected source.'}
         </p>
       )}
 

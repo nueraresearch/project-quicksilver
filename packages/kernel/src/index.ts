@@ -51,16 +51,14 @@ export type {
 } from './simulation/index.ts'
 export {
   CAPABILITIES_QUERY,
-  ENTITY_QUERY,
   POLICIES_QUERY,
   capabilityFromSanity,
-  entityFromSanity,
   policyFromSanity,
   policyScopesToFetch,
   scopesWithAncestors,
   snapshotPolicyIds,
 } from './model-document.ts'
-export type { SanityCapabilityDocument, SanityEntityDocument, SanityPolicyDocument } from './model-document.ts'
+export type { SanityCapabilityDocument, SanityPolicyDocument } from './model-document.ts'
 export type { GraphCycle } from './graph-cycles.ts'
 export { computeRisk, explainRisk, averageEvidenceConfidence } from './risk.ts'
 export type { RiskBreakdown } from './risk.ts'

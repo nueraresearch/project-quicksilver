@@ -26,6 +26,7 @@ import { authorizeTransition, checkSeparationOfDuties } from '@quicksilver/kerne
 import { approvalFingerprintWasReviewed, currentPolicySnapshotVersion, decisionActionFingerprint, soleOperatorId, verifySupervisorCredential } from '@/lib/nqc-approval'
 import { takeWebRateLimit } from '@/lib/route-guard'
 import { applyNativeDecisionAction, decisionStorageSource, openNativeDecisionDomain } from '@/lib/native-decision-store'
+import { nativeEntityKind } from '@/lib/native-entity-store'
 import { nativeDecisionRefusal } from '@/lib/native-decision-http'
 import {
   commitTransition,
@@ -129,11 +130,8 @@ export async function POST(
       return NextResponse.json({ error: 'Decision not found', code: 'not-found' }, { status: 404 })
     }
 
-    const supervisorEntity = await client.fetch<{ _id: string; entityType: string } | null>(
-      '*[_type == "entity" && _id == $id][0]{ _id, entityType }',
-      { id: supervisor.supervisorId },
-    )
-    if (supervisorEntity?.entityType !== 'human') {
+    const supervisorKind = await nativeEntityKind({ principalId: supervisor.supervisorId }, supervisor.supervisorId)
+    if (supervisorKind !== 'human') {
       return NextResponse.json({ error: 'Configured supervisor must resolve to a human entity.', code: 'forbidden' }, { status: 403 })
     }
     const policyIds = [...new Set(existing.policyIds ?? [])].sort()

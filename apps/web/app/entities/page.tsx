@@ -94,8 +94,8 @@ export default function EntitiesPage() {
       {source && (
         <p className="qs-helper" role="status" data-source={source}>
           {source === 'native'
-            ? 'Directory and capabilities read from the native Quicksilver host. Content records are edited in the native Content workspace.'
-            : 'Reading from Sanity: QUICKSILVER_NATIVE_API_URL and QUICKSILVER_NATIVE_ASSERTION_KEY are not configured on the console.'}
+            ? 'Directory and capabilities read from the native Quicksilver store. Content records are edited in the native Content workspace.'
+            : 'The entity directory is not available from the selected source.'}
         </p>
       )}
 

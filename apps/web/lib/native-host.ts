@@ -65,9 +65,10 @@ export function readSource(env: Readonly<Record<string, string | undefined>> = p
   const assertionKey = env[NATIVE_HOST_ASSERTION_KEY_ENV]?.trim() ?? ''
   const legacyToken = env.QUICKSILVER_NATIVE_API_TOKEN?.trim() ?? ''
 
-  // Sanity is never a fallback. It is selected by name, or by the Sanity-mock
-  // harness the existing route tests use.
-  if (env.QUICKSILVER_READ_SOURCE?.trim().toLowerCase() === 'sanity' || env.QS_SANITY_MOCK === '1') {
+  // Sanity is never a fallback, and the retired company-model adapter is no
+  // longer selected by the mock harness: only naming it selects it, and the
+  // read seam then refuses. QS_SANITY_MOCK still stubs other Sanity clients.
+  if (env.QUICKSILVER_READ_SOURCE?.trim().toLowerCase() === 'sanity') {
     return { kind: 'sanity' }
   }
 

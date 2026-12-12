@@ -1,6 +1,6 @@
 {
   "note": "Every apps/web file that imports the Sanity client. New imports fail the boundary test; a file removed from here must also stop importing Sanity. Shrinking this list is how the migration finishes.",
-  "maxEntries": 12,
+  "maxEntries": 8,
   "entries": [
     {
       "path": "app/api/dashboard/finance/route.ts",
@@ -15,20 +15,12 @@
       "reason": "Explicit non-default adapter: native execution with its fingerprint check is the default; this Sanity body is retained only for callers that select the Sanity source."
     },
     {
-      "path": "app/api/decisions/[id]/observe/route.ts",
-      "reason": "Observation writes measured outcomes against Sanity metrics and evidence; the native routes stop at approve and rollback."
-    },
-    {
-      "path": "app/api/decisions/[id]/resume/route.ts",
-      "reason": "Resume continues a paused Sanity decision; the lifecycle has no native resume transition yet."
-    },
-    {
       "path": "app/api/decisions/[id]/rollback/route.ts",
       "reason": "Explicit non-default adapter: rollback is native by default; this Sanity body remains for deployments that still select the Sanity decision source."
     },
     {
       "path": "app/api/plan/route.ts",
-      "reason": "The planner reads entities, capabilities and policies from Sanity and writes the resulting decision there."
+      "reason": "Explicit non-default adapter: the planner reads capabilities and policies from Sanity when QUICKSILVER_PLAN_SOURCE=sanity; the actor entity and the default plan are native."
     },
     {
       "path": "lib/agent-catalog-store.ts",
@@ -41,14 +33,6 @@
     {
       "path": "lib/workflow-publication-store.ts",
       "reason": "Only the credential-free QS_SANITY_MOCK harness imports the Sanity client; publications default to the atomic native JSONL journal."
-    },
-    {
-      "path": "lib/sanity-operator-reads.ts",
-      "reason": "The operator read seam's Sanity adapter: queue, calendar, reviews and dashboard GROQ live here and run only when a deployment names QUICKSILVER_READ_SOURCE=sanity."
-    },
-    {
-      "path": "lib/sanity-company-reads.ts",
-      "reason": "The read seam's Sanity adapter: the one place the console's decisions and entity directory still use GROQ, kept so both sources can be compared."
     }
   ]
 }

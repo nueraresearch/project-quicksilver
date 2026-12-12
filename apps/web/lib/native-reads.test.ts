@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-import { ENTITY_DIRECTORY_LIMIT } from './entity-directory.ts'
+import { ENTITY_DIRECTORY_LIMIT } from './company-model.ts'
 import { loadNativeCompany, loadNativeDecision, loadNativeDecisionList, toDecisionRow } from './native-reads.ts'
 
 const HOST = { url: 'http://127.0.0.1:8788', token: 'native-console-token-1234567890' }
@@ -173,5 +173,6 @@ test('the console read routes go through one seam and never name a backend', () 
 
   const seam = readFileSync(new URL('./company-reads.ts', import.meta.url), 'utf8')
   assert.match(seam, /nativeCompanyReads/)
-  assert.match(seam, /createSanityCompanyReads/)
+  assert.doesNotMatch(seam, /createSanityCompanyReads|sanity-company-reads/)
+  assert.match(seam, /sanity-read-retired/)
 })

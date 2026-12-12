@@ -46,7 +46,6 @@ async function main() {
     "organization": count(*[_type == "organization"]),
     "capabilities": count(*[_type == "capability"]),
     "policies": count(*[_type == "policy"]),
-    "entities": count(*[_type == "entity"]),
     "departments": count(*[_type == "department"]),
     "objectives": count(*[_type == "objective"]),
     "workflows": count(*[_type == "workflow"]),

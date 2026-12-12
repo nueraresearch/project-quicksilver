@@ -41,8 +41,8 @@ Company-model questions go through the Sanity Context tools, as before.
 
 - It cannot read the host's approved actions, Genesis experiments, hosting or media; the web app
   does not talk to the host.
-- It does not stream. A conversation is kept for the tab (it survives closing the panel and a reload) and
-  is gone when the tab closes.
+- It does not stream. A conversation is stored natively for the signed-in person, scoped to the tenant:
+  the newest 20 turns are kept for 30 days, a reload restores them, and a new conversation deletes them.
 - Published catalog agents cannot be run from chat: a catalog entry is a reviewed definition, and the
   app has no runtime that executes one. Only the seven built-in specialists and published workflows
   can be offered.

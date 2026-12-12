@@ -359,6 +359,12 @@ test('rollback is proposed through the host by a different human after a deviati
   try {
     await proposedDecision(repository)
     await fetch(`${url}/api/decisions/decision-host/approve`, { method: 'POST', headers: bearer(TOKENS.quality) })
+    const observed = await fetch(`${url}/api/decisions/decision-host/observe`, {
+      method: 'POST',
+      headers: { ...bearer(TOKENS.operations), 'content-type': 'application/json' },
+      body: JSON.stringify({ note: 'Downtime rose after the change.', deviation: true }),
+    })
+    assert.equal(observed.status, 200)
 
     const rollback = await fetch(`${url}/api/decisions/decision-host/rollback`, {
       method: 'POST',
@@ -387,6 +393,11 @@ test('rollback is proposed through the host by a different human after a deviati
 
     await proposedDecision(repository, 'decision-host-2')
     await fetch(`${url}/api/decisions/decision-host-2/approve`, { method: 'POST', headers: bearer(TOKENS.quality) })
+    await fetch(`${url}/api/decisions/decision-host-2/observe`, {
+      method: 'POST',
+      headers: { ...bearer(TOKENS.operations), 'content-type': 'application/json' },
+      body: JSON.stringify({ note: 'Downtime rose after the change.', deviation: true }),
+    })
     const approver = await fetch(`${url}/api/decisions/decision-host-2/rollback`, {
       method: 'POST',
       headers: { ...bearer(TOKENS.quality), 'content-type': 'application/json' },
@@ -394,6 +405,43 @@ test('rollback is proposed through the host by a different human after a deviati
     })
     assert.equal(approver.status, 403)
     assert.equal(((await approver.json()) as { code: string }).code, 'separation-of-duties')
+  } finally {
+    await host.close()
+  }
+})
+
+test('an entity is written and read natively, and a malformed entity is refused', async () => {
+  const { host, url } = await makeHost()
+  try {
+    const created = await fetch(`${url}/api/entity`, {
+      method: 'POST',
+      headers: { ...bearer(TOKENS.founder), 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'entity-native-write', fields: { name: 'Native Writer', entityType: 'agent' } }),
+    })
+    assert.equal(created.status, 201)
+
+    const read = await fetch(`${url}/api/entity/entity-native-write`, { headers: bearer(TOKENS.founder) })
+    assert.equal(read.status, 200)
+    assert.equal(((await read.json()) as { record: { fields: { kind: string } } }).record.fields.kind, 'agent')
+
+    const bad = await fetch(`${url}/api/entity`, {
+      method: 'POST',
+      headers: { ...bearer(TOKENS.founder), 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'entity-bad', fields: { name: 'Bad', entityType: 'wizard' } }),
+    })
+    assert.equal(bad.status, 400)
+    assert.equal((await fetch(`${url}/api/entity/entity-bad`, { headers: bearer(TOKENS.founder) })).status, 404)
+
+    const updated = await fetch(`${url}/api/entity/entity-native-write`, {
+      method: 'PUT',
+      headers: { ...bearer(TOKENS.founder), 'content-type': 'application/json' },
+      body: JSON.stringify({ fields: { name: 'Native Writer 2', entityType: 'service' } }),
+    })
+    assert.equal(updated.status, 200)
+    assert.equal(((await updated.json()) as { record: { fields: { kind: string } } }).record.fields.kind, 'service')
+
+    // The same id in another tenant is absent, never shared.
+    assert.equal((await fetch(`${url}/api/entity/entity-native-write`, { headers: bearer(TOKENS.other) })).status, 404)
   } finally {
     await host.close()
   }
@@ -659,9 +707,19 @@ test('rejecting a rollback proposal restores the decision, and resume withdraws 
         headers: bearer(TOKENS.operations),
         body: JSON.stringify({ reason: 'A deviation was observed on the line.' }),
       })
+    const observeDeviation = (id: string) =>
+      fetch(`${url}/api/decisions/${id}/observe`, {
+        method: 'POST',
+        headers: bearer(TOKENS.operations),
+        body: JSON.stringify({ note: 'A deviation was observed on the line.', deviation: true }),
+      })
 
     await proposedDecision(repository, 'decision-rb')
     await fetch(`${url}/api/decisions/decision-rb/approve`, { method: 'POST', headers: bearer(TOKENS.quality) })
+    // A rollback without an observed deviation is refused before anything is written.
+    assert.equal((await rollbackRequest('decision-rb')).status, 409)
+    assert.equal(await statusOf('decision-rb'), 'approved')
+    assert.equal((await observeDeviation('decision-rb')).status, 200)
     assert.equal((await rollbackRequest('decision-rb')).status, 200)
     assert.equal(await statusOf('decision-rb'), 'rollback-proposed')
 
@@ -676,6 +734,7 @@ test('rejecting a rollback proposal restores the decision, and resume withdraws 
 
     await proposedDecision(repository, 'decision-rb-2')
     await fetch(`${url}/api/decisions/decision-rb-2/approve`, { method: 'POST', headers: bearer(TOKENS.quality) })
+    assert.equal((await observeDeviation('decision-rb-2')).status, 200)
     assert.equal((await rollbackRequest('decision-rb-2')).status, 200)
     const resumed = await fetch(`${url}/api/decisions/decision-rb-2/resume`, { method: 'POST', headers: bearer(TOKENS.quality) })
     assert.equal(resumed.status, 200)

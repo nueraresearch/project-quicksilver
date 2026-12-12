@@ -30,12 +30,12 @@ test('chat has stop, try again, a remembered conversation and page awareness', (
   assert.match(widget, /aria-label="Stop answering"/)
   assert.match(widget, /AbortController/)
   assert.match(widget, />Try again<\/button>/)
-  assert.match(widget, /loadChat<ChatMessage>\(\)/)
-  assert.match(widget, /saveChat\(messages\)/)
+  assert.match(widget, /fetch\('\/api\/chat', \{ headers: consoleHeaders\('\/api\/chat', access\.token\)/)
+  assert.match(widget, /method: 'DELETE'/)
+  assert.match(widget, /mergeChatHistory\(turns, current\)/)
   assert.match(widget, /prefill/)
-  const chatStore = readFileSync(new URL('./chat-store.ts', import.meta.url), 'utf8')
-  assert.match(chatStore, /sessionStorage/)
-  assert.match(chatStore, /catch/)
+  assert.doesNotMatch(widget, /loadChat|saveChat|sessionStorage/)
+  assert.doesNotMatch(widget, /chat-store/)
 })
 
 test('chat reads the whole app through /api/chat and links only to pages of the app', () => {
