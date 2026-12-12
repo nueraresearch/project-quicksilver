@@ -65,9 +65,10 @@ test('the native content admin creates, edits, publishes, archives, deletes and 
 
     const tenantB = { ...env, QUICKSILVER_TENANT_ID: 'tenant-b' }
     assert.equal((await contentAdminList(caller, 'qs_policies', {}, tenantB)).records.length, 0)
+    // The id exists in tenant A, so tenant B's read is a cross-tenant refusal.
     await assert.rejects(
       () => contentAdminGet(caller, 'qs_policies', 'policy-native', tenantB),
-      (error: unknown) => error instanceof ContentAdminRefusal && error.status === 404,
+      (error: unknown) => error instanceof ContentAdminRefusal && error.status === 403 && error.code === 'tenant-mismatch',
     )
   } finally {
     await rm(root, { recursive: true, force: true })

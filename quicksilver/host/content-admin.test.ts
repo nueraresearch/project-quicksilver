@@ -142,8 +142,11 @@ test('content administration is human-only, tenant-scoped and revision-checked',
     )
     assert.equal((revisions.revisions as unknown[]).length, 5, 'create, update, archive, delete and restore each wrote a revision')
 
+    // The record exists in tenant A, so tenant B's read is a cross-tenant refusal,
+    // not a 404: 404 is reserved for an id that exists nowhere.
     const foreignRead = await fetch(`${url}/api/content/qs_policies/policy-admin`, { headers: bearer(TOKENS.b) })
-    assert.equal(foreignRead.status, 404, 'another tenant sees no record and no existence signal')
+    assert.equal(foreignRead.status, 403)
+    assert.equal(((await foreignRead.json()) as { code?: string }).code, 'tenant-mismatch')
     const foreignList = await json(await fetch(`${url}/api/content/qs_policies`, { headers: bearer(TOKENS.b) }))
     assert.equal((foreignList.records as unknown[]).length, 0)
 

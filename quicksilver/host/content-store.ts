@@ -128,6 +128,11 @@ export function createHostContentStore(root: string): HostContentStore {
     return createRepositories(new FileStore({ root: directory }))
   }
 
+  /** True when another tenant holds this id in this store. Used only to refuse a cross-tenant id. */
+  function foreignTenantHolds(store: string, tenantId: string, id: string): boolean {
+    return new FileStore({ root: directory }).rows(store).some((row) => row.tenant_id !== tenantId && row.id === id)
+  }
+
   function repositoryFor(store: string, editable = false) {
     if (editable) requireEditable(store)
     else requireStore(store)
@@ -181,6 +186,11 @@ export function createHostContentStore(root: string): HostContentStore {
       try {
         return publicRow(await repository.get(tenant, id, { includeDraft: true }))
       } catch (error) {
+        // A foreign id is a boundary refusal, not a missing row: the caller must
+        // not be able to tell a record it may never read from one that is absent.
+        if ((error as { code?: unknown })?.code === 'NotFound' && foreignTenantHolds(store, tenant, id)) {
+          refuse('tenant-mismatch', `Content record ${id} belongs to another tenant.`)
+        }
         mapError(error)
       }
     },
@@ -192,6 +202,9 @@ export function createHostContentStore(root: string): HostContentStore {
         const page = await repository.revisions(tenant, id, { limit })
         return page.items
       } catch (error) {
+        if ((error as { code?: unknown })?.code === 'NotFound' && foreignTenantHolds(store, tenant, id)) {
+          refuse('tenant-mismatch', `Content record ${id} belongs to another tenant.`)
+        }
         mapError(error)
       }
     },
@@ -221,6 +234,9 @@ export function createHostContentStore(root: string): HostContentStore {
           }),
         )
       } catch (error) {
+        if ((error as { code?: unknown })?.code === 'NotFound' && foreignTenantHolds(store, tenant, id)) {
+          refuse('tenant-mismatch', `Content record ${id} belongs to another tenant.`)
+        }
         mapError(error)
       }
     },
