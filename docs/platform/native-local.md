@@ -96,9 +96,8 @@ planning, the native decision store, the agent catalog, native workflow
 publication, native seed fixtures, native content administration, the native entity
 directory, the native operator read models, the native host shadow store, chat
 history, native context retrieval, the tenant-scoped query contracts, the
-migration rehearsal harness and native backup/restore are the native core rows,
-the ontology
-scaffold, API response contracts, tenant
+migration rehearsal harness, native backup/restore and the ontology scaffold are
+the native core rows, API response contracts, tenant
 isolation and SMTP submission are partial, and
 credential-free startup, local identity, model provisioning,
 inbound email, STARTTLS submission and live native delivery are absent.
@@ -138,7 +137,7 @@ the run.
 npm run native:rehearsal -- --root data/rehearsal
 ```
 
-Recorded on an empty root (`core 14 native, 4 partial, 8 absent` matrix):
+Recorded on an empty root (`core 15 native, 3 partial, 8 absent` matrix):
 
 | Domain | Records | Content digest (SHA-256) |
 |---|---:|---|

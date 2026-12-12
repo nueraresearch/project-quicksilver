@@ -63,6 +63,9 @@ export interface NativeSeedResult {
   root: string
   tenantId: string
   counts: Record<string, number>
+  /** Records written on this run, and records that already matched the corpus. */
+  written?: number
+  unchanged?: number
 }
 
 function organizationRecord(entry: OrganizationSeed): NewOntologyRecord {
@@ -296,21 +299,43 @@ function writer(options: NativeSeedOptions) {
   return { root, tenantId, repository, scope }
 }
 
+/**
+ * Write a seed record only when its content differs from the stored record, so a
+ * second seed changes no file and no timestamp. Content equality ignores only
+ * the storage timestamps the repository owns.
+ */
+async function writeIfChanged(
+  repository: TenantRepository,
+  scope: { tenantId: string; principalId: string },
+  record: NewOntologyRecord,
+  run: { written: number; unchanged: number },
+): Promise<void> {
+  const existing = await repository.get(scope, record.type, record.id)
+  if (existing !== undefined && JSON.stringify(existing.fields) === JSON.stringify(record.fields)) {
+    run.unchanged += 1
+    return
+  }
+  await repository.put(scope, record)
+  run.written += 1
+}
+
 /** Write the whole seed dataset through the native ontology repository. */
 export async function seedNatively(options: NativeSeedOptions = {}): Promise<NativeSeedResult> {
   const { root, tenantId, repository, scope } = writer(options)
   const counts: Record<string, number> = {}
+  const run = { written: 0, unchanged: 0 }
   for (const group of seedOntologyRecords()) {
-    for (const record of group.records) await repository.put(scope, record)
+    for (const record of group.records) await writeIfChanged(repository, scope, record, run)
     counts[group.name] = group.records.length
   }
-  return { root, tenantId, counts }
+  return { root, tenantId, counts, ...run }
 }
 
 /** Write only the process definitions, leaving every other record untouched. */
 export async function seedProcessesNatively(options: NativeSeedOptions = {}): Promise<NativeSeedResult> {
   const { root, tenantId, repository, scope } = writer(options)
   const records = seed.workflows.map(workflowRecord)
-  for (const record of records) await repository.put(scope, record)
-  return { root, tenantId, counts: { workflows: records.length } }
+  const run = { written: 0, unchanged: 0 }
+  for (const record of records) await writeIfChanged(repository, scope, record, run)
+  return { root, tenantId, counts: { workflows: records.length }, ...run }
 }

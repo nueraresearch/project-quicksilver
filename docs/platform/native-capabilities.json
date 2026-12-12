@@ -50,14 +50,19 @@
       "provider": "sanity",
       "feature": "Schemas, fields, relations and validation",
       "core": true,
-      "native": "partial",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
         "quicksilver/ontology/index.ts",
+        "quicksilver/host/plugin.ts",
+        "quicksilver/cms/catalog.ts",
+        "quicksilver/cms/relations.ts",
+        "quicksilver/test/c1/tenancy.test.ts",
+        "quicksilver/host/content-admin.test.ts",
         "quicksilver/README.md"
       ],
-      "gaps": "Ten collection schemas exist, but no Strapi host is present and the plugin is not runtime-registered; relations do not enforce same-tenant composite keys.",
-      "r1": "Keep Sanity authoritative until schema, relation and admin parity pass."
+      "gaps": "Ten collection schemas live in the module, and the native host registers them at startup: a content type with no required, non-configurable `tenantId`, a duplicate collection name or a missing singular name refuses the host. Fields are validated on the served content path by the tenant-scoped C1 repositories and the Content workspace (reserved fields, types, required values, append-only stores), and every declared relation is a same-tenant composite relation: a target that exists only in another tenant is `CrossTenantRelation`, one that exists nowhere is `UnresolvedRelation`, and nothing is rewritten or dropped. The full relation inventory is proved by C1-B05 to C1-B11. Residual: the older ontology file repository behind the decision domain applies the scope and id rules but does not itself re-check every declared relation; that writer is tracked by the tenant-isolation row.",
+      "r1": "Native schemas, fields, relations and validation are the only served content model; Strapi stays an optional adapter that no built-in install requires."
     },
     {
       "id": "content.query.tenant",
