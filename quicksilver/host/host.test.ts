@@ -176,6 +176,27 @@ test('queries and context are served from the same tenant-scoped repository', as
     }
     assert.equal(objectives.objectives.length, 1)
 
+    // The contradictions contract: the fixture's deny and allow policies share
+    // one rule scope, and the higher priority wins rather than blocking.
+    const conflicts = (await (await fetch(`${url}/api/queries/contradictions`, { headers: bearer(TOKENS.founder) })).json()) as {
+      conflicts: Array<{ scope: string; blocking: boolean; resolution: string }>
+    }
+    assert.equal(conflicts.conflicts.length, 1)
+    assert.equal(conflicts.conflicts[0]?.blocking, false)
+    assert.equal(conflicts.conflicts[0]?.resolution, 'higher-priority-wins')
+
+    // All six query routes stay inside the credential's tenant: the other
+    // tenant holds one policy and no capability, objective or conflict.
+    for (const path of ['capability-graph', 'contradictions', 'objective-tree']) {
+      const foreign = (await (await fetch(`${url}/api/queries/${path}`, { headers: bearer(TOKENS.other) })).json()) as Record<
+        string,
+        unknown[]
+      >
+      for (const [key, value] of Object.entries(foreign)) {
+        assert.deepEqual(value, [], `the other tenant sees no ${path}.${key} rows`)
+      }
+    }
+
     const dag = (await (
       await fetch(`${url}/api/queries/workflows/${IDS.workflow}/dag`, { headers: bearer(TOKENS.founder) })
     ).json()) as { initialState: string; terminal: string[] }

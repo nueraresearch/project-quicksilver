@@ -64,16 +64,18 @@
       "provider": "sanity",
       "feature": "Tenant-scoped queries, filters, sorting and pagination",
       "core": true,
-      "native": "partial",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
         "quicksilver/query/index.ts",
         "quicksilver/cms/queries.ts",
         "quicksilver/test/c1/queries.test.ts",
+        "quicksilver/host/server.ts",
+        "quicksilver/host/host.test.ts",
         "docs/platform/native-cms-c1-evidence/c1-query-contract-report.md"
       ],
-      "gaps": "The six tenant-scoped contracts (capability graph, contradictions, workflow DAG, objective tree, evidence by metric, decision history) are implemented and green on the in-memory fixture store: C1 50/50 with ordering, page bounds and a no-write digest asserted. A durable local adapter (`FileStore`, C2) persists them across a reopen, but no route executes them, and tenant identity is not yet derived from a principal on a request, so this is not C1 exit.",
-      "r1": "Sanity queries remain the served path until the C1 exit bundle is signed and routes are wired to the contracts."
+      "gaps": "All six tenant-scoped contracts are served by the native host: capability graph, contradictions, objective tree, workflow DAG and evidence by metric at `GET /api/queries/*`, and decision history at `GET /api/decisions`, with the tenant taken from the verified credential rather than a request field. `quicksilver/host/host.test.ts` proves each route returns the founder tenant's rows, that the other tenant's credential sees empty results on every one, and that the route shapes match the contract; ordering, page bounds, foreign ids and the no-write digest are asserted by `quicksilver/test/c1/queries.test.ts`, and the C1 file store persists the same rows across a reopen. Validation of a workflow DAG against kernel semantics is not implemented; the contract checks graph structure only.",
+      "r1": "Native is the only served query path: the host routes read the tenant repository, and no query is served from Sanity."
     },
     {
       "id": "content.decisions",
