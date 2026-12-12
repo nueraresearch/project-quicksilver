@@ -1,6 +1,8 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+
+import { nativeDataDir } from './native-store-dir.ts'
 import { tmpdir } from 'node:os'
 import type { Principal } from '@quicksilver/kernel/identity'
 import type { SanityClient } from '@sanity/client'
@@ -47,16 +49,19 @@ export function digestAuthSecret(value: string): string {
 /**
  * Resolve the durable JSONL path for OIDC session state.
  *
- * Mirrors the other native stores: an explicit path, then `QUICKSILVER_DATA_DIR`,
- * then a tmpdir file under `NODE_TEST_CONTEXT`, failing closed otherwise.
+ * Mirrors the other native stores: an explicit path, then the native data
+ * directory (`QUICKSILVER_DATA_DIR` or `QUICKSILVER_NATIVE_DATA_DIR`, a test
+ * tmpdir under `NODE_TEST_CONTEXT`, and `data/native` on a clean install). A
+ * session store is not a credential: a fresh install must resolve it without
+ * one, or local sign-in fails on the first request.
  */
 export function resolveOidcSessionStorePath(env: Readonly<Record<string, string | undefined>> = process.env): string {
   const configured = env.QUICKSILVER_OIDC_SESSION_STORE_PATH?.trim()
   if (configured) return configured
-  const dataDir = env.QUICKSILVER_DATA_DIR?.trim()
+  const dataDir = env.QUICKSILVER_DATA_DIR?.trim() || env.QUICKSILVER_NATIVE_DATA_DIR?.trim()
   if (dataDir) return join(dataDir, 'oidc-sessions.jsonl')
   if (process.env.NODE_TEST_CONTEXT) return join(tmpdir(), `quicksilver-web-oidc-sessions-${process.pid}.jsonl`)
-  throw new Error('Set QUICKSILVER_OIDC_SESSION_STORE_PATH or QUICKSILVER_DATA_DIR so OIDC session state has durable storage.')
+  return join(nativeDataDir(env, 'quicksilver-web-oidc-sessions'), 'oidc-sessions.jsonl')
 }
 
 function readRecords(path: string): unknown[] {
@@ -73,9 +78,11 @@ function readRecords(path: string): unknown[] {
 }
 
 function appendRecord(path: string, record: unknown): void {
-  mkdirSync(dirname(path), { recursive: true })
-  const fd = openSync(path, 'a')
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const fd = openSync(path, 'a', 0o600)
   try {
+    // The record holds session digests, never tokens; keep it owner-only anyway.
+    fchmodSync(fd, 0o600)
     writeSync(fd, `${JSON.stringify(record)}\n`, undefined, 'utf8')
     fsyncSync(fd)
   } finally {

@@ -925,6 +925,23 @@
         "requestBody": { "$ref": "#/components/requestBodies/BusinessAgentRequest" }
       }
     },
+    "/api/auth/local/start": {
+      "get": {
+        "operationId": "startLocalSession",
+        "tags": [
+          "Identity"
+        ],
+        "summary": "Sign in as this installation's local owner (no identity provider)",
+        "responses": {
+          "303": {
+            "description": "Redirects to the console and sets an HttpOnly local session cookie."
+          },
+          "403": {
+            "description": "Local sign-in is refused: an OIDC issuer is configured, or the request is not loopback."
+          }
+        }
+      }
+    },
     "/api/auth/oidc/start": {
       "get": {
         "operationId": "startOidcLogin",

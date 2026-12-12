@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mapVerifiedOidcIdentity, parseOidcIdentityBindings, verifyOidcIdToken } from './oidc-identities.ts'
 import { digestAuthSecret, oidcSessionStore, type OidcSessionStore } from './oidc-session-store.ts'
+import { readLocalSession, revokeLocalSession } from './local-identity.ts'
 
 export const OIDC_SESSION_COOKIE = '__Host-quicksilver-session'
 export const OIDC_LOGIN_COOKIE = '__Host-quicksilver-oidc'
@@ -343,7 +344,7 @@ export interface BrowserSessionPrincipal {
 
 export async function readBrowserSession(request: Request, env: OidcBrowserEnv, deps: Pick<OidcAuthDependencies, 'store' | 'now'> = {}): Promise<BrowserSessionPrincipal | null> {
   const token = cookieValue(request, OIDC_SESSION_COOKIE)
-  if (!token) return null
+  if (!token) return readLocalSession(request, env as Readonly<Record<string, string | undefined>>, deps)
   const now = deps.now?.() ?? new Date()
   const session = await (deps.store ?? await oidcSessionStore()).getSession(digestAuthSecret(token), now)
   if (!session || session.revokedAt || Date.parse(session.expiresAt) <= now.getTime()) return null
@@ -362,7 +363,7 @@ export async function readBrowserSession(request: Request, env: OidcBrowserEnv, 
 
 export async function revokeBrowserSession(request: Request, env: OidcBrowserEnv, deps: Pick<OidcAuthDependencies, 'store' | 'now'> = {}): Promise<boolean> {
   const token = cookieValue(request, OIDC_SESSION_COOKIE)
-  if (!token) return true
+  if (!token) return revokeLocalSession(request, env as Readonly<Record<string, string | undefined>>, deps)
   return (deps.store ?? await oidcSessionStore()).revokeSession(digestAuthSecret(token), deps.now?.() ?? new Date())
 }
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,7 +8,7 @@ import { register } from '../instrumentation.ts'
 import { nativeDataDir } from './native-store-dir.ts'
 import { readSource } from './native-host.ts'
 import { ensureDecisionProcess, openNativeDecisionDomain } from './native-decision-store.ts'
-import { nativeOidcSessionStore } from './oidc-session-store.ts'
+import { nativeOidcSessionStore, resolveOidcSessionStorePath } from './oidc-session-store.ts'
 import { startOidcLogin } from './oidc-browser-auth.ts'
 
 /**
@@ -63,6 +63,17 @@ test('the console reads its native store, not Sanity, when nothing is configured
   assert.equal(readSource({ QUICKSILVER_DATA_DIR: 'data/native' }).kind, 'native-local')
 })
 
+test('the session store resolves a durable path with no session variable', () => {
+  const saved = process.env.NODE_TEST_CONTEXT
+  delete process.env.NODE_TEST_CONTEXT
+  try {
+    assert.equal(resolveOidcSessionStorePath({}), join(process.cwd(), 'data', 'native', 'oidc-sessions.jsonl'))
+    assert.equal(resolveOidcSessionStorePath({ QUICKSILVER_NATIVE_DATA_DIR: '/tmp/qs-x' }), '/tmp/qs-x/oidc-sessions.jsonl')
+  } finally {
+    if (saved !== undefined) process.env.NODE_TEST_CONTEXT = saved
+  }
+})
+
 test('the native data directory resolves without a credential or a data variable', () => {
   const dir = nativeDataDir({})
   assert.equal(dir, join(process.cwd(), 'data', 'native'))
@@ -103,6 +114,7 @@ test('the session store is native: it saves, reads and revokes a session without
     assert.equal(await store.revokeSession(session.tokenDigest, now), true)
     assert.equal(await store.getSession(session.tokenDigest, now), null)
     assert.equal(await store.revokeSession(session.tokenDigest, now), false)
+    assert.equal(statSync(path).mode & 0o777, 0o600, 'the session file is owner-only')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

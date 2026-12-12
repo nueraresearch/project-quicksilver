@@ -54,7 +54,7 @@ test('the committed docs quote the committed matrix', () => {
 })
 
 test('a drifted core total fails while the same fixture unedited passes', () => {
-  const good = fixture('- **26 core capabilities:** 16 native, 3 partial, 7 absent.\n')
+  const good = fixture('- **26 core capabilities:** 17 native, 3 partial, 6 absent.\n')
   const goodRun = run('--docs', good, '--matrix', matrix)
   assert.equal(goodRun.status, 0, goodRun.stderr)
 
@@ -63,7 +63,7 @@ test('a drifted core total fails while the same fixture unedited passes', () => 
   assert.equal(badRun.status, 1)
   assert.match(badRun.stderr, /CAPABILITY TOTALS FAILED/)
   assert.match(badRun.stderr, /doc-\d+\.md:1 core: quoted 3 native, 6 partial, 15 absent of 24/)
-  assert.match(badRun.stderr, /the matrix has 16 native, 3 partial, 7 absent of 26/)
+  assert.match(badRun.stderr, /the matrix has 17 native, 3 partial, 6 absent of 26/)
   assert.match(badRun.stderr, /This is not a pass\./)
 })
 
@@ -82,7 +82,7 @@ test('a wrong capability count fails even when the status split is right', () =>
   const result = run('--docs', bad, '--matrix', matrix)
   assert.equal(result.status, 1)
   assert.match(result.stderr, /quoted 5 native, 6 partial, 11 absent of 22/)
-  assert.match(result.stderr, /the matrix has 16 native, 3 partial, 7 absent of 26/)
+  assert.match(result.stderr, /the matrix has 17 native, 3 partial, 6 absent of 26/)
 })
 
 test('a doc set that quotes nothing fails instead of passing over nothing', () => {

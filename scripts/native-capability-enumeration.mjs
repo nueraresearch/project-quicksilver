@@ -53,10 +53,8 @@ const NAMED = [
   { phrase: 'backup/restore', ids: ['content.backup-restore'] },
   { phrase: 'credential-free startup', ids: ['content.credential-free-startup'] },
   { phrase: 'the native session store', ids: ['identity.session-store'] },
-  {
-    phrase: 'local identity',
-    ids: ['identity.oidc-signin', 'identity.local-enrollment'],
-  },
+  { phrase: 'local enrollment', ids: ['identity.local-enrollment'] },
+  { phrase: 'local identity', ids: ['identity.oidc-signin'] },
   { phrase: 'model provisioning', ids: ['inference.local-install'] },
   { phrase: 'inbound email', ids: ['email.inbound'] },
   { phrase: 'STARTTLS submission', ids: ['email.starttls'] },

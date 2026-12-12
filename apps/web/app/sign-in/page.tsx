@@ -9,7 +9,7 @@ import { returnToFrom, signInHref } from '@/lib/session-control'
 
 const DEMO = process.env.NEXT_PUBLIC_QUICKSILVER_DEMO_MODE === 'on'
 
-type Status = { signInAvailable: boolean }
+type Status = { signInAvailable: boolean; localSignInAvailable: boolean }
 
 export default function SignInPage() {
   const [returnTo, setReturnTo] = useState('/')
@@ -26,8 +26,8 @@ export default function SignInPage() {
     void resolveConsoleAccess().then(setAccess)
     void fetch('/api/auth/status', { cache: 'no-store', credentials: 'same-origin' })
       .then((response) => response.json())
-      .then((body: { signInAvailable?: boolean }) => setStatus({ signInAvailable: body.signInAvailable === true }))
-      .catch(() => setStatus({ signInAvailable: false }))
+      .then((body: { signInAvailable?: boolean; localSignInAvailable?: boolean }) => setStatus({ signInAvailable: body.signInAvailable === true, localSignInAvailable: body.localSignInAvailable === true }))
+      .catch(() => setStatus({ signInAvailable: false, localSignInAvailable: false }))
   }, [])
 
   async function useToken(token: string) {
@@ -83,6 +83,14 @@ export default function SignInPage() {
           ) : (
             <p>Organisation sign-in is not set up for this site. If you were given an access token, use it below.</p>
           )}
+        </section>
+      )}
+
+      {!access?.signedIn && status?.localSignInAvailable && (
+        <section className="qs-panel space-y-3" aria-labelledby="signin-local">
+          <h2 id="signin-local" className="text-lg font-semibold">This installation</h2>
+          <p>No organisation account is set up for this site. Sign in as the local owner of this installation.</p>
+          <p><a className="qs-action-primary" href="/api/auth/local/start">Sign in as the local owner</a></p>
         </section>
       )}
 
