@@ -27,7 +27,7 @@ export async function POST(request: Request, ctx: Context) {
   }
   try {
     const record = await contentAdminAction(
-      { principalId: caller.principalId, principalKind: caller.principalKind },
+      { principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind },
       store,
       id,
       'publish',

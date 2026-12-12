@@ -41,7 +41,7 @@ export async function POST(request: Request) {
       profile,
       memory: webAgentMemoryFor(definition.id),
       // Grounding comes from the caller's native tenant context, not Sanity Context MCP.
-      buildTools: (callLog) => createNativeContextTools({ principalId: caller.principalId }, callLog),
+      buildTools: (callLog) => createNativeContextTools({ principalId: caller.principalId, tenantId: caller.tenantId }, callLog),
       signal: request.signal,
     })
     const completedAt = Date.now()

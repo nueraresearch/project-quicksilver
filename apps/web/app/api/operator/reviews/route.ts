@@ -24,7 +24,7 @@ export async function GET(request: Request) {
   const caller = await guardWebRoute(request, 'decisions')
   if (!caller.ok) return NextResponse.json(caller.body, { status: caller.status, headers: caller.headers })
 
-  const source = operatorReads({ principalId: caller.principalId, principalKind: caller.principalKind })
+  const source = operatorReads({ principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind })
   if (!source.ok) {
     return NextResponse.json(source.body, { status: source.status, headers: { 'cache-control': 'no-store' } })
   }
@@ -57,7 +57,7 @@ export async function POST(request: Request) {
 
   const cadence: ReviewCadence = CADENCES.includes(body.cadence as ReviewCadence) ? (body.cadence as ReviewCadence) : 'daily'
 
-  const source = operatorReads({ principalId: caller.principalId, principalKind: caller.principalKind })
+  const source = operatorReads({ principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind })
   if (!source.ok) {
     return NextResponse.json(source.body, { status: source.status, headers: { 'cache-control': 'no-store' } })
   }

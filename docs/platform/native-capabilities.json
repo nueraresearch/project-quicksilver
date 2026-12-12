@@ -314,17 +314,18 @@
       "provider": "sanity",
       "feature": "Tenant isolation and unauthorized-access refusals",
       "core": true,
-      "native": "partial",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
-        "quicksilver/README.md",
+        "apps/web/lib/native-tenant-isolation.test.ts",
+        "apps/web/lib/session-tenants.test.ts",
+        "quicksilver/repository/repository.test.ts",
         "quicksilver/test/c1/tenancy.test.ts",
-        "quicksilver/host/operator-shadow.test.ts",
-        "apps/web/lib/native-operator-host.test.ts",
-        "docs/platform/native-cms-c1-evidence/c1-query-contract-report.md"
+        "quicksilver/host/shadow-admin.test.ts",
+        "apps/web/lib/native-operator-host.test.ts"
       ],
-      "gaps": "Every schema carries tenantId, but the field alone is not a boundary. C1 proves the fixture store refuses a blank tenant, returns empty or null for a foreign ID without widening scope, and leaves every catalog table unchanged after the six queries. The host now derives tenant and principal from the verified credential for ontology and operator routes; the operator shadow suite proves a populated tenant, an empty tenant and cross-tenant isolation, and the console host-path suite proves the same through the read models. Still open: same-tenant relations are not enforced in a production repository, and routes outside the host path have not all moved to credential-derived tenants.",
-      "r1": "Sanity plus kernel authorization remains the isolation path until C1 exits and a production repository enforces same-tenant relations."
+      "gaps": "Every native read path derives the tenant from the verified caller, never from a request body or an environment default it can contradict: resolveCallerTenant refuses a caller whose tenant differs from QUICKSILVER_TENANT_ID before a store opens, and all route callers carry the session tenant. A record id owned by another tenant is refused with tenant-mismatch on the decision, entity and shadow get paths, not returned as null or as a 404. The two-tenant suite seeds decisions, entities, operator commitments, calendar items, reviews, metrics, shadow records and memory for two tenants in one data root with only PATH, HOME, NODE_ENV and the data directory set, and asserts each read model serves only the caller's rows while the other tenant's id refuses; reading as the second tenant returns the second tenant's rows, so a removed tenant filter fails the suite. Residual: a deployment still has to set QUICKSILVER_TENANT_ID to the tenant it serves, and a caller without a session tenant reads the deployment tenant.",
+      "r1": "The native store enforces the tenant at the data boundary; adding a read path that takes a tenant from a body, a query string or an agent output would reopen this row."
     },
     {
       "id": "content.backup-restore",

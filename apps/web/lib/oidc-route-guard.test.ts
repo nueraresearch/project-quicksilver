@@ -40,7 +40,7 @@ test('OIDC browser sessions pass through the same permission checks and authoriz
     resetWebRateLimits()
     const request = new Request('https://app.example.test/api/workflows/publish', { headers: { cookie: `__Host-quicksilver-session=${secret}` } })
     const allowed = await guardWebRoute(request, 'workflows/publish')
-    assert.deepEqual(allowed, { ok: true, principalId: 'entity-ana', principalKind: 'human' })
+    assert.deepEqual(allowed, { ok: true, principalId: 'entity-ana', principalKind: 'human', tenantId: 'acme' })
     assert.equal(audits.at(-1)?.outcome, 'allow')
     assert.equal(audits.at(-1)?.actorId, 'entity-ana')
 

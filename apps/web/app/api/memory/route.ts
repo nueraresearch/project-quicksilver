@@ -4,6 +4,7 @@ import { guardWebRoute } from '@/lib/route-guard'
 import { apiErrorBody } from '@/lib/api-errors'
 import { companyModelReads } from '@/lib/company-reads'
 import { productMemoryFor, publicMemory, validateMemoryInput } from '@/lib/product-memory'
+import { resolveCallerTenant } from '@/lib/native-tenant'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -12,7 +13,7 @@ export async function GET(request: Request): Promise<Response> {
   const caller = await guardWebRoute(request, 'memory/read')
   if (!caller.ok) return NextResponse.json(caller.body, { status: caller.status, headers: caller.headers })
   try {
-    const book = productMemoryFor(process.env.QUICKSILVER_TENANT_ID?.trim() || 'default', caller.principalId)
+    const book = productMemoryFor(resolveCallerTenant(caller, process.env), caller.principalId)
     const entries = (await book.all()).filter((entry) => entry.status !== 'deleted').map(publicMemory)
     return NextResponse.json({ entries, persistence: 'durable-configured' }, { headers: { 'cache-control': 'no-store' } })
   } catch (error) {
@@ -29,7 +30,7 @@ export async function POST(request: Request): Promise<Response> {
   const input = validateMemoryInput(body)
   if (!input.ok) return NextResponse.json(apiErrorBody(input.error, 400), { status: 400 })
   try {
-    const tenantId = process.env.QUICKSILVER_TENANT_ID?.trim() || 'default'
+    const tenantId = resolveCallerTenant(caller, process.env)
     if (input.decisionId) {
       // The decision check goes through the same read seam as every other
       // decision view, so it follows the configured native host or the explicit

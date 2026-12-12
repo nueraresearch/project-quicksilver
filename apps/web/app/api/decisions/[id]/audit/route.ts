@@ -24,6 +24,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
   const reads = companyModelReads({
     principalId: caller.principalId,
+    tenantId: caller.tenantId,
     ...(caller.principalKind === undefined ? {} : { principalKind: caller.principalKind }),
   })
   if (!reads.ok) return NextResponse.json(reads.body, { status: reads.status, headers: { 'cache-control': 'no-store' } })

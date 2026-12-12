@@ -63,7 +63,7 @@ export async function POST(
     )
   }
 
-  const domain = openNativeDecisionDomain({ principalId: caller.principalId, principalKind: 'human' })
+  const domain = openNativeDecisionDomain({ principalId: caller.principalId, tenantId: caller.tenantId, principalKind: 'human' })
   try {
     const result = await observeNativeDecision(domain, id, {
       ...(typeof body.note === 'string' ? { note: body.note } : {}),

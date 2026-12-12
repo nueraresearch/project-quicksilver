@@ -123,9 +123,11 @@ test('a human owns the overlay while the source record stays read-only and stale
 
     const otherTenant = await store.list(OTHER)
     assert.deepEqual(otherTenant, [])
+    // A record the other tenant owns is refused as a cross-tenant read, not
+    // reported as missing: a 404 would let the caller retry an id it can never read.
     await assert.rejects(
       () => store.get(OTHER, 'shadow-rec-1'),
-      (error: unknown) => (error as { code?: string }).code === 'unknown-record',
+      (error: unknown) => (error as { code?: string }).code === 'tenant-mismatch',
     )
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -149,7 +151,8 @@ test('the host shadow API derives the tenant from the credential and refuses age
     const otherList = await fetch(`${host.url}/api/shadow`, { headers: bearer(TOKENS.other) })
     assert.deepEqual(((await otherList.json()) as { records: unknown[] }).records, [])
     const otherGet = await fetch(`${host.url}/api/shadow/shadow-http-1`, { headers: bearer(TOKENS.other) })
-    assert.equal(otherGet.status, 404)
+    assert.equal(otherGet.status, 403)
+    assert.equal(((await otherGet.json()) as { code?: string }).code, 'tenant-mismatch')
 
     const overlay = await post(host.url, '/api/shadow/shadow-http-1', TOKENS.human, {
       expectedRevision: 0,

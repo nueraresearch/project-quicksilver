@@ -97,8 +97,8 @@ publication, native seed fixtures, native content administration, the native ent
 directory, the native operator read models, the native host shadow store, chat
 history, native context retrieval, the tenant-scoped query contracts, the
 migration rehearsal harness, native backup/restore, the native session store, local
-enrollment, credential-free startup, API response contracts and the ontology scaffold are
-the native core rows, tenant isolation and SMTP submission are partial, and
+enrollment, credential-free startup, API response contracts, tenant isolation and the
+ontology scaffold are the native core rows, SMTP submission is partial, and
 local identity, model provisioning, inbound email, STARTTLS submission and live
 native delivery are absent.
 Sanity, OIDC and Resend stay required for those features; removing any of them

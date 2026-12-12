@@ -47,7 +47,7 @@ export async function GET(request: Request) {
   const caller = await guardWebRoute(request, 'chat/history')
   if (!caller.ok) return NextResponse.json(caller.body, { status: caller.status, headers: caller.headers })
   try {
-    return NextResponse.json({ turns: await loadChatHistory({ principalId: caller.principalId }), source: 'native' }, { headers: NO_STORE })
+    return NextResponse.json({ turns: await loadChatHistory({ principalId: caller.principalId, tenantId: caller.tenantId }), source: 'native' }, { headers: NO_STORE })
   } catch (error) {
     return historyRefusal(error)
   }
@@ -58,7 +58,7 @@ export async function DELETE(request: Request) {
   const caller = await guardWebRoute(request, 'chat/history')
   if (!caller.ok) return NextResponse.json(caller.body, { status: caller.status, headers: caller.headers })
   try {
-    await clearChatHistory({ principalId: caller.principalId })
+    await clearChatHistory({ principalId: caller.principalId, tenantId: caller.tenantId })
     return NextResponse.json({ turns: [], source: 'native' }, { headers: NO_STORE })
   } catch (error) {
     return historyRefusal(error)

@@ -47,7 +47,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     )
   }
 
-  const domain = openNativeDecisionDomain({ principalId: caller.principalId, principalKind: 'human' })
+  const domain = openNativeDecisionDomain({ principalId: caller.principalId, tenantId: caller.tenantId, principalKind: 'human' })
   try {
     const result = await resumeNativeDecision(domain, id)
     return NextResponse.json(

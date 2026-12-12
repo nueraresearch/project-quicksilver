@@ -11,7 +11,7 @@
  * permissions and an atomic rename, so a partial write never becomes a record.
  */
 
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { errorMessage, isPlainObject, refuse, QuicksilverRefusal } from '../utils/refusal.ts'
@@ -32,6 +32,8 @@ export interface RepositoryStore {
   write(scope: TenantScope, record: OntologyRecord): Promise<void>
   /** Remove one record. True when it existed, false when it was already absent. */
   remove(scope: TenantScope, type: OntologyType, id: string): Promise<boolean>
+  /** The tenant that holds this record, or null. Used only to refuse a cross-tenant id. */
+  tenantOf(type: OntologyType, id: string): Promise<string | null>
 }
 
 export interface OntologyRepository {
@@ -40,6 +42,8 @@ export interface OntologyRepository {
   put(scope: TenantScope, record: NewOntologyRecord): Promise<OntologyRecord>
   /** Remove one record inside the caller's tenant. False when it was already absent. */
   delete(scope: TenantScope, type: OntologyType, id: string): Promise<boolean>
+  /** Like `get`, but an id another tenant owns refuses with `tenant-mismatch`. */
+  getOwned(scope: TenantScope, type: OntologyType, id: string): Promise<OntologyRecord | undefined>
   /** The single clock every timestamp in this module comes from. */
   now(): Date
 }
@@ -112,6 +116,26 @@ export class TenantRepository implements OntologyRepository {
     return copy(assertOwned(owned, record))
   }
 
+  /**
+   * Get a record, and refuse when the id is held by another tenant.
+   *
+   * `get` returns undefined for an id that is not in the caller's tenant. That
+   * is correct for an absent record but wrong for a record another tenant owns:
+   * a cross-tenant read must fail closed with `tenant-mismatch`, not look like a
+   * missing row the caller can retry as if it never existed.
+   */
+  async getOwned(scope: TenantScope, type: OntologyType, id: string): Promise<OntologyRecord | undefined> {
+    const owned = assertScope(scope)
+    assertType(type)
+    const record = await this.get(owned, type, id)
+    if (record !== undefined) return record
+    const holder = await this.store.tenantOf(type, assertId(id))
+    if (holder !== null) {
+      refuse('tenant-mismatch', `A ${type} record with id ${id} belongs to tenant ${holder}, not ${owned.tenantId}.`)
+    }
+    return undefined
+  }
+
   async list(scope: TenantScope, type: OntologyType): Promise<OntologyRecord[]> {
     const owned = assertScope(scope)
     assertType(type)
@@ -172,6 +196,13 @@ export class MemoryStore implements RepositoryStore {
 
   async remove(scope: TenantScope, type: OntologyType, id: string): Promise<boolean> {
     return this.records.delete(this.key(scope, type, id))
+  }
+
+  async tenantOf(type: OntologyType, id: string): Promise<string | null> {
+    for (const [key, record] of this.records) {
+      if (record.type === type && record.id === id) return record.tenantId
+    }
+    return null
   }
 }
 
@@ -234,6 +265,25 @@ export class FileStore implements RepositoryStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
       refuse('store-failure', `Could not delete ${type} ${id}: ${errorMessage(error)}`)
     }
+  }
+
+  async tenantOf(type: OntologyType, id: string): Promise<string | null> {
+    let names: string[]
+    try {
+      names = await readdir(this.root)
+    } catch {
+      return null
+    }
+    for (const name of names.sort()) {
+      if (!TENANT_ID_PATTERN.test(name)) continue
+      try {
+        const info = await stat(join(this.root, name, type, `${assertId(id)}.json`))
+        if (info.isFile()) return name
+      } catch {
+        continue
+      }
+    }
+    return null
   }
 
   async write(scope: TenantScope, record: OntologyRecord): Promise<void> {

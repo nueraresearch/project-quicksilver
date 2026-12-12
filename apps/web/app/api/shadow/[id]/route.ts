@@ -15,7 +15,7 @@ export async function GET(request: Request, ctx: Context) {
   const { id } = await ctx.params
   try {
     const record = await shadowGet(
-      { principalId: caller.principalId, principalKind: caller.principalKind },
+      { principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind },
       id,
     )
     return NextResponse.json({ record }, { headers: { 'cache-control': 'no-store' } })
@@ -48,7 +48,7 @@ export async function POST(request: Request, ctx: Context) {
   if (Object.keys(overlay).length === 0) return invalidShadowBody('An overlay change needs verdict, outcome or note.')
   try {
     const record = await shadowUpdateOverlay(
-      { principalId: caller.principalId, principalKind: caller.principalKind },
+      { principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind },
       id,
       overlay,
       expectedRevision,

@@ -20,7 +20,7 @@ export async function GET(request: Request, ctx: Context) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) return invalidContentBody('limit must be 1 to 100.')
   try {
     const page = await contentAdminList(
-      { principalId: caller.principalId, principalKind: caller.principalKind },
+      { principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind },
       store,
       {
         limit,
@@ -52,7 +52,7 @@ export async function POST(request: Request, ctx: Context) {
 
   try {
     const record = await contentAdminCreate(
-      { principalId: caller.principalId, principalKind: caller.principalKind },
+      { principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind },
       store,
       fields,
       typeof input.id === 'string' ? input.id : undefined,

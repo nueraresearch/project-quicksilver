@@ -227,7 +227,7 @@ export const DECISION_ROUTE_PERMISSIONS: Readonly<Record<DecisionRoute, readonly
 })
 
 export type DecisionRouteAuthResult =
-  | { ok: true; principalId: string }
+  | { ok: true; principalId: string; tenantId?: string }
   | { ok: false; reason: string; status: 401 | 403 | 503 }
 
 /**
@@ -248,7 +248,7 @@ export async function authorizeDecisionRoute(request: Request, route: DecisionRo
         const caller = checkPrincipalCaller(DECISION_ROUTE_PERMISSIONS[route], { id: session.id, kind: session.kind, tenantId: session.tenantId, roles: session.roles, ...(session.displayName ? { displayName: session.displayName } : {}) }, process.env)
         if (!caller.ok) result = { ok: false, status: caller.status, reason: caller.reason }
         else if (route === 'execute' && caller.kind !== 'human') result = { ok: false, status: 403, reason: 'A human principal is required to execute decisions.' }
-        else result = { ok: true, principalId: caller.principalId }
+        else result = { ok: true, principalId: caller.principalId, ...(caller.tenantId === undefined ? {} : { tenantId: caller.tenantId }) }
       }
     } catch (error) {
       console.error('[oidc] session lookup failed', error instanceof Error ? error.name : 'UnknownError')
@@ -371,11 +371,11 @@ export function checkDecisionRouteCaller(route: DecisionRoute, authorization: st
     return { ok: false, status: 503, reason: 'Principals are misconfigured.' }
   }
   const caller = checkRouteCaller(permissions, authorization, env)
-  return caller.ok ? { ok: true, principalId: caller.principalId } : caller
+  return caller.ok ? { ok: true, principalId: caller.principalId, ...(caller.tenantId === undefined ? {} : { tenantId: caller.tenantId }) } : caller
 }
 
 export type RouteCallerResult =
-  | { ok: true; principalId: string; kind: PrincipalKind }
+  | { ok: true; principalId: string; kind: PrincipalKind; tenantId?: string }
   | { ok: false; reason: string; status: 401 | 403 | 503 }
 
 /**
@@ -425,7 +425,7 @@ export function checkPrincipalCaller(permissions: readonly Permission[], princip
   if (validatePrincipal(principal).length) return { ok: false, status: 503, reason: 'Authenticated principal data is invalid.' }
   if (principal.tenantId !== tenantOf(env)) return { ok: false, status: 403, reason: 'This principal belongs to another tenant.' }
   if (permissions.some((permission) => quietAccessController.authorize(principal, permission, { tenantId: tenantOf(env), kind: 'decision' }).allowed)) {
-    return { ok: true, principalId: principal.id, kind: principal.kind }
+    return { ok: true, principalId: principal.id, kind: principal.kind, tenantId: principal.tenantId }
   }
   accessController.authorize(principal, permissions[0]!, { tenantId: tenantOf(env), kind: 'decision' })
   return { ok: false, status: 403, reason: 'This credential is not permitted to perform this action.' }

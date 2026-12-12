@@ -31,7 +31,7 @@ export function companyModelReads(
     return { ok: true, reads: nativeCompanyReads(nativeHostFor(source, caller)) }
   }
   if (source.kind === 'native-local') {
-    return { ok: true, reads: nativeLocalCompanyReads(caller) }
+    return { ok: true, reads: nativeLocalCompanyReads(caller, env) }
   }
   // The Sanity company-model adapter is retired. Naming Sanity refuses rather
   // than falling back to a store the decision list and entity directory no
