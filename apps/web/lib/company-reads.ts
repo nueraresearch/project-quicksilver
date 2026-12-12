@@ -10,6 +10,7 @@ import type { CompanyModelReads, ReadSourceName } from './company-model.ts'
 import { NativeHostError, nativeHostFor, readSource, type NativeCaller } from './native-host.ts'
 import { nativeCompanyReads } from './native-company-reads.ts'
 import { nativeLocalCompanyReads } from './native-decision-store.ts'
+import { QuicksilverRefusal } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
 
 export interface ReadsRefusal {
   ok: false
@@ -54,6 +55,22 @@ export function readRefusal(
 ): ReadsRefusal {
   if (options.notFound !== undefined && error instanceof NativeHostError && error.status === 404) {
     return { ok: false, status: 404, body: { error: options.notFound, code: 'not-found' } }
+  }
+  // A native store refusal is a typed answer, not an outage: a cross-tenant id
+  // must read as 403 tenant-mismatch, never as 503 or a 404 that hides the boundary.
+  if (error instanceof QuicksilverRefusal) {
+    const code = error.code
+    const status =
+      code === 'tenant-mismatch' || code === 'unauthorized' ? 403
+        : code === 'unknown-record' ? 404
+          : code === 'conflict' ? 409
+            : code === 'invalid-input' ? 400
+              : 503
+    return {
+      ok: false,
+      status,
+      body: { error: options.notFound !== undefined && code === 'unknown-record' ? options.notFound : error.message, code: code === 'unknown-record' ? 'not-found' : code },
+    }
   }
   if (source === 'native') {
     return {
