@@ -13,8 +13,7 @@
 import { nativeGet, type NativeHostSettings } from './native-host.ts'
 import { decisionActionFingerprint } from './decision-fingerprint.ts'
 import { capRows } from './list-bounds.ts'
-import { ENTITY_DIRECTORY_LIMIT } from './entity-directory.ts'
-import type { CapabilityRow, Company, DecisionDetail, DecisionList, DecisionRow, EntityRow } from './company-model.ts'
+import { ENTITY_DIRECTORY_LIMIT, type CapabilityRow, type Company, type DecisionDetail, type DecisionList, type DecisionRow, type EntityRow } from './company-model.ts'
 
 export const NATIVE_SOURCE = 'native' as const
 
@@ -44,6 +43,14 @@ function recordId(record: unknown): string {
 function listRecords(body: unknown): unknown[] {
   const records = asRecord(body).records
   return Array.isArray(records) ? records : []
+}
+
+/** True when a native observation recorded a deviation; null when no observation exists. */
+function observedDeviation(fields: Json): boolean | null {
+  const observations = Array.isArray(fields.observations) ? fields.observations : []
+  if (observations.some((entry) => asRecord(entry).deviation === true)) return true
+  if (fields.deviation !== undefined) return fields.deviation === true
+  return observations.length > 0 ? false : null
 }
 
 const STATUSES_NEEDING_APPROVAL = ['awaiting-approval', 'proposed', 'rollback-proposed']
@@ -113,7 +120,7 @@ export function toDecisionDetail(record: unknown, viewerId: string, soleOperator
     createdAt: text(outer.createdAt),
     executedAt: text(fields.executedAt),
     kind: text(fields.kind),
-    observedDeviation: fields.deviation ?? null,
+    observedDeviation: observedDeviation(fields),
     policyChecks: Array.isArray(snapshot.checks) ? snapshot.checks : null,
     policyResolutions: Array.isArray(snapshot.resolutions) ? snapshot.resolutions : null,
     evidenceTitles: null,

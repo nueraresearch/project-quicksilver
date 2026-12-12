@@ -1,4 +1,4 @@
-import type { CapabilityRef, EntityRef, EntityType, PolicyCheck, PolicyEffect, PolicyRef, RiskLevel } from './types.ts'
+import type { CapabilityRef, PolicyCheck, PolicyEffect, PolicyRef, RiskLevel } from './types.ts'
 import { conditionFromSanity, type SanityGuardCondition } from './process-document.ts'
 import { buildCapabilityGraph } from './capability-graph.ts'
 
@@ -13,7 +13,7 @@ import { buildCapabilityGraph } from './capability-graph.ts'
  *      every capability granted to the actor, so a closure walk from the
  *      action's capability would miss them. Company models are small (tens of
  *      capabilities), so one query is simpler and cannot under-fetch.
- *   2. The actor (ENTITY_QUERY): its capability ids, for requirements and conflicts.
+ *   2. The actor: the caller reads it from the native entity store and passes its capability ids, for requirements and conflicts.
  *   3. Policies (POLICIES_QUERY): cited ones, every policy whose scope is one
  *      of the capability's effective scopes (own plus inherited) OR an ancestor
  *      of one (`finance` reaches `finance.payments`), every policy naming the
@@ -24,8 +24,6 @@ import { buildCapabilityGraph } from './capability-graph.ts'
  */
 
 export const CAPABILITIES_QUERY = `*[_type == "capability"]{ _id, name, riskLevel, "authorizedEntityIds": authorizedEntities[]._ref, policyScopes, "inheritsIds": inherits[]._ref, "requiresIds": requires[]._ref, "conflictsWithIds": conflictsWith[]._ref, riskMultiplier }`
-
-export const ENTITY_QUERY = `*[_type == "entity" && _id == $id][0]{ _id, name, entityType, "capabilityIds": capabilities[]._ref }`
 
 const POLICY_GOVERNS = `(_id in $ids || scope in $scopes || $actorId in appliesTo[]._ref)`
 
@@ -41,13 +39,6 @@ export interface SanityCapabilityDocument {
   requiresIds?: string[] | null
   conflictsWithIds?: string[] | null
   riskMultiplier?: number | null
-}
-
-export interface SanityEntityDocument {
-  _id: string
-  name: string
-  entityType: string
-  capabilityIds?: string[] | null
 }
 
 export interface SanityPolicyDocument {
@@ -69,10 +60,6 @@ export interface SanityPolicyDocument {
 }
 
 const ids = (xs: Array<string | null> | null | undefined): string[] => (xs ?? []).filter((x): x is string => typeof x === 'string' && x.length > 0)
-
-export function entityFromSanity(doc: SanityEntityDocument): EntityRef {
-  return { id: doc._id, name: doc.name, entityType: doc.entityType as EntityType, capabilityIds: doc.capabilityIds ?? [] }
-}
 
 /** Graph fields are included only when set, so a capability without them is unchanged. */
 export function capabilityFromSanity(doc: SanityCapabilityDocument): CapabilityRef {

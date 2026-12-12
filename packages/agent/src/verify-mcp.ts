@@ -165,7 +165,7 @@ async function main() {
     if (tools.groq_query) {
       const queries: Array<[string, string]> = [
         ['count capabilities', 'count(*[_type == "capability"])'],
-        ['first 3 entities', '*[_type == "entity"][0..2]{_id, name, entityType}'],
+        ['first 3 policies', '*[_type == "policy"][0..2]{_id, name}'],
       ]
       for (const [label, query] of queries) {
         console.log('─'.repeat(60))
