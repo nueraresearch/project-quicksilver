@@ -317,6 +317,7 @@
       "native": "native",
       "externalRequired": false,
       "evidence": [
+        "apps/web/lib/native-tenant-isolation-http.test.ts",
         "apps/web/lib/native-tenant-isolation.test.ts",
         "apps/web/lib/session-tenants.test.ts",
         "quicksilver/repository/repository.test.ts",
@@ -324,7 +325,7 @@
         "quicksilver/host/shadow-admin.test.ts",
         "apps/web/lib/native-operator-host.test.ts"
       ],
-      "gaps": "Every native read path derives the tenant from the verified caller, never from a request body or an environment default it can contradict: resolveCallerTenant refuses a caller whose tenant differs from QUICKSILVER_TENANT_ID before a store opens, and all route callers carry the session tenant. A record id owned by another tenant is refused with tenant-mismatch on the decision, entity and shadow get paths, not returned as null or as a 404. The two-tenant suite seeds decisions, entities, operator commitments, calendar items, reviews, metrics, shadow records and memory for two tenants in one data root with only PATH, HOME, NODE_ENV and the data directory set, and asserts each read model serves only the caller's rows while the other tenant's id refuses; reading as the second tenant returns the second tenant's rows, so a removed tenant filter fails the suite. Residual: a deployment still has to set QUICKSILVER_TENANT_ID to the tenant it serves, and a caller without a session tenant reads the deployment tenant.",
+      "gaps": "Every native read path derives the tenant from the verified caller, never from a request body or an environment default it can contradict: resolveCallerTenant refuses a caller whose tenant differs from QUICKSILVER_TENANT_ID before a store opens, and all route callers carry the session tenant. A record id owned by another tenant is refused with tenant-mismatch on the decision, entity and shadow get paths, not returned as null or as a 404. The two-tenant suite seeds decisions, entities, operator commitments, calendar items, reviews, metrics, shadow records and memory for two tenants in one data root with only PATH, HOME, NODE_ENV and the data directory set, and asserts each read model serves only the caller's rows while the other tenant's id refuses; the HTTP companion signs in as each tenant and asserts the guarded routes return only that tenant's decisions, entities, operator and shadow data, with 403 tenant-mismatch for a foreign id; reading as the second tenant returns the second tenant's rows, so a removed tenant filter fails the suite. Residual: a deployment still has to set QUICKSILVER_TENANT_ID to the tenant it serves, and a caller without a session tenant reads the deployment tenant.",
       "r1": "The native store enforces the tenant at the data boundary; adding a read path that takes a tenant from a body, a query string or an agent output would reopen this row."
     },
     {
