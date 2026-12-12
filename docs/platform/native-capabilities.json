@@ -323,13 +323,15 @@
       "provider": "sanity",
       "feature": "Backups, restore and content lifecycle",
       "core": true,
-      "native": "absent",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
+        "scripts/native-backup.ts",
+        "scripts/native-backup.test.mjs",
         "quicksilver/README.md"
       ],
-      "gaps": "No native backup, restore, lifecycle or disaster-recovery procedure.",
-      "r1": "Sanity export stays the backup path."
+      "gaps": "`npm run native:backup` backs up and restores every native content store for one tenant: ten ontology types and all 58 C1 tables, including the audit, revision, join, observation and idempotency tables. `backup` prints a per-domain count and SHA-256 digest and writes one JSON file; `verify` refuses a duplicate, malformed or drifted record; `restore` verifies the file, writes each record through the ontology repository or the C1 store, then re-reads the tenant and refuses unless the counts and digests match the backup. A restore into a clean root re-backs up byte-identical, a second restore writes nothing, a file for another tenant is refused, and a root that cannot be opened fails closed. The path holds no Sanity client, GROQ or write token. Explicitly absent and reported as such: media and asset bytes (the native CMS has no asset store), configuration, a backup cadence or point-in-time recovery, tombstone replay, and a deployed restart drill.",
+      "r1": "Native backup and restore is the only CMS content backup path; media assets, configuration, a backup cadence and a deployed restore drill are still required before cutover."
     },
     {
       "id": "content.credential-free-startup",
