@@ -12,7 +12,7 @@
  * - no seed source imports a Sanity client, GROQ or a write token.
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -37,6 +37,21 @@ function root(): string {
 
 function repositoryAt(root: string) {
   return new TenantRepository(new FileStore(root))
+}
+
+/** Every file under the tenant with its bytes, so a re-seed can be compared exactly. */
+function filesUnder(root: string, tenantId: string): Record<string, string> {
+  const files: Record<string, string> = {}
+  const base = join(root, tenantId)
+  const walk = (current: string) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = join(current, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else files[full] = readFileSync(full, 'utf8')
+    }
+  }
+  if (existsSync(base)) walk(base)
+  return files
 }
 
 test('the whole seed dataset lands natively, with native field shapes', async () => {
@@ -85,6 +100,50 @@ test('the whole seed dataset lands natively, with native field shapes', async ()
   const again = await seedNatively({ root: directory, tenantId: TENANT, actorId: 'seed-test' })
   assert.deepEqual(again.counts, result.counts)
   assert.equal((await repository.list(scope, 'decision')).length, seed.decisions.length)
+})
+
+test('a second seed writes nothing and leaves every file byte-identical', async () => {
+  const directory = root()
+  const first = await seedNatively({ root: directory, tenantId: TENANT, actorId: 'seed-test' })
+  const before = filesUnder(directory, TENANT)
+  assert.ok(Object.keys(before).length > 40, 'the seed wrote its record files')
+  const seededTotal = first.written ?? 0
+
+  const second = await seedNatively({ root: directory, tenantId: TENANT, actorId: 'seed-test' })
+  assert.equal(second.written, 0, 'a second seed writes no record')
+  assert.equal(second.unchanged, seededTotal, 'every record already matched the corpus')
+  assert.deepEqual(filesUnder(directory, TENANT), before, 'no file bytes changed, timestamps included')
+
+  // The process seed follows the same rule.
+  await seedProcessesNatively({ root: directory, tenantId: TENANT, actorId: 'seed-test' })
+  const afterProcesses = filesUnder(directory, TENANT)
+  const repeat = await seedProcessesNatively({ root: directory, tenantId: TENANT, actorId: 'seed-test' })
+  assert.equal(repeat.written, 0, 'a second process seed writes no record')
+  assert.deepEqual(filesUnder(directory, TENANT), afterProcesses)
+})
+
+test('a seed root that cannot be opened as a store fails closed', async () => {
+  const directory = root()
+  const notADirectory = join(directory, 'not-a-store')
+  writeFileSync(notADirectory, 'not a store directory')
+
+  await assert.rejects(() => seedNatively({ root: notADirectory, tenantId: TENANT }))
+})
+
+test('a seed is tenant-scoped and a blank tenant is refused', async () => {
+  const directory = root()
+  await seedNatively({ root: directory, tenantId: TENANT, actorId: 'seed-test' })
+  const before = filesUnder(directory, TENANT)
+
+  // Seeding another tenant leaves the first tenant untouched and writes its own.
+  await seedNatively({ root: directory, tenantId: OTHER, actorId: 'seed-test' })
+  assert.deepEqual(filesUnder(directory, TENANT), before, 'the first tenant did not change')
+  assert.ok(Object.keys(filesUnder(directory, OTHER)).length > 40, 'the second tenant received its own files')
+  const otherDecisions = await repositoryAt(directory).list({ tenantId: OTHER, principalId: 'someone-else' }, 'decision')
+  assert.equal(otherDecisions.length, seed.decisions.length)
+  assert.ok(otherDecisions.every((record) => record.tenantId === OTHER), 'the second tenant rows carry its tenant')
+
+  await assert.rejects(() => seedNatively({ root: directory, tenantId: ' ', actorId: 'seed-test' }), /tenant id is required/i)
 })
 
 test('another tenant sees none of the seeded records', async () => {
