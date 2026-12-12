@@ -7,6 +7,7 @@ import { join } from 'node:path'
 
 import { LOCAL_SESSION_COOKIE, startLocalSession } from './local-identity.ts'
 import { resolveAgentCatalogStorePath } from './agent-catalog-store.ts'
+import { decisionStorageSource } from './native-decision-store.ts'
 import { resolveTelemetryStorePath } from './telemetry-store.ts'
 import { resolveWorkflowPublicationStorePath } from './workflow-publication-store.ts'
 import { resolveLocalIdentityPath } from './local-identity.ts'
@@ -119,6 +120,12 @@ test('a model-backed route refuses with one typed error that names the missing p
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('the retired Sanity mock flag does not select a Sanity store', () => {
+  assert.equal(decisionStorageSource({ QS_SANITY_MOCK: '1' }), 'native')
+  assert.equal(decisionStorageSource({ QS_SANITY_MOCK: '1', QUICKSILVER_DECISION_SOURCE: 'sanity' }), 'sanity')
+  assert.equal(decisionStorageSource({}), 'native')
 })
 
 test('no store path needs an OIDC, Sanity or model variable to resolve', () => {

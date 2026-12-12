@@ -396,9 +396,6 @@ function nativeWorkflowPublicationClient(): SanityClient {
 
 function dependencies(access: 'read' | 'write', readClient?: Pick<SanityClient, 'fetch'>) {
   if (readClient) return { client: readClient as unknown as SanityClient, tenant: tenantId() }
-  if (process.env.QS_SANITY_MOCK === '1') {
-    return { client: getSanityClient(access), tenant: tenantId() }
-  }
   return { client: nativeWorkflowPublicationClient(), tenant: tenantId() }
 }
 

@@ -57,7 +57,6 @@ export function decisionStorageSource(env: Readonly<Record<string, string | unde
   const explicit = env.QUICKSILVER_DECISION_SOURCE?.trim().toLowerCase()
   if (explicit === 'sanity') return 'sanity'
   if (explicit === 'native') return 'native'
-  if (env.QS_SANITY_MOCK === '1') return 'sanity'
   return 'native'
 }
 

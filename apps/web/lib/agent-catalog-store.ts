@@ -142,11 +142,6 @@ function nativeAgentCatalogClient(): SanityClient {
 
 function dependencies(access: 'read' | 'write', provided?: AgentCatalogDependencies) {
   if (provided?.client) return { client: provided.client, tenant: provided?.tenantId ?? tenantId() }
-  // Under the credential-free test mock, keep using Sanity so seeded documents
-  // remain available to the P-118 response-schema harness.
-  if (process.env.QS_SANITY_MOCK === '1') {
-    return { client: getSanityClient(access), tenant: provided?.tenantId ?? tenantId() }
-  }
   return { client: nativeAgentCatalogClient(), tenant: provided?.tenantId ?? tenantId() }
 }
 function canonical(value: unknown): string {
