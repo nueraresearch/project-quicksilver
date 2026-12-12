@@ -1836,7 +1836,7 @@
           "sources": {
             "type": "array",
             "maxItems": 20,
-            "description": "Where the answer came from: Sanity Context endpoints (knowledge base entries, live dataset queries) and the app's own pages. Each entry may carry a bounded, secret-free description of what the call asked for. It is shown to the person asking and is never stored with traces or evaluations.",
+            "description": "Where the answer came from: the tenant's native company context and the app's own pages. Each entry may carry a bounded, secret-free description of what the call asked for. It is shown to the person asking and is never stored with traces or evaluations.",
             "items": {
               "type": "object",
               "required": ["kind", "tool", "label", "succeeded"],

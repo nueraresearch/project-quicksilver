@@ -114,6 +114,6 @@ test('planner, reviewer, query, and business adapters pass resolved context into
   assert.match(planner, /planObjective\(\{ \.\.\.request\.input, agentContext: request\.context \}\)/)
   assert.match(reviewer, /reviewProposedActionWithModel\(request\.input, request\.context\)/)
   assert.match(query, /agentContext: request\.context/)
-  assert.match(business, /runBusinessAgent\(key, request\.input, request\.signal, request\.context\)/)
+  assert.match(business, /runBusinessAgent\(key, request\.input, request\.signal, request\.context, request\.buildTools\)/)
   for (const source of [planner, reviewer, query, business]) assert.match(source, /formatAgentContext\(/)
 })

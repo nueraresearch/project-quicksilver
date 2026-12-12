@@ -23,8 +23,8 @@ These are constraints, not stage objectives.
 
 The executable gate currently exits **1**:
 
-- **26 core capabilities:** 10 native, 6 partial, 10 absent.
-- **17 content capabilities:** 9 native, 5 partial, 3 absent.
+- **26 core capabilities:** 11 native, 6 partial, 9 absent.
+- **17 content capabilities:** 10 native, 5 partial, 2 absent.
 - Sanity is still `required`; the Strapi chassis is an optional, non-runtime-registered scaffold and is not the C1 chassis (decided 2026-11-19: direct native repositories, [C0 packet §3](native-cms-c0-unblock-packet.md#3-decision-2--persistence-adapterchassis)).
 - The current Sanity Studio defines **36 schema types**.
 - **58 route files / 67 operations**, matching the 67 operations declared in `docs/api/openapi.json`. The invocation harness enumerates all 67 with **0 unimportable** modules, validates **38 of 67** against the declared response schema, and leaves **29 of 67** not successful: the 15 pre-existing refusals, the 10 native content-admin operations and the 4 shadow operations, which answer 403 because the shared schema fixture does not hold `tenant:admin`. The 14 are covered by `quicksilver/host/content-admin.test.ts`, `apps/web/lib/native-content-admin.test.ts`, `quicksilver/host/shadow-admin.test.ts` and `apps/web/lib/native-shadow.test.ts`. Measured with `QS_SCHEMA_REPORT=1` against `apps/web/lib/api-response-schema.test.ts`.
@@ -43,7 +43,6 @@ full gap text lives there.
 |---|---|---|
 | `content.ontology` | partial | No Strapi host is runtime-registered, and relations do not enforce same-tenant composite keys. |
 | `content.query.tenant` | partial | No route executes the six tenant-scoped query contracts with a principal-derived tenant. |
-| `content.context-retrieval` | absent | Context assembly is a placeholder; grounded query uses Sanity Context MCP. |
 | `content.migration-rehearsal` | partial | No real Sanity export, asset or tombstone handling, deployed restart/restore, or owner sign-off. |
 | `content.api-response-contract` | partial | 38 of 67 operations validate; 15 need seeded data or a configured dependency, and 14 admin operations (10 content, 4 shadow) need a `tenant:admin` fixture. |
 | `content.tenant-isolation` | partial | Same-tenant relations are not enforced in a production repository, and not every route derives tenant from a credential. |

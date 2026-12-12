@@ -94,12 +94,12 @@ malformed, references a missing evidence path, or claims `native` without a
 test as evidence. A blocked gate is the expected state today: local BYO-model
 planning, the native decision store, the agent catalog, native workflow
 publication, native seed fixtures, native content administration, the native entity
-directory, the native operator read models, the native host shadow store and chat
-history are the native core rows, the ontology scaffold, tenant-scoped query
-contracts, API response contracts, tenant isolation, SMTP submission and the
-migration rehearsal harness are partial, and context retrieval, backup/restore,
-credential-free startup, local identity, model provisioning, inbound email,
-STARTTLS submission and live native delivery are absent.
+directory, the native operator read models, the native host shadow store, chat
+history and native context retrieval are the native core rows, the ontology
+scaffold, tenant-scoped query contracts, API response contracts, tenant
+isolation, SMTP submission and the migration rehearsal harness are partial, and
+backup/restore, credential-free startup, local identity, model provisioning,
+inbound email, STARTTLS submission and live native delivery are absent.
 Sanity, OIDC and Resend stay required for those features; removing any of them
 before its rows are native would violate the gate and R1.
 
@@ -131,7 +131,7 @@ seed contained no operator rows; it exists so every migrated store is exercised.
 npm run native:rehearsal -- --root data/rehearsal
 ```
 
-Recorded on an empty root (`core 10 native, 6 partial, 10 absent` matrix):
+Recorded on an empty root (`core 11 native, 6 partial, 9 absent` matrix):
 
 | Domain | Records | Content digest (SHA-256) |
 |---|---:|---|

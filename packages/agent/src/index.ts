@@ -8,8 +8,8 @@ export {
   ROUTER_SYSTEM_PROMPT,
   QUERY_SYSTEM_PROMPT,
 } from './prompts.ts'
-export { createSanityContextClient, readEnvMcpConfig } from './mcp.ts'
-export type { SanityMCPConfig } from './mcp.ts'
+export { createSanityContextClient, readEnvMcpConfig, resolveContextTools } from './mcp.ts'
+export type { ContextToolBuilder, SanityMCPConfig } from './mcp.ts'
 export { planObjective, isLlmConfigured, plannerQuicksilverAgent } from './planner.ts'
 export type { PlannerInput, PlannerOutput } from './planner.ts'
 export { queryCompany, QueryResultSchema } from './query.ts'

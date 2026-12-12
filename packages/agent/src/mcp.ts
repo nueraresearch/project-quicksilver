@@ -220,3 +220,27 @@ export async function mergeClientTools(
   }
   return merged
 }
+
+/** The per-run tool builder a caller may supply instead of Context MCP endpoints. */
+export type ContextToolBuilder = (
+  callLog: EvaluatorToolCall[],
+) => Record<string, unknown> | Promise<Record<string, unknown>>
+
+/**
+ * The tools one run may call. A supplied builder wins, so a caller that has
+ * native tenant context needs no Context MCP endpoint; MCP is used only when no
+ * tools are supplied. The caller closes the returned clients.
+ */
+export async function resolveContextTools(
+  buildTools: ContextToolBuilder | undefined,
+  callLog: EvaluatorToolCall[] = [],
+): Promise<{ tools: Record<string, unknown>; clients: NamedMcpClient[] }> {
+  if (buildTools) return { tools: await buildTools(callLog), clients: [] }
+  const clients = await createSanityContextClients(readEnvMcpConfigs())
+  try {
+    return { tools: await mergeClientTools(clients, callLog), clients }
+  } catch (error) {
+    await closeAll(clients)
+    throw error
+  }
+}
