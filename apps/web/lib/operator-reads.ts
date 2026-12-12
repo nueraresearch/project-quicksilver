@@ -2,10 +2,9 @@
  * The operator read seam.
  *
  * One source per request, chosen from the environment exactly like
- * `company-reads.ts`. Native is the default; Sanity is reachable only when it
- * is named (`QUICKSILVER_READ_SOURCE=sanity`) or by the credential-free
- * Sanity-mock harness. A half-configured native host is a refusal, never a
- * reason to quietly read Sanity.
+ * `company-reads.ts`. Native is the only source: the Sanity operator adapter
+ * is retired, and naming it is a refusal. A half-configured native host is a
+ * refusal, never a reason to quietly read Sanity.
  *
  * With a native host configured, every operator read goes through its
  * authorized HTTP API: commitments, scheduled items, reviews, metrics and
@@ -55,15 +54,14 @@ import {
   type NativeCommitment,
 } from './native-operator-store.ts'
 import { buildQueue, type OperatorQueue } from './operator-queue.ts'
-import { sanityOperatorReads } from './sanity-operator-reads.ts'
 
 /** The decision states a review counts as pending, matching the review query. */
 const REVIEW_DECISION_STATUSES = ['awaiting-approval', 'proposed', 'rollback-proposed']
 
 export interface OperatorReads {
-  readonly source: 'native' | 'sanity'
+  readonly source: 'native'
   /** Where native records came from: the host API or the in-process store. */
-  readonly transport: 'host' | 'local' | 'sanity'
+  readonly transport: 'host' | 'local'
   /** The operator's four attention buckets. */
   queue(now?: number): Promise<OperatorQueue>
   calendar(filter: CalendarRangeOptions): Promise<{ items: ScheduledItem[]; count: number }>
@@ -272,16 +270,16 @@ export function operatorReads(
   if (source.kind === 'invalid') {
     return { ok: false, status: 503, body: { error: source.error, code: 'misconfigured' } }
   }
+  // The Sanity operator adapter is retired. Naming Sanity refuses rather than
+  // reading a second store the native decision and entity stores cannot see.
   if (source.kind === 'sanity') {
-    try {
-      return { ok: true, reads: sanityOperatorReads() }
-    } catch (error) {
-      console.error('[operator-reads] Sanity client is not configured', error instanceof Error ? error.name : 'UnknownError')
-      return {
-        ok: false,
-        status: 503,
-        body: { error: 'The Quicksilver operator data source is not configured.', code: 'unavailable' },
-      }
+    return {
+      ok: false,
+      status: 503,
+      body: {
+        error: 'The Sanity operator read adapter has been retired; the queue, calendar, reviews, dashboard and inbox are served by the native store.',
+        code: 'sanity-read-retired',
+      },
     }
   }
   if (source.kind === 'native') return { ok: true, reads: nativeHostOperatorReads(source, caller, fetcher) }
@@ -289,15 +287,10 @@ export function operatorReads(
 }
 
 /** A read failure as the console's refusal shape, without naming a credential. */
-export function operatorRefusal(source: OperatorReads['source'], error: unknown): ReadsRefusal {
+export function operatorRefusal(_source: OperatorReads['source'], _error: unknown): ReadsRefusal {
   return {
     ok: false,
     status: 503,
-    body: {
-      error: source === 'native'
-        ? 'Could not load the operator records from the native store.'
-        : 'Could not load the operator records. Check the configured Quicksilver read data source.',
-      code: source === 'native' ? 'native-unavailable' : 'unavailable',
-    },
+    body: { error: 'Could not load the operator records from the native store.', code: 'native-unavailable' },
   }
 }

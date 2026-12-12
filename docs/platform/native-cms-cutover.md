@@ -23,18 +23,18 @@ These are constraints, not stage objectives.
 
 The executable gate currently exits **1**:
 
-- **24 core capabilities:** 7 native, 6 partial, 11 absent.
-- **15 content capabilities:** 6 native, 5 partial, 4 absent.
+- **26 core capabilities:** 9 native, 7 partial, 10 absent.
+- **17 content capabilities:** 8 native, 6 partial, 3 absent.
 - Sanity is still `required`; the Strapi chassis is an optional, non-runtime-registered scaffold and is not the C1 chassis (decided 2026-11-19: direct native repositories, [C0 packet §3](native-cms-c0-unblock-packet.md#3-decision-2--persistence-adapterchassis)).
 - The current Sanity Studio defines **36 schema types**.
 - **58 route files / 65 operations**, matching the 65 operations declared in `docs/api/openapi.json`. The invocation harness enumerates all 65 with **0 unimportable** modules, validates **36 of 65** against the declared response schema, and leaves **29 of 65** not successful: the 15 pre-existing refusals, the 10 native content-admin operations and the 4 shadow operations, which answer 403 because the shared schema fixture does not hold `tenant:admin`. The 14 are covered by `quicksilver/host/content-admin.test.ts`, `apps/web/lib/native-content-admin.test.ts`, `quicksilver/host/shadow-admin.test.ts` and `apps/web/lib/native-shadow.test.ts`. Measured with `QS_SCHEMA_REPORT=1` against `apps/web/lib/api-response-schema.test.ts`.
 - The older **42 of 46** figure is the pre-operator credential-baseline snapshot at `3f7261c` (45 route files / 46 operations), not a second inventory: PR #120 added three operator route files and five operations. See [C0's reconciliation](native-cms-c0-inventory.md#the-46-importable-handlers-figure).
 - The export rehearsal proves export-to-export parity, snapshot integrity, and JSONL restore. The native-corpus rehearsal (`npm run native:rehearsal`) imports 58 records across 14 ontology and operator domains through the native stores on a clean root, with per-domain counts and SHA-256 content digests (total `1064bb4b64b9d575c02a9b47dd74135cc03aec693ac724889ce065fa449ed9b6`), and proves a second import is identical, a second tenant is isolated and the path has no Sanity client or GROQ. It has **not** run against a real Sanity export, does not handle assets or tombstones, does not prove a deployed restart/restore, and has no owner sign-off.
-- **Two matrix rows flipped in this block:** `content.seed-fixtures` and `content.studio-admin` moved to `native`. The seed, demo reset, history reset and demo decision seeding write the native store by default, and the native Content workspace creates, edits, publishes, archives, soft-deletes, restores and shows revision history through the tenant-scoped C1 store. Sanity is reachable only behind `QUICKSILVER_DECISION_SOURCE=sanity`. The totals were 6 native, 6 partial and 11 absent of 23 core rows at that point. The later host-shadow row (`content.host-shadow`) is native, so the current totals are 7 native, 6 partial and 11 absent of 24 core rows.
+- **Two matrix rows flipped in this block:** `content.seed-fixtures` and `content.studio-admin` moved to `native`. The seed, demo reset, history reset and demo decision seeding write the native store by default, and the native Content workspace creates, edits, publishes, archives, soft-deletes, restores and shows revision history through the tenant-scoped C1 store. Sanity is reachable only behind `QUICKSILVER_DECISION_SOURCE=sanity`. The totals were 6 native, 6 partial and 11 absent of 23 core rows at that point. The later host-shadow row (`content.host-shadow`) is native, the native entity directory (`content.entity-directory`) flipped in the following block, and the native operator read models (`content.operator-reads`) and the native inbox share of `content.chat-inbox` followed, so the current totals are 9 native, 7 partial and 10 absent of 26 core rows.
 
 No cutover is authorized from this baseline.
 
-### 2.1 Current blocking rows (17 of 24 core)
+### 2.1 Current blocking rows (17 of 26 core)
 
 Every row below is a blocker in `docs/platform/native-capabilities.json`; the
 full gap text lives there.
@@ -205,7 +205,7 @@ A row becomes `native` only when its implementation and a test exist, the test i
 
 The deletion/audit gate in section 5.6 applies to every content row. Decisions, approvals, and authorization/execution audits remain append-only and may not be hard-deleted.
 
-**Global-gate note:** the current executable gate checks every `core: true` row, not only the 15 content rows. At matrix v1 that is 24 rows, including local identity, local model installation, STARTTLS/inbound email, and live native delivery. Under the rules as written, Sanity cannot be demoted until those rows also pass, unless a new ADR explicitly narrows the gate. [ADR 0005 (Proposed)](adr-0005-sanity-demotion-global-gate.md) preserves the global gate and sequences C7 behind the other core capabilities. Editing only `providers[].status` does not make the gate pass.
+**Global-gate note:** the current executable gate checks every `core: true` row, not only the 15 content rows. At matrix v1 that is 26 rows, including local identity, local model installation, STARTTLS/inbound email, and live native delivery. Under the rules as written, Sanity cannot be demoted until those rows also pass, unless a new ADR explicitly narrows the gate. [ADR 0005 (Proposed)](adr-0005-sanity-demotion-global-gate.md) preserves the global gate and sequences C7 behind the other core capabilities. Editing only `providers[].status` does not make the gate pass.
 
 ## 5. Real-export rehearsal
 
@@ -429,7 +429,7 @@ Sanity may be read-only and stale. Target: RPO 15 minutes, RTO 4 hours. Restore 
 All of the following must be true in the same reviewed evidence package:
 
 1. **Sanity-specific gate.** All 14 core content rows are `native`, each with registered test evidence and the negative cases in section 4. No content row is `partial` or `absent`; `content.credential-free-startup` is marked native last.
-2. **Gate.** [ADR 0006](adr-0006-content-parity-first-gate.md) supersedes ADR 0005 and scopes the Sanity demotion to content parity: `npm run native:parity:gate` must exit 0 with all 15 content rows native. The global gate (`npm run native:gate`, 24 rows) still governs the product-level claim that no third-party account is required, and still blocks OIDC, Resend and hosted-model retirement. A matrix status edit alone is not sufficient, and neither gate may pass over an empty scope.
+2. **Gate.** [ADR 0006](adr-0006-content-parity-first-gate.md) supersedes ADR 0005 and scopes the Sanity demotion to content parity: `npm run native:parity:gate` must exit 0 with all 17 content rows native. The global gate (`npm run native:gate`, 26 rows) still governs the product-level claim that no third-party account is required, and still blocks OIDC, Resend and hosted-model retirement. A matrix status edit alone is not sufficient, and neither gate may pass over an empty scope.
 3. **Credential-free proof.** A clean install with every `SANITY_*`, `NEXT_PUBLIC_SANITY_*`, and external-Strapi variable absent runs the console, core content flows, admin, seed, and API. `npm run verify`, the web build, and `npm run check:clean-install` pass without a CMS account.
 4. **Data parity.** A real production export and native import must satisfy all of the following:
    - **Content:** zero missing, extra, or changed active records; counts and overall digest match; drafts, references, and audit records are accounted for.

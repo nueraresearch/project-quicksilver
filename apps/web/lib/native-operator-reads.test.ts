@@ -14,7 +14,7 @@
  *   returning an empty view.
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -284,7 +284,7 @@ test('the entity directory joins the full native entity record', async () => {
   }
 })
 
-test('a missing principal and an unconfigured Sanity source refuse', async () => {
+test('a missing principal and a named Sanity source refuse', async () => {
   const dir = root()
   await assert.rejects(
     () => nativeOperatorReads({ principalId: '  ', principalKind: 'human' }, envFor(dir)).queue(NOW),
@@ -293,12 +293,61 @@ test('a missing principal and an unconfigured Sanity source refuse', async () =>
 
   const configured = operatorReads(
     { principalId: 'entity-operator', principalKind: 'human' },
-    envFor(dir, { QUICKSILVER_READ_SOURCE: 'sanity', NEXT_PUBLIC_SANITY_PROJECT_ID: undefined, SANITY_PROJECT_ID: undefined, SANITY_READ_TOKEN: undefined, SANITY_AUTH_TOKEN: undefined }),
+    envFor(dir, { QUICKSILVER_READ_SOURCE: 'sanity' }),
   )
   assert.equal(configured.ok, false)
-  if (!configured.ok) assert.equal(configured.status, 503)
+  if (!configured.ok) {
+    assert.equal(configured.status, 503)
+    assert.equal(configured.body.code, 'sanity-read-retired')
+  }
 
   const native = operatorReads({ principalId: 'entity-operator', principalKind: 'human' }, envFor(dir))
   assert.equal(native.ok, true)
   if (native.ok) assert.equal(native.reads.source, 'native')
+})
+
+test('every operator surface reads the native store, and the routes never reach Sanity', async () => {
+  const dir = root()
+  await seedOperatorRecords(dir)
+  await seedDecisions(dir)
+  const env = envFor(dir)
+  const source = operatorReads({ principalId: 'entity-operator', principalKind: 'human' }, env)
+  assert.equal(source.ok, true)
+  if (!source.ok) return
+  assert.equal(source.reads.source, 'native')
+  assert.equal(source.reads.transport, 'local')
+
+  const [queue, calendar, reviews, overview, attention] = await Promise.all([
+    source.reads.queue(NOW),
+    source.reads.calendar({}),
+    source.reads.reviews(),
+    source.reads.overview(),
+    source.reads.attention(),
+  ])
+  assert.equal(queue.counts.needsDecision, 2)
+  assert.equal(calendar.count, 1)
+  assert.equal(calendar.items[0]?.id, 'scheduled-weekly')
+  assert.equal(reviews.length, 1)
+  assert.equal(reviews[0]?.id, 'preview-daily')
+  assert.equal(overview.decisionCounts.total, 3)
+  assert.equal(overview.metrics[0]?.id, 'metric-cycle')
+  assert.deepEqual(attention.decisions.map((decision) => decision.id).sort(), ['decision-current', 'decision-stale'])
+
+  // The refusal writes nothing: the same surface still reads the same rows.
+  const retired = operatorReads({ principalId: 'entity-operator', principalKind: 'human' }, { ...env, QUICKSILVER_READ_SOURCE: 'sanity' })
+  assert.equal(retired.ok, false)
+  if (!retired.ok) assert.equal(retired.body.code, 'sanity-read-retired')
+  assert.equal((await source.reads.calendar({})).count, 1)
+
+  for (const path of [
+    '../app/api/operator/queue/route.ts',
+    '../app/api/operator/calendar/route.ts',
+    '../app/api/operator/reviews/route.ts',
+    '../app/api/dashboard/overview/route.ts',
+    '../app/api/inbox/route.ts',
+  ]) {
+    const route = readFileSync(new URL(path, import.meta.url), 'utf8')
+    assert.match(route, /operatorReads/, `${path} reads through the operator seam`)
+    assert.doesNotMatch(route, /sanity-client|sanity-operator-reads/, `${path} does not reach Sanity`)
+  }
 })

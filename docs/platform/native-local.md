@@ -93,12 +93,13 @@ capability and its gap printed; `2` the matrix itself is missing, empty,
 malformed, references a missing evidence path, or claims `native` without a
 test as evidence. A blocked gate is the expected state today: local BYO-model
 planning, the native decision store, the agent catalog, native workflow
-publication, native seed fixtures, native content administration and the native
-host shadow store are the native core rows, the ontology scaffold, tenant-scoped query contracts, API
-response contracts, tenant isolation, SMTP submission and the migration
-rehearsal harness are partial, and chat/inbox history, context retrieval,
-backup/restore, credential-free startup, local identity, model provisioning,
-inbound email, STARTTLS submission and live native delivery are absent.
+publication, native seed fixtures, native content administration, the native entity
+directory, the native operator read models and the native host shadow store are
+the native core rows, the ontology scaffold, tenant-scoped query contracts, API
+response contracts, tenant isolation, SMTP submission, chat history and the
+migration rehearsal harness are partial, and context retrieval, backup/restore,
+credential-free startup, local identity, model provisioning, inbound email,
+STARTTLS submission and live native delivery are absent.
 Sanity, OIDC and Resend stay required for those features; removing any of them
 before its rows are native would violate the gate and R1.
 
@@ -130,7 +131,7 @@ seed contained no operator rows; it exists so every migrated store is exercised.
 npm run native:rehearsal -- --root data/rehearsal
 ```
 
-Recorded on an empty root (`core 7 native, 6 partial, 11 absent` matrix):
+Recorded on an empty root (`core 9 native, 7 partial, 10 absent` matrix):
 
 | Domain | Records | Content digest (SHA-256) |
 |---|---:|---|
@@ -231,7 +232,7 @@ Capabilities can now carry the kernel's risk inputs (`baseRiskLevel`,
 kernel cannot evaluate becomes a review requirement, because an unevaluated
 condition must never loosen a restriction.
 
-The coverage runs credential-free as `npm run cms:test` (74 tests) inside
+The coverage runs credential-free as `npm run cms:test` inside
 `npm run verify`, and the workspace type check covers it.
 
 ## Implemented: console read path
@@ -243,8 +244,22 @@ the list from `GET /api/decisions/recent` (newest first, paged, with per-status
 counts) and the directory from `GET /api/entity`, `/api/capability` and
 `/api/department`, all through the same repository as every other route. A
 half-configured or unreachable host is an error the page shows; it never falls
-back to Sanity. Responses carry `source: 'native' | 'sanity'`, and both pages
-say which source answered.
+back to Sanity. Responses carry `source: 'native'`, and both pages say the
+source. Naming `QUICKSILVER_READ_SOURCE=sanity` is refused with
+`sanity-read-retired`; the Sanity company-model adapter is deleted.
+
+## Implemented: entity writes
+
+Entities are validated in one place, `quicksilver/engine/entityDirectory.ts`, and
+written through the same tenant repository as decisions. `POST /api/entity`
+takes `{ id, fields }` and `PUT /api/entity/:id` takes `{ fields }`; both require
+a verified human. An unknown kind or field, a duplicate id on create, a missing
+id on update, a self-reports-to relation and a dangling capability, department
+or reports-to relation are refused before anything is persisted. Each write
+appends an `entity-created` or `entity-updated` audit event. The directory is
+bounded at 500 entities and says when it truncated. The console's local mode
+reads the same repository, so the directory, the decision detail adapters and
+the planner's actor read see one entity store.
 
 ## Implemented: decision writes
 
@@ -282,13 +297,14 @@ will mint for. Keep the host on loopback (the default) and never expose it to a
 browser; rotating the key means updating the host and every console process
 together, because there is no overlap window yet.
 
-Reads go through one seam (`apps/web/lib/company-reads.ts`) with a Sanity
-adapter and a native adapter, and a conformance suite runs the same assertions
-against both (`apps/web/lib/company-reads.test.ts`). The routes no longer branch
-on the source. `apps/web/lib/sanity-boundary.test.ts` compares every Sanity
+Reads go through one seam (`apps/web/lib/company-reads.ts`) backed only by the
+native store (`apps/web/lib/company-reads.test.ts`). The routes do not branch on
+the source. `apps/web/lib/sanity-boundary.test.ts` compares every Sanity
 import in `apps/web` against `sanity-boundary.allowlist.json`: a new import
 fails CI, and a file that stops importing Sanity must be removed from the list,
-so the allowlist can only shrink and doubles as the cutover ledger.
+so the allowlist can only shrink and doubles as the cutover ledger. It stands at
+9 entries; the entity adapter (`sanity-company-reads.ts`) was the entry just
+retired.
 
 Each console request proves **the signed-in person**, not a shared service
 identity. The console mints a short-lived HMAC assertion for the principal
@@ -307,13 +323,20 @@ JSONL file named by `QUICKSILVER_AUTHORIZATION_AUDIT_PATH`, so the read does not
 reach Sanity for its audit trail either. An unset path refuses the request.
 
 Actions no longer stop at the seam's Sanity adapter. Approve, reject, execute,
-rollback and request-evidence are native by default, and the policy snapshot,
-process definition, approval and execution fingerprints and append-only audit
-are written to the same tenant repository. Sanity is reachable only when
-`QUICKSILVER_DECISION_SOURCE=sanity` (or the Sanity-mock harness) is selected.
-Still Sanity-only, and labelled as such in the UI: measured evidence titles, the
-audit export, observe and resume, the kernel's stored explanation on Sanity
-documents, and Studio record editing.
+observe, resume, rollback and request-evidence are native by default, and the
+policy snapshot, process definition, approval and execution fingerprints and
+append-only audit are written to the same tenant repository. Observe reads the
+newest native metric and the decision's own evidence, writes the observation
+(and a deviation as its own audit event) and changes no status; a rollback now
+refuses until an observation has recorded a deviation. Resume re-runs the
+kernel on the stored proposal and moves the decision to `approved` only when the
+kernel returns `execute-autonomously`; any other answer refuses and leaves it
+`proposed`. The host route of the same name keeps its other meaning: withdrawing
+a proposed rollback. Sanity is reachable only when
+`QUICKSILVER_DECISION_SOURCE=sanity` (or the Sanity-mock harness) is selected,
+and it has no observe or resume adapter. Still Sanity-only, and labelled as such
+in the UI: measured evidence titles, the audit export, the kernel's stored
+explanation on Sanity documents, and Studio record editing.
 
 The operator read models have their own seam (`apps/web/lib/operator-reads.ts`).
 The queue, calendar, reviews and business dashboard read native decisions,
@@ -349,9 +372,8 @@ demo decision seeding now come from the CMS module (`apps/studio/seed/native.ts`
 `quicksilver/cms/catalog-sections.ts`), so no seed or reset script imports a
 Sanity client by default; `QUICKSILVER_DECISION_SOURCE=sanity` is the explicit
 legacy path. Sanity is still required for the content rows that have not
-migrated (chat/inbox history, Studio record editing, the finance ledger and
-agent context), and the matrix gate exits non-zero until those rows and the
-remaining core capabilities pass.
+migrated (chat history, the finance ledger and agent context), and the matrix
+gate exits non-zero until those rows and the remaining core capabilities pass.
 
 ## Implemented First Increment: SMTP
 
