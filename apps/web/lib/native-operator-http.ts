@@ -15,9 +15,9 @@ import type { ReviewData, ScheduledItem } from '@quicksilver/operator'
 
 import type { DecisionInput } from './attention.ts'
 import type { BusinessOverview, DecisionSnapshot, ExperimentSnapshot, OperatingMetric } from './business-dashboard.ts'
-import { summarizeDecisions } from './business-dashboard.ts'
+import { summarizeDecisions, summarizeEntities } from './business-dashboard.ts'
 import { nativeGet, nativePost, type NativeHostSettings } from './native-host.ts'
-import { toDecisionRow } from './native-reads.ts'
+import { loadNativeCompany, toDecisionRow } from './native-reads.ts'
 import {
   toCommitment,
   toExperiment,
@@ -247,10 +247,11 @@ export async function loadHostOverview(
   host: NativeHostSettings,
   fetcher: Fetcher = fetch,
 ): Promise<BusinessOverview> {
-  const [decisions, metrics, experiments] = await Promise.all([
+  const [decisions, metrics, experiments, company] = await Promise.all([
     loadHostDecisionSnapshots(host, fetcher),
     nativeGet<unknown>(host, '/api/operator/metrics', fetcher),
     nativeGet<unknown>(host, '/api/operator/experiments', fetcher),
+    loadNativeCompany(host, fetcher),
   ])
   return {
     observedAt: new Date().toISOString(),
@@ -258,5 +259,6 @@ export async function loadHostOverview(
     recentDecisions: decisions.slice(0, 8),
     metrics: array(metrics, 'metrics').map((row) => toMetric(row)).slice(0, 8),
     experiments: array(experiments, 'experiments').map((row) => toExperiment(row)).slice(0, 8),
+    entities: summarizeEntities(company.entities, company.total, company.truncated),
   }
 }

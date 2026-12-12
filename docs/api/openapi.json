@@ -2576,7 +2576,7 @@
       },
       "DashboardOverview": {
         "type": "object",
-        "required": ["observedAt", "decisionCounts", "recentDecisions", "metrics", "experiments"],
+        "required": ["observedAt", "decisionCounts", "recentDecisions", "metrics", "experiments", "entities"],
         "properties": {
           "observedAt": { "type": "string", "format": "date-time" },
           "decisionCounts": {
@@ -2640,6 +2640,16 @@
               },
               "additionalProperties": false
             }
+          },
+          "entities": {
+            "type": "object",
+            "required": ["total", "byKind", "truncated"],
+            "properties": {
+              "total": { "type": "integer", "minimum": 0 },
+              "byKind": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+              "truncated": { "type": "boolean" }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false

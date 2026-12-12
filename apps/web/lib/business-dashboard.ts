@@ -22,12 +22,29 @@ export type ExperimentSnapshot = { id: string; hypothesis: string; status: strin
 export type LedgerTotals = { entryCount: number; spendUsd: number; computeUsd: number; revenueUsd: number; refundsUsd: number }
 export type FinanceOverview = { observedAt: string; ledger: LedgerTotals }
 
+export type EntitySummary = {
+  total: number
+  byKind: Record<string, number>
+  truncated: boolean
+}
+
 export type BusinessOverview = {
   observedAt: string
   decisionCounts: { total: number; awaitingApproval: number; approved: number; executed: number; blocked: number; failed: number }
   recentDecisions: DecisionSnapshot[]
   metrics: OperatingMetric[]
   experiments: ExperimentSnapshot[]
+  entities: EntitySummary
+}
+
+/** Count the entity directory by kind. The dashboard reads entities, not only decisions. */
+export function summarizeEntities(entities: readonly { entityType: string }[], total: number, truncated: boolean): EntitySummary {
+  const byKind: Record<string, number> = {}
+  for (const entity of entities) {
+    const kind = entity.entityType.trim() === '' ? 'unknown' : entity.entityType
+    byKind[kind] = (byKind[kind] ?? 0) + 1
+  }
+  return { total, byKind, truncated }
 }
 
 export type BusinessDashboardError = { error: string }

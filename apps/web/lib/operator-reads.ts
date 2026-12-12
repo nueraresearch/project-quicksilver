@@ -24,7 +24,7 @@ import {
 } from '@quicksilver/operator'
 
 import type { DecisionInput } from './attention.ts'
-import { summarizeDecisions, type BusinessOverview, type DecisionSnapshot } from './business-dashboard.ts'
+import { summarizeDecisions, summarizeEntities, type BusinessOverview, type DecisionSnapshot } from './business-dashboard.ts'
 import { type ReadsRefusal } from './company-reads.ts'
 import { nativeHostFor, readSource, type NativeCaller, type ReadSource } from './native-host.ts'
 import {
@@ -53,6 +53,7 @@ import {
   listNativeScheduledItems,
   type NativeCommitment,
 } from './native-operator-store.ts'
+import { nativeEntityDirectory, openNativeEntityDomain } from './native-entity-store.ts'
 import { buildQueue, type OperatorQueue } from './operator-queue.ts'
 
 /** The decision states a review counts as pending, matching the review query. */
@@ -164,10 +165,11 @@ export function nativeOperatorReads(
     },
 
     async overview(): Promise<BusinessOverview> {
-      const [decisions, metrics, experiments] = await Promise.all([
+      const [decisions, metrics, experiments, company] = await Promise.all([
         listNativeDecisionSnapshots(caller, env),
         listNativeMetrics(caller, env),
         listNativeExperiments(caller, env),
+        nativeEntityDirectory(openNativeEntityDomain(caller, env)),
       ])
       return {
         observedAt: new Date().toISOString(),
@@ -175,6 +177,7 @@ export function nativeOperatorReads(
         recentDecisions: decisions.slice(0, 8),
         metrics: metrics.slice(0, 8),
         experiments: experiments.slice(0, 8),
+        entities: summarizeEntities(company.entities, company.total, company.truncated),
       }
     },
 

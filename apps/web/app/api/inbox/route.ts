@@ -45,7 +45,7 @@ export async function GET(request: Request) {
 
   await Promise.all([
     (async () => {
-      const source = operatorReads({ principalId: me, principalKind: caller.principalKind })
+      const source = operatorReads({ principalId: me, tenantId: caller.tenantId, principalKind: caller.principalKind })
       if (!source.ok) return void sources.push(unavailable('decisions', source.body.error))
       try {
         const attention = await source.reads.attention()

@@ -159,9 +159,11 @@
         "apps/web/lib/native-finance-store.ts",
         "apps/web/lib/native-finance-store.test.ts",
         "apps/web/app/api/dashboard/finance/route.ts",
-        "quicksilver/host/operator-shadow.test.ts"
+        "quicksilver/host/operator-shadow.test.ts",
+        "apps/web/lib/native-dashboard-inbox-http.test.ts",
+        "apps/web/app/api/dashboard/overview/route.ts"
       ],
-      "gaps": "The queue, calendar, reviews, dashboard overview and inbox attention list read native decisions, entities and the C1 operator records (commitments, scheduled items, reviews, metrics, experiments); the finance rollup sums the tenant's native money ledger (`qs_money_entries`), paging to a bounded total and refusing rather than reporting a partial one. With a native host configured every read goes through its authorized API; with none, the console opens the same tenant repository in process. A scheduled item or review write is validated, tenant-scoped and recorded with the acting principal. The Sanity operator adapter is deleted; naming QUICKSILVER_READ_SOURCE=sanity answers 503 sanity-read-retired, and the route tests prove none of the five routes imports the Sanity client.",
+      "gaps": "The queue, calendar, reviews, dashboard overview and inbox attention list read native decisions, entities and the C1 operator records; the dashboard overview carries an entity summary (total, per kind, truncated) read from the same tenant's directory, and two signed-in tenants prove over HTTP that each sees only its own decisions, entities and metrics (commitments, scheduled items, reviews, metrics, experiments); the finance rollup sums the tenant's native money ledger (`qs_money_entries`), paging to a bounded total and refusing rather than reporting a partial one. With a native host configured every read goes through its authorized API; with none, the console opens the same tenant repository in process. A scheduled item or review write is validated, tenant-scoped and recorded with the acting principal. The Sanity operator adapter is deleted; naming QUICKSILVER_READ_SOURCE=sanity answers 503 sanity-read-retired, and the route tests prove none of the five routes imports the Sanity client.",
       "r1": "Native is the only served operator and finance read path; no route in these read models imports the Sanity client."
     },
     {
@@ -176,9 +178,11 @@
         "apps/web/lib/chat-history-store.test.ts",
         "apps/web/app/api/chat/route.ts",
         "apps/web/components/agent-chat-widget.tsx",
-        "apps/web/lib/inbox-store.ts"
+        "apps/web/lib/inbox-store.ts",
+        "apps/web/lib/native-dashboard-inbox-http.test.ts",
+        "apps/web/app/api/inbox/route.ts"
       ],
-      "gaps": "Chat history is stored natively per tenant and principal, with the newest 20 turns kept for 30 days; a new conversation deletes them and the store survives a reload. No Sanity adapter remains. The inbox items, attention fingerprints and source statuses are native under content.operator-reads.",
+      "gaps": "Chat history is stored natively per tenant and principal, with the newest 20 turns kept for 30 days; a new conversation deletes them and the store survives a reload. No Sanity adapter remains. The inbox items, attention fingerprints and source statuses are native under content.operator-reads; the inbox route passes the caller's tenant to the operator read, and the two-tenant HTTP suite proves one tenant's decisions never appear in the other tenant's inbox.",
       "r1": "Native is the only chat history store; retention is 20 turns and 30 days."
     },
     {
