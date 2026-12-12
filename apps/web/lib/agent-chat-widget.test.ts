@@ -32,6 +32,7 @@ test('chat has stop, try again, a remembered conversation and page awareness', (
   assert.match(widget, />Try again<\/button>/)
   assert.match(widget, /fetch\('\/api\/chat', \{ headers: consoleHeaders\('\/api\/chat', access\.token\)/)
   assert.match(widget, /method: 'DELETE'/)
+  assert.match(widget, /mergeChatHistory\(turns, current\)/)
   assert.match(widget, /prefill/)
   assert.doesNotMatch(widget, /loadChat|saveChat|sessionStorage/)
   assert.doesNotMatch(widget, /chat-store/)

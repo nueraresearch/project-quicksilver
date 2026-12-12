@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -44,6 +45,20 @@ test('turns older than thirty days are dropped', () => {
   const fresh = { question: 'Fresh', response: response('yes'), at: '2026-12-11T00:00:00.000Z' }
   const stale = { question: 'Stale', response: response('no'), at: '2026-10-01T00:00:00.000Z' }
   assert.deepEqual(retainedChatTurns([stale, fresh], now), [fresh])
+})
+
+test('expired turns are deleted from the file, not only hidden by the read', async () => {
+  const principalId = 'entity-expired'
+  const path = join(root, 'tenant-one', `${createHash('sha256').update(principalId).digest('hex').slice(0, 32)}.json`)
+  mkdirSync(join(root, 'tenant-one'), { recursive: true })
+  const stale = { question: 'Old question', response: response('old'), at: '2026-01-01T00:00:00.000Z' }
+  const fresh = { question: 'New question', response: response('new'), at: new Date().toISOString() }
+  writeFileSync(path, JSON.stringify({ version: 1, turns: [stale, fresh] }))
+
+  const turns = await loadChatHistory({ principalId }, env())
+  assert.deepEqual(turns.map((turn) => turn.question), ['New question'])
+  const stored = JSON.parse(readFileSync(path, 'utf8')) as { turns: Array<{ question: string }> }
+  assert.deepEqual(stored.turns.map((turn) => turn.question), ['New question'])
 })
 
 test('history is scoped to one tenant and one principal', async () => {

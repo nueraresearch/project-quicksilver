@@ -139,11 +139,19 @@ function parseTurn(question: unknown, response: unknown, at: string): ChatTurn {
   return { question: question.trim(), response: structuredClone(response), at }
 }
 
-/** The principal's retained turns, oldest first. */
+/**
+ * The principal's retained turns, oldest first. Expired turns are removed from
+ * the file too, so retention does not only hide them from this read.
+ */
 export async function loadChatHistory(caller: NativeCaller, env: Env = process.env): Promise<ChatTurn[]> {
   const tenantId = tenantOf(env)
   const path = historyPath(tenantId, principalOf(caller), env)
-  return exclusive(path, () => retainedChatTurns(readTurns(path), new Date()))
+  return exclusive(path, () => {
+    const stored = readTurns(path)
+    const turns = retainedChatTurns(stored, new Date())
+    if (turns.length !== stored.length) writeTurns(path, turns)
+    return turns
+  })
 }
 
 /** Append one finished turn and return the retained history. */

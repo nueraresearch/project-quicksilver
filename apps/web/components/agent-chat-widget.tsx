@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 
 import { authFailureMessage, consoleHeaders, resolveConsoleAccess } from '@/lib/console-auth'
 import { chatTurnRequest, offerRequest, pageHint } from '@/lib/chat-request'
+import { mergeChatHistory } from '@/lib/chat-history-merge'
 import { PLAN_NDJSON, createPlanLineDecoder, planProgress, type PlanProgressItem, type PlanStreamLine } from '@/lib/plan-stream'
 import type { AnswerSource, AssistantOffer, BusinessAgentKey } from '@quicksilver/agent'
 import { usePathname } from 'next/navigation'
@@ -97,7 +98,10 @@ export function AgentChatWidget() {
           if (typeof turn?.question !== 'string' || typeof turn.at !== 'string' || typeof turn.response !== 'object' || turn.response === null) return []
           return [{ id: `${turn.at}-${index}`, question: turn.question, response: turn.response as QueryResponse }]
         })
-        if (turns.length > 0) setMessages(turns)
+        if (turns.length === 0) return
+        // A question can be sent before this read arrives. Merge instead of
+        // replacing those live messages.
+        setMessages((current) => mergeChatHistory(turns, current))
       } catch {
         // History is not authority; the chat still works without it.
       }

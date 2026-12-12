@@ -63,7 +63,13 @@ export async function DELETE(request: Request) {
   }
 }
 
-export async function POST(req: Request) {
+export async function POST(
+  req: Request,
+  _context?: unknown,
+  // A seam for the route test: the model is the one dependency this test cannot
+  // supply, and passing it here keeps the production call path unchanged.
+  dependencies: { ask?: typeof askAssistant } = {},
+) {
   const requester = await guardWebRoute(req, 'chat')
   if (!requester.ok) return NextResponse.json(requester.body, { status: requester.status, headers: requester.headers })
 
@@ -82,7 +88,8 @@ export async function POST(req: Request) {
   const startedAt = Date.now()
   try {
     const fetchApp = appFetchFor(req)
-    const result = await askAssistant(message, { history: turns, buildAppTools: (callLog) => buildAppTools(fetchApp, callLog), signal: req.signal, ...(typeof page === 'string' && PAGE_HINT.test(page) && page.length <= 200 ? { page } : {}) })
+    const ask = dependencies.ask ?? askAssistant
+    const result = await ask(message, { history: turns, buildAppTools: (callLog) => buildAppTools(fetchApp, callLog), signal: req.signal, ...(typeof page === 'string' && PAGE_HINT.test(page) && page.length <= 200 ? { page } : {}) })
     const modelSpanId = randomUUID()
     const governance = evaluateNqcRequest({
       agentId: 'nuera-quicksilver:assistant',
