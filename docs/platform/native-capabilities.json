@@ -207,9 +207,11 @@
         "apps/web/app/api/content/[store]/[id]/archive/route.ts",
         "apps/web/app/api/content/[store]/[id]/delete/route.ts",
         "apps/web/app/api/content/[store]/[id]/restore/route.ts",
-        "apps/web/app/api/content/[store]/[id]/revisions/route.ts"
+        "apps/web/app/api/content/[store]/[id]/revisions/route.ts",
+        "apps/web/lib/native-content-isolation-http.test.ts",
+        "apps/web/lib/native-dashboard-inbox-http.test.ts"
       ],
-      "gaps": "",
+      "gaps": "The console Content workspace lists, creates, edits, publishes, archives, soft-deletes, restores and shows revisions for every C1 store through the native host store; no Sanity client is in that path. A record id that another tenant owns now refuses with tenant-mismatch on read and update, and 404 is reserved for an id that exists nowhere. The two-tenant HTTP suite drives the content routes with one session per tenant. Residual: the legacy Sanity Studio app under `apps/studio` still exists for historical schema tooling; the native path never calls it.",
       "r1": "The native Content workspace is the default admin surface for tenant-scoped C1 records. Sanity Studio remains an optional read-only adapter and is not required for content administration."
     },
     {
@@ -254,9 +256,11 @@
         "apps/studio/lib/native-demo-reset.test.ts",
         "apps/web/lib/native-plan.ts",
         "apps/web/lib/native-plan.test.ts",
-        "apps/web/app/api/plan/route.ts"
+        "apps/web/app/api/plan/route.ts",
+        "quicksilver/host/content-store.ts",
+        "apps/web/lib/native-content-isolation-http.test.ts"
       ],
-      "gaps": "",
+      "gaps": "`npm run seed` writes the seed dataset through the native ontology repository (`apps/studio/seed/native.ts`), and the demo reset writes the same store; there is no Sanity client, GROQ or write token in that path, and a second run is a no-op. The fixtures the console reads are the records that seed wrote, and the content HTTP suite proves the tenant boundary over those stores.",
       "r1": "Native is the default for the seed, demo reset, history reset and demo decision seeding. Sanity remains only behind QUICKSILVER_DECISION_SOURCE=sanity (or the explicit plan source flags)."
     },
     {
