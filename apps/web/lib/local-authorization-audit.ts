@@ -4,7 +4,10 @@
  * The guard appends one record per guarded call before it returns, and fails
  * closed when that append fails. On the native read path the console must not
  * reach Sanity for that record either, so the append goes to a local
- * append-only JSONL file named by QUICKSILVER_AUTHORIZATION_AUDIT_PATH.
+ * append-only JSONL file named by QUICKSILVER_AUTHORIZATION_AUDIT_PATH, or,
+ * with no variable set (a clean install), under the native data directory next
+ * to the other native stores. The default is not a fallback for a broken
+ * configuration: an explicit path that cannot be written still refuses.
  *
  * Fail closed: an unset path, an unwritable directory or a short write throws,
  * and the guard answers 503 rather than allowing a read with no audit trail.
@@ -12,7 +15,9 @@
  */
 import { randomUUID } from 'node:crypto'
 import { mkdir, open } from 'node:fs/promises'
-import { dirname, isAbsolute, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+
+import { nativeDataDir } from './native-store-dir.ts'
 
 import type { AuthorizationAuditRecord } from './authorization-audit-store.ts'
 
@@ -23,7 +28,9 @@ let queue: Promise<unknown> = Promise.resolve()
 function auditPath(env: Readonly<Record<string, string | undefined>>): string {
   const configured = env[AUTHORIZATION_AUDIT_PATH_ENV]?.trim()
   if (configured === undefined || configured === '') {
-    throw new Error(`${AUTHORIZATION_AUDIT_PATH_ENV} is required while the console reads the native Quicksilver host.`)
+    // A clean install has no audit variable. The native data directory is the
+    // durable, owner-only place the other native stores already use.
+    return join(nativeDataDir(env, 'quicksilver-web-audit'), 'authorization-audit.jsonl')
   }
   return isAbsolute(configured) ? configured : resolve(process.cwd(), configured)
 }

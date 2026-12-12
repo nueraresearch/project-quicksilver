@@ -410,13 +410,16 @@
       "provider": "oidc",
       "feature": "First-owner enrollment and local authentication",
       "core": true,
-      "native": "absent",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
-        "docs/platform/native-local.md"
+        "apps/web/lib/local-identity.ts",
+        "apps/web/lib/local-identity.test.ts",
+        "apps/web/app/api/auth/local/start/route.ts",
+        "apps/web/lib/oidc-browser-auth.ts"
       ],
-      "gaps": "No enrollment, local signing/encryption keys, rotation, recovery or revocation.",
-      "r1": "OIDC remains required until Stage 4 passes its refusal tests."
+      "gaps": "First-owner enrollment and local authentication are native: the owner is created once from local Ed25519 key material (0600 in a 0700 directory), the actor id is derived from the public key, and a local session in the native session store resolves on the queue, dashboard and status surfaces. Residual: no key rotation or recovery workflow; deleting the owner record is the documented reset, and it ends the sessions it minted.",
+      "r1": "Keep local sign-in the no-provider mode: it refuses while an OIDC issuer is configured, and it must never become a second, weaker way into a deployment that has one."
     },
     {
       "id": "identity.session-store",

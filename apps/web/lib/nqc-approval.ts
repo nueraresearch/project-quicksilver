@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import type { SanityClient } from '@sanity/client'
 import { AccessController, PERMISSIONS, type Permission, type PrincipalKind } from '@quicksilver/kernel'
+import { localOwnerId } from './local-identity.ts'
 import { validatePrincipal, type Principal } from '@quicksilver/kernel/identity'
 import { StaticTokenIdentityProvider, digestToken, principalsFromJson } from '@quicksilver/kernel/identity/tokens'
 import { DEMO_PRINCIPALS, demoModeOn, demoModeProblems } from './demo-mode.ts'
@@ -132,7 +133,7 @@ function tenantOf(env: CredentialEnv): string {
 
 /** The configured sole operator for single-human organizations, or null. */
 export function soleOperatorId(): string | null {
-  return process.env.QUICKSILVER_SOLE_OPERATOR_ID?.trim() || null
+  return process.env.QUICKSILVER_SOLE_OPERATOR_ID?.trim() || localOwnerId()
 }
 
 /**

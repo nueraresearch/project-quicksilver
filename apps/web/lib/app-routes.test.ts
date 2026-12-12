@@ -118,9 +118,14 @@ const REVIEWED_ANY_PRINCIPAL: Record<string, string> = {
   'GET /api/whoami': 'reports who the token belongs to; grants nothing',
 }
 
-/** Public OIDC protocol endpoints; the callback is protected by one-use state, PKCE and a same-browser binding cookie. */
+/**
+ * Public sign-in endpoints; OIDC's callback is protected by one-use state, PKCE
+ * and a same-browser binding cookie, and local sign-in is refused while an OIDC
+ * issuer is configured (covered by `local-identity.test.ts`).
+ */
 const OIDC_PROTOCOL_ROUTES: Readonly<Record<string, number>> = Object.freeze({
   'GET /api/auth/oidc/start': 303,
+  'GET /api/auth/local/start': 303,
   'GET /api/auth/oidc/callback': 303,
   'GET /api/auth/session': 401,
   'GET /api/auth/status': 200,
@@ -141,7 +146,7 @@ const CLEARED = [
   'NEXT_PUBLIC_SANITY_PROJECT_ID', 'SANITY_AUTH_TOKEN', 'SANITY_READ_TOKEN', 'SANITY_WRITE_TOKEN',
   'AZURE_API_KEY', 'AZURE_RESOURCE_NAME', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'QUICKSILVER_MODEL_MODE',
   'SANITY_CONTEXT_MCP_URL', 'SANITY_CONTEXT_TOKEN', 'QUICKSILVER_WORKFLOW_LIVE_RUNS',
-  'QUICKSILVER_WEB_RATE_LIMIT_MODEL', 'QUICKSILVER_WEB_RATE_LIMIT_WRITE', 'QUICKSILVER_WEB_ALLOWED_ORIGINS',
+  'QUICKSILVER_WEB_RATE_LIMIT_MODEL', 'QUICKSILVER_WEB_RATE_LIMIT_WRITE', 'QUICKSILVER_WEB_ALLOWED_ORIGINS', 'OIDC_ISSUER',
 ]
 function setEnv(values: Record<string, string | undefined>) {
   for (const name of [...CLEARED, 'QUICKSILVER_PRINCIPALS', 'QUICKSILVER_TENANT_ID']) delete process.env[name]
