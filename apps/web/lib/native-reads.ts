@@ -1,14 +1,12 @@
 /**
- * Reading the native Quicksilver host into the console's own view shapes.
+ * Mapping native records into the console's view shapes.
  *
- * Everything here reads the host's authorized HTTP API. Nothing imports the
- * Sanity client or the host's file store: the console is a client of the host,
- * exactly as it used to be a client of Sanity.
+ * The host path reads its authorized HTTP API and the in-process path passes
+ * the same repository records through these same mappers. Nothing imports the
+ * Sanity client or the host's file store.
  *
- * Fields native decision records do not carry (policy snapshot, action
- * fingerprint, risk arithmetic, kernel explanation, evidence titles, process
- * history) are null here and labelled in the UI. They are the remaining
- * Sanity-only surface for decision detail, not values to invent.
+ * A field a record does not carry is null and labelled in the UI; it is never
+ * invented.
  */
 import { nativeGet, type NativeHostSettings } from './native-host.ts'
 import { decisionActionFingerprint } from './decision-fingerprint.ts'
@@ -208,15 +206,16 @@ export async function loadNativeCompany(host: NativeHostSettings, fetcher: Fetch
   const entities = entityRecords.map((record): EntityRow => {
     const fields = recordFields(record)
     const reportsTo = text(fields.reportsTo)
-    const department = idList(fields.departments)[0]
+    const departmentId = idList(fields.departments)[0] ?? text(fields.department)
+    const risk = fields.riskProfile
     return {
       id: recordId(record),
       name: text(fields.name) ?? recordId(record),
       entityType: text(fields.kind) ?? 'unknown',
-      availability: null,
-      riskProfile: null,
-      costProfile: null,
-      department: department === undefined ? null : departments.get(department) ?? null,
+      availability: text(fields.availability),
+      riskProfile: typeof risk === 'number' && Number.isFinite(risk) ? risk : null,
+      costProfile: text(fields.costProfile),
+      department: departmentId === null ? null : departments.get(departmentId) ?? departmentId,
       reportsTo: reportsTo === null ? null : { id: reportsTo, name: entityNames.get(reportsTo) ?? reportsTo },
       capabilities: idList(fields.capabilities).map((id) => ({ id, name: capabilityNames.get(id) ?? id })),
     }

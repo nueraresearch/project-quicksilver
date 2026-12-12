@@ -11,7 +11,6 @@ import {
   listEntityDirectory,
   writeEntity,
   type EntityDirectoryEntry,
-  type EntityInput,
 } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
 import { FileStore, TenantRepository, type OntologyRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
 import type { OntologyRecord, TenantScope } from '@quicksilver/strapi-plugin-quicksilver/utils/types.ts'
@@ -50,10 +49,11 @@ export function openNativeEntityDomain(
   if (typeof caller?.principalId !== 'string' || caller.principalId.trim() === '') {
     throw new Error('An authenticated principal is required for the native entity store.')
   }
+  const tenantId = env.QUICKSILVER_TENANT_ID?.trim() || 'default'
   return {
     repository: new TenantRepository(new FileStore(nativeEntityStoreDir(env))),
-    scope: { tenantId: env.QUICKSILVER_TENANT_ID?.trim() || 'default', principalId: caller.principalId },
-    tenantId: env.QUICKSILVER_TENANT_ID?.trim() || 'default',
+    scope: { tenantId, principalId: caller.principalId },
+    tenantId,
   }
 }
 
@@ -143,5 +143,3 @@ export async function nativeEntityActor(
     : []
   return { id: record.id, name, entityType, capabilityIds }
 }
-
-export type { EntityInput }

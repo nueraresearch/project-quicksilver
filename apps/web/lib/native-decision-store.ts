@@ -11,7 +11,6 @@
  */
 import {
   DecisionLifecycle,
-  decisionActionFingerprint as nativeDecisionActionFingerprint,
   recordedDeviation,
   type DecisionProcessDefinition,
 } from '@quicksilver/strapi-plugin-quicksilver/engine/decisionLifecycle.ts'
@@ -366,7 +365,7 @@ export interface NativeActionInput {
 
 /** What an approval covers, computed from the stored record only. */
 export function expectedActionFingerprint(record: OntologyRecord): string | null {
-  const selectedAction = typeof record.fields.selectedAction === 'string' ? record.fields.selectedAction : record.fields.description
+  const selectedAction = record.fields.selectedAction
   const policySnapshotVersion = record.fields.policySnapshotVersion
   if (typeof selectedAction !== 'string' || selectedAction.trim() === '' || typeof policySnapshotVersion !== 'string') return null
   return decisionActionFingerprint({
@@ -388,8 +387,8 @@ export async function applyNativeDecisionAction(
   if (action === 'approve') {
     const decision = await domain.repository.get(domain.scope, 'decision', decisionId)
     if (decision === undefined) refuse('unknown-record', `Decision ${decisionId} is not in tenant ${domain.tenantId}.`)
-    const current = expectedActionFingerprint(decision)
-    if (current === null || input.expectedActionFingerprint === undefined || input.expectedActionFingerprint !== current) {
+    const fingerprint = expectedActionFingerprint(decision)
+    if (fingerprint === null || input.expectedActionFingerprint === undefined || input.expectedActionFingerprint !== fingerprint) {
       refuse('conflict', 'This action or policy snapshot differs from the version you reviewed. Reload the plan before approving.')
     }
     return domain.lifecycle.approve(domain.scope, decisionId, {
@@ -397,17 +396,8 @@ export async function applyNativeDecisionAction(
       human: true,
       soleOperator: domain.soleOperator,
       ...(comment === undefined || comment.trim() === '' ? {} : { justification: comment }),
-      expectedFingerprint: nativeDecisionActionFingerprint({
-        decisionId,
-        selectedAction: String(decision.fields.selectedAction ?? ''),
-        policySnapshotVersion: String(decision.fields.policySnapshotVersion ?? ''),
-        riskLevel: typeof decision.fields.riskLevel === 'number' ? decision.fields.riskLevel : 0,
-        requiredApproval: decision.fields.requiredApproval === true,
-      }),
-      // The approval is bound to the same native fingerprint that execution checks.
-      ...(typeof decision.fields.policySnapshotVersion === 'string'
-        ? { expectedPolicySnapshotVersion: decision.fields.policySnapshotVersion }
-        : {}),
+      // The fingerprint binds the action and the policy snapshot; execution checks the same one.
+      expectedFingerprint: fingerprint,
     })
   }
   if (action === 'reject') {
@@ -458,36 +448,6 @@ export async function rollbackNativeDecision(
   })
 }
 
-/** The decision as the audit export records it. */
-export function nativeDecisionAuditRecord(record: OntologyRecord): Record<string, unknown> {
-  return {
-    _id: record.id,
-    _type: 'decision',
-    _rev: record.updatedAt,
-    question: record.fields.title ?? record.id,
-    selectedAction: record.fields.selectedAction ?? record.fields.description,
-    reasoningSummary: record.fields.description,
-    riskLevel: record.fields.riskLevel,
-    requiredApproval: record.fields.requiredApproval,
-    status: record.fields.status,
-    requestedBy: record.fields.proposedBy,
-    proposedBy: record.fields.proposedBy,
-    createdAt: record.createdAt,
-    executedAt: record.fields.executedAt,
-    policySnapshotVersion: record.fields.policySnapshotVersion,
-    policySnapshot: record.fields.policySnapshot,
-    policyResolutions: record.fields.policySnapshot && typeof record.fields.policySnapshot === 'object'
-      ? (record.fields.policySnapshot as Record<string, unknown>).resolutions
-      : undefined,
-    approvalRecord: record.fields.approvalRecord,
-    executionAudit: record.fields.executionAudit,
-    process: record.fields.process,
-    processHistory: record.fields.audit,
-    audit: record.fields.audit,
-    source: 'native',
-  }
-}
-
 const STATUSES = [
   'proposed',
   'awaiting-approval',
@@ -515,7 +475,7 @@ async function localList(
   const ordered = [...matching].sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id))
   const window = query.before === undefined ? ordered : ordered.filter((record) => record.createdAt < query.before!)
   return {
-    observedAt: new Date().toISOString(),
+    observedAt: domain.repository.now().toISOString(),
     hasMore: window.length > query.limit,
     counts,
     decisions: window.slice(0, query.limit).map((record): DecisionRow => toDecisionRow(record)),

@@ -217,11 +217,18 @@ function idsField(record: OntologyRecord, key: string): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
 }
 
+type EntityNames = { entities: Map<string, string>; capabilities: Map<string, string>; departments: Map<string, string> }
+
+function nameMap(records: OntologyRecord[]): Map<string, string> {
+  return new Map(records.map((record) => [record.id, textField(record, 'name') ?? record.id]))
+}
+
+function directoryNames(entities: OntologyRecord[], capabilities: OntologyRecord[], departments: OntologyRecord[]): EntityNames {
+  return { entities: nameMap(entities), capabilities: nameMap(capabilities), departments: nameMap(departments) }
+}
+
 /** One stored entity as the directory's row, with its relations resolved by name. */
-export function entityDirectoryEntry(
-  record: OntologyRecord,
-  names: { entities: Map<string, string>; capabilities: Map<string, string>; departments: Map<string, string> },
-): EntityDirectoryEntry {
+export function entityDirectoryEntry(record: OntologyRecord, names: EntityNames): EntityDirectoryEntry {
   const departmentId = idsField(record, 'departments')[0] ?? textField(record, 'department')
   const reportsToId = textField(record, 'reportsTo')
   const risk = record.fields.riskProfile
@@ -253,11 +260,7 @@ export async function listEntityDirectory(
     repository.list(scope, 'capability'),
     repository.list(scope, 'department'),
   ])
-  const names = {
-    entities: new Map(entities.map((record) => [record.id, textField(record, 'name') ?? record.id])),
-    capabilities: new Map(capabilities.map((record) => [record.id, textField(record, 'name') ?? record.id])),
-    departments: new Map(departments.map((record) => [record.id, textField(record, 'name') ?? record.id])),
-  }
+  const names = directoryNames(entities, capabilities, departments)
   const rows = entities
     .map((record) => entityDirectoryEntry(record, names))
     .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
@@ -277,9 +280,5 @@ export async function getEntityRow(
     repository.list(scope, 'capability'),
     repository.list(scope, 'department'),
   ])
-  return entityDirectoryEntry(record, {
-    entities: new Map(entities.map((entry) => [entry.id, textField(entry, 'name') ?? entry.id])),
-    capabilities: new Map(capabilities.map((entry) => [entry.id, textField(entry, 'name') ?? entry.id])),
-    departments: new Map(departments.map((entry) => [entry.id, textField(entry, 'name') ?? entry.id])),
-  })
+  return entityDirectoryEntry(record, directoryNames(entities, capabilities, departments))
 }
