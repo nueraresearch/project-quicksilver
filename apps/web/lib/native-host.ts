@@ -45,6 +45,8 @@ export interface NativeHostSettings {
 export interface NativeCaller {
   principalId: string
   principalKind?: 'human' | 'service' | 'agent'
+  /** The tenant from the verified session. A store refuses a tenant that contradicts the deployment's. */
+  tenantId?: string
 }
 
 export interface NativeHostConfig {

@@ -15,7 +15,7 @@ export async function GET(request: Request, ctx: Context) {
   const { store, id } = await ctx.params
   try {
     const revisions = await contentAdminRevisions(
-      { principalId: caller.principalId, principalKind: caller.principalKind },
+      { principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind },
       store,
       id,
     )

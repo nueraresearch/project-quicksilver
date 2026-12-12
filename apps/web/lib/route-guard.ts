@@ -126,7 +126,7 @@ export interface GuardRefusal {
   headers?: Record<string, string>
 }
 
-export type GuardResult = { ok: true; principalId: string; principalKind?: 'human' | 'service' | 'agent' } | GuardRefusal
+export type GuardResult = { ok: true; principalId: string; principalKind?: 'human' | 'service' | 'agent'; tenantId?: string } | GuardRefusal
 
 const limiters = new Map<string, TokenBucketLimiter>()
 const warned = new Set<string>()
@@ -185,7 +185,7 @@ export function checkWebRoute(route: WebRoute, authorization: string | null, env
     const limited = takeWebRateLimit(access.rateLimit, caller.principalId, env)
     if (limited) return limited
   }
-  return { ok: true, principalId: caller.principalId }
+  return { ok: true, principalId: caller.principalId, ...(caller.tenantId === undefined ? {} : { tenantId: caller.tenantId }) }
 }
 
 /** `checkWebRoute` for a request, with `process.env`. */
@@ -242,7 +242,7 @@ export async function guardWebRoute(request: Request, route: WebRoute): Promise<
     }
   }
   const authorization: GuardResult = caller.ok
-    ? { ok: true, principalId: caller.principalId, principalKind: caller.kind }
+    ? { ok: true, principalId: caller.principalId, principalKind: caller.kind, ...(caller.tenantId === undefined ? {} : { tenantId: caller.tenantId }) }
     : { ok: false, status: caller.status, body: { error: caller.reason, code: caller.status === 401 ? 'unauthenticated' : caller.status === 403 ? 'forbidden' : 'unavailable', ...(caller.status === 403 ? { needs: access.permissions } : {}) } }
   const persisted = await persistWebRouteDecision(route, authorization, env)
   if (!caller.ok) return persisted

@@ -185,6 +185,10 @@ function repositoryFor(repositories: RepositoryMap): RepositoryMap[string] {
   return repository
 }
 
+function otherTenantHolds(store: FileStore, tenantId: string, id: string): boolean {
+  return store.rows(RECOMMENDATIONS).some((row) => row.tenant_id !== tenantId && row.id === id)
+}
+
 function findOverlay(store: FileStore, tenantId: string, recommendationId: string): ContentRecord | undefined {
   return store.rows(OVERLAYS).find((row) => row.tenant_id === tenantId && row.recommendation_id === recommendationId) as ContentRecord | undefined
 }
@@ -280,6 +284,9 @@ export function createHostShadowStore(root: string, options: HostShadowStoreOpti
       if (typeof id !== 'string' || id.trim() === '') refuse('invalid-input', 'id is required.')
       const { store } = open()
       const row = store.rows(RECOMMENDATIONS).find((candidate) => candidate.tenant_id === tenant && candidate.id === id)
+      if (!row && otherTenantHolds(store, tenant, id)) {
+        refuse('tenant-mismatch', `Shadow record ${id} belongs to another tenant.`)
+      }
       if (!row) refuse('unknown-record', 'The shadow record was not found in this tenant.')
       return publicRecord(row as ContentRecord, findOverlay(store, tenant, id))
     },
@@ -307,6 +314,9 @@ export function createHostShadowStore(root: string, options: HostShadowStoreOpti
       const patch = overlayInput(input)
       const { store } = open()
       const source = store.rows(RECOMMENDATIONS).find((candidate) => candidate.tenant_id === tenant && candidate.id === id)
+      if (!source && otherTenantHolds(store, tenant, id)) {
+        refuse('tenant-mismatch', `Shadow record ${id} belongs to another tenant.`)
+      }
       if (!source) refuse('unknown-record', 'The shadow record was not found in this tenant.')
       const overlay = findOverlay(store, tenant, id)
       const currentRevision = Number(overlay?.revision ?? 0)

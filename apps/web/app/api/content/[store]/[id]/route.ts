@@ -15,7 +15,7 @@ export async function GET(request: Request, ctx: Context) {
   const { store, id } = await ctx.params
   try {
     const record = await contentAdminGet(
-      { principalId: caller.principalId, principalKind: caller.principalKind },
+      { principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind },
       store,
       id,
     )
@@ -43,7 +43,7 @@ export async function POST(request: Request, ctx: Context) {
 
   try {
     const record = await contentAdminUpdate(
-      { principalId: caller.principalId, principalKind: caller.principalKind },
+      { principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind },
       store,
       id,
       fields,

@@ -18,7 +18,7 @@ export async function GET(request: Request) {
   if (!caller.ok) return publicationRefusal(caller)
 
   try {
-    const ledger = await nativeLedgerTotals({ principalId: caller.principalId })
+    const ledger = await nativeLedgerTotals({ principalId: caller.principalId, tenantId: caller.tenantId })
     const body: FinanceOverview = { observedAt: new Date().toISOString(), ledger }
     return NextResponse.json(body, { headers: { 'cache-control': 'no-store' } })
   } catch (error) {

@@ -10,7 +10,7 @@ export async function GET(request: Request) {
   const caller = await guardWebRoute(request, 'dashboard/overview')
   if (!caller.ok) return publicationRefusal(caller)
 
-  const source = operatorReads({ principalId: caller.principalId, principalKind: caller.principalKind })
+  const source = operatorReads({ principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind })
   if (!source.ok) {
     return NextResponse.json(source.body, { status: source.status, headers: { 'cache-control': 'no-store' } })
   }

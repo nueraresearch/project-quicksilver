@@ -31,7 +31,7 @@ export async function GET(request: Request) {
   const before = url.searchParams.get('before')
   if (before !== null && (before.length > 40 || Number.isNaN(Date.parse(before)))) return NextResponse.json({ error: 'before must be a date and time.', code: 'invalid-request' }, { status: 400 })
 
-  const source = companyModelReads({ principalId: caller.principalId, principalKind: caller.principalKind })
+  const source = companyModelReads({ principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind })
   if (!source.ok) {
     return NextResponse.json(source.body, { status: source.status, headers: { 'cache-control': 'no-store' } })
   }

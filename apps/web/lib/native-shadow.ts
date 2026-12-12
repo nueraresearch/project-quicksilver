@@ -11,6 +11,7 @@ import { createHostShadowStore, type HostShadowRecord } from '@quicksilver/strap
 import { QuicksilverRefusal } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
 import { nativeGet, nativeHostFor, NativeHostError, nativePost, readSource, type NativeCaller } from './native-host.ts'
 import { nativeOperatorStoreDir } from './native-operator-store.ts'
+import { resolveCallerTenant } from './native-tenant.ts'
 
 export const NATIVE_SHADOW_STORE_ENV = 'QUICKSILVER_NATIVE_SHADOW_STORE_DIR'
 
@@ -69,8 +70,8 @@ function ensureCaller(caller: NativeCaller): void {
   }
 }
 
-function tenant(env: Env): string {
-  return env.QUICKSILVER_TENANT_ID?.trim() || 'default'
+function tenant(caller: NativeCaller, env: Env): string {
+  return resolveCallerTenant(caller, env)
 }
 
 function refusal(error: unknown): ShadowAdminRefusal {
@@ -105,7 +106,7 @@ export async function shadowOverview(
     return { records: body.records ?? [], source: 'native' }
   }
   try {
-    return { records: await localStore(env).list(tenant(env)), source: 'native-local' }
+    return { records: await localStore(env).list(tenant(caller, env)), source: 'native-local' }
   } catch (error) {
     throw refusal(error)
   }
@@ -121,7 +122,7 @@ export async function shadowGet(
   const host = hostSettings(caller, env)
   if (host) return (await nativeGet<{ record: HostShadowRecord }>(host, `/api/shadow/${encodeURIComponent(id)}`, fetcher)).record
   try {
-    return await localStore(env).get(tenant(env), id)
+    return await localStore(env).get(tenant(caller, env), id)
   } catch (error) {
     throw refusal(error)
   }
@@ -143,7 +144,7 @@ export async function shadowCreate(
     }, fetcher)).record
   }
   try {
-    return await localStore(env).create(tenant(env), fields, caller.principalId, id)
+    return await localStore(env).create(tenant(caller, env), fields, caller.principalId, id)
   } catch (error) {
     throw refusal(error)
   }
@@ -164,7 +165,7 @@ export async function shadowUpdateOverlay(
     return (await nativePost<{ record: HostShadowRecord }>(host, `/api/shadow/${encodeURIComponent(id)}`, body, fetcher)).record
   }
   try {
-    return await localStore(env).updateOverlay(tenant(env), id, body, caller.principalId)
+    return await localStore(env).updateOverlay(tenant(caller, env), id, body, caller.principalId)
   } catch (error) {
     throw refusal(error)
   }

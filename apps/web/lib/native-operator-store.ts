@@ -24,6 +24,7 @@ import type { DecisionInput } from './attention.ts'
 import { summarizeDecisions, type BusinessOverview, type DecisionSnapshot, type ExperimentSnapshot, type OperatingMetric } from './business-dashboard.ts'
 import { expectedActionFingerprint, openNativeDecisionDomain, type NativeDecisionDomain } from './native-decision-store.ts'
 import type { NativeCaller } from './native-host.ts'
+import { resolveCallerTenant } from './native-tenant.ts'
 
 export const NATIVE_OPERATOR_STORE_ENV = 'QUICKSILVER_NATIVE_OPERATOR_STORE_DIR'
 
@@ -45,8 +46,8 @@ export function nativeOperatorStoreDir(env: Readonly<Record<string, string | und
   return join(process.cwd(), 'data', 'native')
 }
 
-function tenantId(env: Readonly<Record<string, string | undefined>>): string {
-  return env.QUICKSILVER_TENANT_ID?.trim() || 'default'
+function tenantId(caller: NativeCaller, env: Readonly<Record<string, string | undefined>>): string {
+  return resolveCallerTenant(caller, env)
 }
 
 export interface NativeOperatorStore {
@@ -68,7 +69,7 @@ export function openNativeOperatorStore(
   return {
     store,
     repositories: createRepositories(store),
-    tenantId: tenantId(env),
+    tenantId: tenantId(caller, env),
     principalId: caller.principalId.trim(),
   }
 }

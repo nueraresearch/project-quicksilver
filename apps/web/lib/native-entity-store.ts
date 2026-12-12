@@ -18,6 +18,7 @@ import type { OntologyRecord, TenantScope } from '@quicksilver/strapi-plugin-qui
 import { ENTITY_DIRECTORY_LIMIT, type CapabilityRow, type Company } from './company-model.ts'
 import type { NativeCaller } from './native-host.ts'
 import { nativeDataDir } from './native-store-dir.ts'
+import { resolveCallerTenant } from './native-tenant.ts'
 
 export const NATIVE_ENTITY_STORE_ENV = 'QUICKSILVER_NATIVE_ENTITY_STORE_DIR'
 
@@ -46,10 +47,7 @@ export function openNativeEntityDomain(
   caller: NativeCaller,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): NativeEntityDomain {
-  if (typeof caller?.principalId !== 'string' || caller.principalId.trim() === '') {
-    throw new Error('An authenticated principal is required for the native entity store.')
-  }
-  const tenantId = env.QUICKSILVER_TENANT_ID?.trim() || 'default'
+  const tenantId = resolveCallerTenant(caller, env)
   return {
     repository: new TenantRepository(new FileStore(nativeEntityStoreDir(env))),
     scope: { tenantId, principalId: caller.principalId },
@@ -98,6 +96,8 @@ export async function getNativeEntity(
   domain: NativeEntityDomain,
   id: string,
 ): Promise<EntityDirectoryEntry | null> {
+  // Refuse an id another tenant owns before mapping; an absent id is null.
+  await domain.repository.getOwned(domain.scope, 'entity', id)
   return getEntityRow(domain.repository, domain.scope, id)
 }
 

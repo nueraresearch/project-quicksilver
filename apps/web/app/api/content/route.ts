@@ -15,6 +15,7 @@ export async function GET(request: Request) {
   try {
     const overview = await contentAdminOverview({
       principalId: caller.principalId,
+      tenantId: caller.tenantId,
       principalKind: caller.principalKind,
     })
     return NextResponse.json(overview, { headers: { 'cache-control': 'no-store' } })

@@ -141,7 +141,8 @@ test('an entity is tenant-scoped and a named Sanity source is refused', async ()
 
   const other = openNativeEntityDomain({ principalId: 'entity-other', principalKind: 'human' }, envFor(dir, { QUICKSILVER_TENANT_ID: 'tenant-other' }))
   assert.equal((await nativeEntityDirectory(other)).total, 0)
-  assert.equal(await getNativeEntity(other, 'entity-ana'), null)
+  // The id exists, but in another tenant: the read refuses rather than returning null.
+  await refuses(getNativeEntity(other, 'entity-ana'), 'tenant-mismatch')
   await refuses(updateNativeEntity(other, 'entity-ana', { name: 'Stolen', entityType: 'human' }), 'unknown-record')
 
   const retired = companyModelReads({ principalId: ADMIN }, envFor(dir, { QUICKSILVER_READ_SOURCE: 'sanity' }))

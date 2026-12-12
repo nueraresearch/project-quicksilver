@@ -38,7 +38,7 @@ export async function GET(request: Request) {
   const kind = (searchParams.get('kind') as ScheduledItemKind) || undefined
   const status = (searchParams.get('status') as ScheduledItemStatus) || undefined
 
-  const source = operatorReads({ principalId: caller.principalId, principalKind: caller.principalKind })
+  const source = operatorReads({ principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind })
   if (!source.ok) {
     return NextResponse.json(source.body, { status: source.status, headers: { 'cache-control': 'no-store' } })
   }
@@ -95,7 +95,7 @@ export async function POST(request: Request) {
     createdAt: new Date().toISOString(),
   }
 
-  const source = operatorReads({ principalId: caller.principalId, principalKind: caller.principalKind })
+  const source = operatorReads({ principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind })
   if (!source.ok) {
     return NextResponse.json(source.body, { status: source.status, headers: { 'cache-control': 'no-store' } })
   }

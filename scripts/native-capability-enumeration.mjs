@@ -28,7 +28,7 @@ import { createReport, labelWithin, listDocs, loadMatrix, parseTargets } from '.
 /** The three clause markers the sentence is documented to carry. */
 const ANCHOR = 'A blocked gate is the expected state today:'
 const NATIVE_MARK = 'are the native core rows,'
-const PARTIAL_MARK = 'are partial, and'
+const PARTIAL_MARKS = ['are partial, and', 'is partial, and']
 const ABSENT_MARK = 'are absent.'
 
 /** How the sentence names each row. One phrase may name a group of rows. */
@@ -99,8 +99,9 @@ for (const file of scanned) {
     const anchorEnd = flat.indexOf(ANCHOR) + ANCHOR.length
     const nativeEnd = flat.indexOf(NATIVE_MARK)
     const partialStart = nativeEnd === -1 ? -1 : nativeEnd + NATIVE_MARK.length
-    const partialEnd = partialStart === -1 ? -1 : flat.indexOf(PARTIAL_MARK, partialStart)
-    const absentStart = partialEnd === -1 ? -1 : partialEnd + PARTIAL_MARK.length
+    const partialMark = partialStart === -1 ? null : PARTIAL_MARKS.find((mark) => flat.includes(mark, partialStart)) ?? null
+    const partialEnd = partialStart === -1 || partialMark === null ? -1 : flat.indexOf(partialMark, partialStart)
+    const absentStart = partialEnd === -1 || partialMark === null ? -1 : partialEnd + partialMark.length
     const absentEnd = absentStart === -1 ? -1 : flat.indexOf(ABSENT_MARK, absentStart)
     const at = `${label(file)}:${index + 1}`
     if (nativeEnd === -1 || partialEnd === -1 || absentEnd === -1) {
@@ -143,7 +144,7 @@ for (const file of scanned) {
 if (sentences === 0) {
   report.fail(
     `no capability enumeration sentence found in ${scanned.length} scanned file(s), so this check would verify nothing. ` +
-      `Expected "${ANCHOR} … ${NATIVE_MARK} … ${PARTIAL_MARK} … ${ABSENT_MARK}" in docs/platform/native-local.md.`,
+      `Expected "${ANCHOR} … ${NATIVE_MARK} … ${PARTIAL_MARKS[0]} … ${ABSENT_MARK}" in docs/platform/native-local.md.`,
   )
 }
 if (problems.length > 0) {

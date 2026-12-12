@@ -14,6 +14,7 @@ export async function GET(request: Request) {
   try {
     const overview = await shadowOverview({
       principalId: caller.principalId,
+      tenantId: caller.tenantId,
       principalKind: caller.principalKind,
     })
     return NextResponse.json(overview, { headers: { 'cache-control': 'no-store' } })
@@ -38,7 +39,7 @@ export async function POST(request: Request) {
   if (input.id !== undefined && typeof input.id !== 'string') return invalidShadowBody('id must be a string when given.')
   try {
     const record = await shadowCreate(
-      { principalId: caller.principalId, principalKind: caller.principalKind },
+      { principalId: caller.principalId, tenantId: caller.tenantId, principalKind: caller.principalKind },
       fields,
       typeof input.id === 'string' ? input.id : undefined,
     )

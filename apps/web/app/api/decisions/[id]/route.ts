@@ -26,6 +26,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
   const source = companyModelReads({
     principalId: caller.principalId,
+    tenantId: caller.tenantId,
     ...(caller.principalKind === undefined ? {} : { principalKind: caller.principalKind }),
   })
   if (!source.ok) {

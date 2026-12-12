@@ -57,7 +57,7 @@ test('the web shadow client writes only the overlay and refuses stale or source 
     assert.deepEqual((await shadowOverview(caller, tenantB)).records, [])
     await assert.rejects(
       () => shadowGet(caller, 'shadow-web-1', tenantB),
-      (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 404,
+      (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 403 && error.code === 'tenant-mismatch',
     )
   } finally {
     await rm(root, { recursive: true, force: true })

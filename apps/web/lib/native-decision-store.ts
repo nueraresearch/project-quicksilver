@@ -24,6 +24,7 @@ import { decisionActionFingerprint } from './decision-fingerprint.ts'
 import { soleOperatorId } from './nqc-approval.ts'
 import { nativeEntityDirectory, openNativeEntityDomain } from './native-entity-store.ts'
 import { nativeDataDir } from './native-store-dir.ts'
+import { resolveCallerTenant } from './native-tenant.ts'
 import type { CompanyModelReads, DecisionDetail, DecisionList, DecisionRow } from './company-model.ts'
 import type { NativeCaller } from './native-host.ts'
 
@@ -65,8 +66,8 @@ export function nativeDecisionStoreDir(env: Readonly<Record<string, string | und
   return env[NATIVE_DECISION_STORE_ENV]?.trim() || nativeDataDir(env, 'quicksilver-web-decisions')
 }
 
-function tenantId(env: Readonly<Record<string, string | undefined>>): string {
-  return env.QUICKSILVER_TENANT_ID?.trim() || 'default'
+function tenantId(caller: NativeCaller, env: Readonly<Record<string, string | undefined>>): string {
+  return resolveCallerTenant(caller, env)
 }
 
 export interface NativeDecisionDomain {
@@ -82,9 +83,8 @@ export function openNativeDecisionDomain(
   caller: NativeCaller,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): NativeDecisionDomain {
-  if (caller.principalId.trim() === '') throw new Error('An authenticated principal is required for the native decision store.')
+  const tenant = tenantId(caller, env)
   const repository = new TenantRepository(new FileStore(nativeDecisionStoreDir(env)))
-  const tenant = tenantId(env)
   const scope: TenantScope = { tenantId: tenant, principalId: caller.principalId }
   return {
     repository,
@@ -483,15 +483,18 @@ async function localList(
 }
 
 /** The local repository as the console's one read boundary, with no HTTP hop. */
-export function nativeLocalCompanyReads(caller: NativeCaller): CompanyModelReads {
+export function nativeLocalCompanyReads(
+  caller: NativeCaller,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): CompanyModelReads {
   return {
     source: 'native',
-    listDecisions: async (query) => localList(openNativeDecisionDomain(caller), query),
+    listDecisions: async (query) => localList(openNativeDecisionDomain(caller, env), query),
     getDecision: async (id, viewer): Promise<DecisionDetail | null> => {
-      const domain = openNativeDecisionDomain(caller)
-      const record = await domain.repository.get(domain.scope, 'decision', id)
+      const domain = openNativeDecisionDomain(caller, env)
+      const record = await domain.repository.getOwned(domain.scope, 'decision', id)
       return record === undefined ? null : toDecisionDetail(record, viewer.id, domain.soleOperator)
     },
-    listCompany: async () => nativeEntityDirectory(openNativeEntityDomain(caller)),
+    listCompany: async () => nativeEntityDirectory(openNativeEntityDomain(caller, env)),
   }
 }
