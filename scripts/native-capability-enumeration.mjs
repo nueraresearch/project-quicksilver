@@ -52,9 +52,10 @@ const NAMED = [
   { phrase: 'context retrieval', ids: ['content.context-retrieval'] },
   { phrase: 'backup/restore', ids: ['content.backup-restore'] },
   { phrase: 'credential-free startup', ids: ['content.credential-free-startup'] },
+  { phrase: 'the native session store', ids: ['identity.session-store'] },
   {
     phrase: 'local identity',
-    ids: ['identity.oidc-signin', 'identity.local-enrollment', 'identity.session-store'],
+    ids: ['identity.oidc-signin', 'identity.local-enrollment'],
   },
   { phrase: 'model provisioning', ids: ['inference.local-install'] },
   { phrase: 'inbound email', ids: ['email.inbound'] },

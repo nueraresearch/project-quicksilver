@@ -348,7 +348,7 @@
       "evidence": [
         "apps/web/lib/sanity-client.ts"
       ],
-      "gaps": "The finance rollup and the agent-context path now read natively, but some data-backed routes still need a Sanity token or the mock harness (the accounting adapters and the response-contract shim); a clean install with Sanity unset cannot serve all of them.",
+      "gaps": "Boot is credential-free and tested: the startup hook needs no third-party credential, the console reads its native store by default, and the native decision domain serves its process definition with no env at all. Still absent: some data-backed routes need a Sanity token or the mock harness (the accounting adapters and the response-contract shim), and local sign-in is not closed, so a clean install cannot serve every console surface as a signed-in operator.",
       "r1": "This row is the removal gate itself; it may not be marked native before every other core row is native."
     },
     {
@@ -423,13 +423,16 @@
       "provider": "oidc",
       "feature": "Durable server-side sessions",
       "core": true,
-      "native": "absent",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
-        "apps/web/lib/oidc-session-store.ts"
+        "apps/web/lib/oidc-session-store.ts",
+        "apps/web/lib/oidc-browser-auth.ts",
+        "apps/web/lib/oidc-route-guard.test.ts",
+        "apps/web/lib/credential-free-startup.test.ts"
       ],
-      "gaps": "Session storage is tied to the OIDC flow; no native session store or local revocation path.",
-      "r1": "Keep the OIDC session path until a native store proves revocation and restart survival."
+      "gaps": "Sessions, login transactions and revocation are native (append-only JSONL; the default store, no Sanity). The identity behind a session is still the third-party OIDC subject; local enrollment stays under identity.local-enrollment.",
+      "r1": "Do not delete the native session store with the OIDC sign-in path: it is the durable record that local enrollment will reuse."
     },
     {
       "id": "email.smtp-submission",
