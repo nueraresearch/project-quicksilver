@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
@@ -116,6 +116,58 @@ test('a rogue record in the tenant fails the count and digest audit', () => {
   assert.match(result.stdout, /decisions: 2 rehearsal records for 1 source records/)
   assert.match(result.stdout, /NATIVE CORPUS REHEARSAL FAILED/)
   assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
+})
+
+test('the passing audit writes a deterministic report for every tracked domain', () => {
+  const store = root()
+  const reports = path.join(temp, 'reports-deterministic')
+  const first = run('--root', store, '--report', reports)
+  assert.equal(first.status, 0, `${first.stdout}${first.stderr}`)
+  const tenantDir = path.join(reports, 'rehearsal-reports', 'tenant-rehearsal')
+  const files = readdirSync(tenantDir)
+  assert.equal(files.length, 1, 'one passing audit writes one report')
+  const id = files[0].replace(/\.json$/, '')
+  assert.match(id, /^rehearsal-[0-9a-f]{16}$/)
+  assert.match(first.stdout, new RegExp(`^report: ${id} written for tenant-rehearsal$`, 'm'))
+
+  const bytes = readFileSync(path.join(tenantDir, files[0]), 'utf8')
+  const artifact = JSON.parse(bytes)
+  assert.equal(artifact.version, 1)
+  assert.equal(artifact.tenantId, 'tenant-rehearsal')
+  assert.deepEqual(artifact.domains.map((row) => row.domain), domainLines(first.stdout).map((row) => row.domain))
+  assert.equal(artifact.domains.length, 14, 'every tracked domain is in the report')
+  assert.deepEqual(artifact.absentFields, [])
+  const [totalCount, totalDigestValue] = totalDigest(first.stdout)
+  assert.equal(artifact.total.count, Number(totalCount))
+  assert.equal(artifact.total.digest, totalDigestValue)
+  for (const row of artifact.domains) {
+    const printed = domainLines(first.stdout).find((line) => line.domain === row.domain)
+    assert.equal(row.count, printed.count, `${row.domain} count matches the printed audit`)
+    assert.equal(row.count, row.sourceCount)
+    assert.equal(row.digest, printed.digest)
+    assert.equal(row.digest, row.sourceDigest)
+  }
+
+  // The same data writes the same file and the same bytes.
+  const second = run('--root', store, '--report', reports)
+  assert.equal(second.status, 0, second.stderr)
+  assert.deepEqual(readdirSync(tenantDir), files)
+  assert.equal(readFileSync(path.join(tenantDir, files[0]), 'utf8'), bytes)
+})
+
+test('a failing audit writes no report', () => {
+  const store = root()
+  const reports = path.join(temp, 'reports-failing')
+  const tenant = 'tenant-rehearsal'
+  assert.equal(run('--root', store, '--tenant', tenant).status, 0)
+  mkdirSync(path.join(store, tenant, 'decision'), { recursive: true })
+  writeFileSync(
+    path.join(store, tenant, 'decision', 'decision-rogue.json'),
+    JSON.stringify({ id: 'decision-rogue', type: 'decision', tenantId: tenant, fields: { title: 'rogue' }, createdAt: '2026-06-01T00:00:00.000Z', updatedAt: '2026-06-01T00:00:00.000Z' }),
+  )
+  const failed = run('--root', store, '--tenant', tenant, '--report', reports)
+  assert.equal(failed.status, 1)
+  assert.equal(existsSync(path.join(reports, 'rehearsal-reports')), false, 'a failed audit publishes nothing')
 })
 
 test('a missing root is invalid input, not a pass', () => {
