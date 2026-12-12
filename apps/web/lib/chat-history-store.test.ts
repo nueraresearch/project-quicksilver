@@ -10,7 +10,6 @@ import {
   CHAT_HISTORY_LIMIT,
   clearChatHistory,
   loadChatHistory,
-  retainedChatTurns,
 } from './chat-history-store.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'qs-chat-history-'))
@@ -18,6 +17,7 @@ after(() => rmSync(root, { recursive: true, force: true }))
 
 const env = (tenantId = 'tenant-one') => ({ QUICKSILVER_CHAT_HISTORY_DIR: root, QUICKSILVER_TENANT_ID: tenantId })
 const response = (answer: string) => ({ answer, links: [], confidence: 0.9 })
+const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1_000).toISOString()
 
 test('a turn is stored and read back with its response', async () => {
   const caller = { principalId: 'entity-ana' }
@@ -40,25 +40,24 @@ test('only the newest twenty turns are kept', async () => {
   assert.equal(turns.at(-1)?.question, `Question ${CHAT_HISTORY_LIMIT + 4}`)
 })
 
-test('turns older than thirty days are dropped', () => {
-  const now = new Date('2026-12-12T00:00:00.000Z')
-  const fresh = { question: 'Fresh', response: response('yes'), at: '2026-12-11T00:00:00.000Z' }
-  const stale = { question: 'Stale', response: response('no'), at: '2026-10-01T00:00:00.000Z' }
-  assert.deepEqual(retainedChatTurns([stale, fresh], now), [fresh])
-})
-
-test('expired turns are deleted from the file, not only hidden by the read', async () => {
+test('expired turns are deleted from the file, and the rest stay oldest first', async () => {
   const principalId = 'entity-expired'
   const path = join(root, 'tenant-one', `${createHash('sha256').update(principalId).digest('hex').slice(0, 32)}.json`)
   mkdirSync(join(root, 'tenant-one'), { recursive: true })
-  const stale = { question: 'Old question', response: response('old'), at: '2026-01-01T00:00:00.000Z' }
-  const fresh = { question: 'New question', response: response('new'), at: new Date().toISOString() }
-  writeFileSync(path, JSON.stringify({ version: 1, turns: [stale, fresh] }))
+  // Stored newest first, with one turn past the thirty-day retention.
+  writeFileSync(path, JSON.stringify({
+    version: 1,
+    turns: [
+      { question: 'Two days ago', response: response('two'), at: daysAgo(2) },
+      { question: 'Forty days ago', response: response('old'), at: daysAgo(40) },
+      { question: 'Ten days ago', response: response('ten'), at: daysAgo(10) },
+    ],
+  }))
 
   const turns = await loadChatHistory({ principalId }, env())
-  assert.deepEqual(turns.map((turn) => turn.question), ['New question'])
+  assert.deepEqual(turns.map((turn) => turn.question), ['Ten days ago', 'Two days ago'])
   const stored = JSON.parse(readFileSync(path, 'utf8')) as { turns: Array<{ question: string }> }
-  assert.deepEqual(stored.turns.map((turn) => turn.question), ['New question'])
+  assert.deepEqual(stored.turns.map((turn) => turn.question), ['Ten days ago', 'Two days ago'])
 })
 
 test('history is scoped to one tenant and one principal', async () => {

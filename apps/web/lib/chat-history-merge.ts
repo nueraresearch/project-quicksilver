@@ -13,7 +13,6 @@ export interface ChatHistoryMessage {
 }
 
 export function mergeChatHistory<T extends ChatHistoryMessage>(history: readonly T[], current: readonly T[]): T[] {
-  if (current.length === 0) return [...history]
   const answered = new Set(
     current
       .filter((message): message is T & { response: { answer: string } } => message.response !== undefined)

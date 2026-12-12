@@ -27,6 +27,7 @@ const PRINCIPALS = JSON.stringify([
 process.env.QUICKSILVER_PRINCIPALS = PRINCIPALS
 process.env.QUICKSILVER_TENANT_ID = 'acme'
 process.env.QUICKSILVER_CHAT_HISTORY_DIR = root
+// A developer `.env` with a small limit must not turn this run into a 429.
 delete process.env.QUICKSILVER_WEB_RATE_LIMIT_MODEL
 delete process.env.QUICKSILVER_WEB_RATE_LIMIT_WRITE
 
@@ -48,18 +49,21 @@ const request = (method: 'GET' | 'POST', bearer: string, body?: unknown) =>
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
 
+const turnsOf = async (response: Response) =>
+  ((await response.json()) as { turns: Array<{ question: string; response: { answer: string } }> }).turns
+
 test('POST /api/chat stores the turn for that principal and GET does not show it to another', async () => {
   const posted = await POST(request('POST', TOKENS.ana, { message: 'Which policy applies?' }), undefined, { ask: answer })
   assert.equal(posted.status, 200)
+  assert.equal(((await posted.json()) as { answer: string }).answer, 'Policy 17 needs a human approval.')
 
   const mine = await GET(request('GET', TOKENS.ana))
   assert.equal(mine.status, 200)
-  const mineBody = (await mine.json()) as { turns: Array<{ question: string; response: { answer: string } }> }
-  assert.equal(mineBody.turns.length, 1)
-  assert.equal(mineBody.turns[0]?.question, 'Which policy applies?')
-  assert.equal(mineBody.turns[0]?.response.answer, 'Policy 17 needs a human approval.')
+  const turns = await turnsOf(mine)
+  assert.deepEqual(turns.map((turn) => turn.question), ['Which policy applies?'])
+  assert.equal(turns[0]?.response.answer, 'Policy 17 needs a human approval.')
 
   const other = await GET(request('GET', TOKENS.ben))
   assert.equal(other.status, 200)
-  assert.deepEqual(((await other.json()) as { turns: unknown[] }).turns, [])
+  assert.deepEqual(await turnsOf(other), [])
 })

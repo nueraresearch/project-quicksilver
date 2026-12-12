@@ -41,7 +41,7 @@ interface ChatHistoryFile {
 type Env = Readonly<Record<string, string | undefined>>
 
 /** Where the console keeps chat history. The native data root by default. */
-export function chatHistoryDir(env: Env = process.env): string {
+function chatHistoryDir(env: Env = process.env): string {
   const configured = env[CHAT_HISTORY_DIR_ENV]?.trim()
   if (configured) return configured
   return join(nativeDataDir(env, 'quicksilver-web-chat'), 'chat-history')
@@ -76,7 +76,7 @@ function isStoredTurn(value: unknown): value is ChatTurn {
 }
 
 /** The newest 20 turns that are no older than 30 days, oldest first. */
-export function retainedChatTurns(turns: readonly ChatTurn[], now: Date): ChatTurn[] {
+function retainedChatTurns(turns: readonly ChatTurn[], now: Date): ChatTurn[] {
   const cutoff = now.getTime() - CHAT_HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1_000
   return turns
     .filter((turn) => Date.parse(turn.at) >= cutoff)
@@ -116,12 +116,13 @@ const queues = new Map<string, Promise<unknown>>()
 
 function exclusive<T>(key: string, work: () => T): Promise<T> {
   const previous = queues.get(key) ?? Promise.resolve()
-  const next = previous.catch(() => undefined).then(work)
-  queues.set(key, next)
-  // The caller handles `next`; this side branch must also handle it, or a
-  // refusal becomes an unhandled rejection.
-  void next.catch(() => undefined).finally(() => {
-    if (queues.get(key) === next) queues.delete(key)
+  // A failed write must not stop the next one, so `work` handles both outcomes.
+  const next = previous.then(work, work)
+  const tail = next.then(() => undefined, () => undefined)
+  queues.set(key, tail)
+  // The caller handles `next`; this side branch only forgets a settled writer.
+  void tail.then(() => {
+    if (queues.get(key) === tail) queues.delete(key)
   })
   return next
 }
@@ -133,7 +134,7 @@ function parseTurn(question: unknown, response: unknown, at: string): ChatTurn {
   if (!isPlainObject(response) || typeof response.answer !== 'string' || response.answer.trim() === '') {
     refuse('invalid-input', 'A chat turn needs a response object with a non-empty answer.')
   }
-  if (JSON.stringify(response).length > MAX_RESPONSE_BYTES) {
+  if (Buffer.byteLength(JSON.stringify(response), 'utf8') > MAX_RESPONSE_BYTES) {
     refuse('payload-too-large', `A stored chat response must be at most ${MAX_RESPONSE_BYTES} bytes.`)
   }
   return { question: question.trim(), response: structuredClone(response), at }

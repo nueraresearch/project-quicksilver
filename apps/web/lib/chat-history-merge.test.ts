@@ -3,21 +3,17 @@ import test from 'node:test'
 
 import { mergeChatHistory, type ChatHistoryMessage } from './chat-history-merge.ts'
 
-const message = (id: string, question: string, answer?: string): ChatHistoryMessage => ({
+const message = (id: string, question: string, answer: string): ChatHistoryMessage => ({
   id,
   question,
-  ...(answer === undefined ? {} : { response: { answer } }),
-})
-
-test('history is returned unchanged when nothing was sent while it loaded', () => {
-  const history = [message('h1', 'Old question', 'Old answer')]
-  assert.deepEqual(mergeChatHistory(history, []), history)
+  response: { answer },
 })
 
 test('a question sent before history arrives stays after the stored turns', () => {
   const history = [message('h1', 'Old question', 'Old answer')]
   const live = message('live', 'Just asked', 'Just answered')
   assert.deepEqual(mergeChatHistory(history, [live]), [...history, live])
+  assert.deepEqual(mergeChatHistory(history, []), history)
 })
 
 test('an exact stored copy of a live message is not shown twice', () => {
