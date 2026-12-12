@@ -14,7 +14,7 @@
  *   returning an empty view.
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -24,7 +24,7 @@ import { createRepositories } from '@quicksilver/strapi-plugin-quicksilver/cms/r
 import { FileStore as OntologyFileStore, TenantRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
 
 import { nativeLocalCompanyReads } from './native-decision-store.ts'
-import { nativeOperatorReads, operatorReads } from './operator-reads.ts'
+import { nativeOperatorReads, operatorReads, operatorRefusal } from './operator-reads.ts'
 
 const roots: string[] = []
 after(() => {
@@ -153,20 +153,74 @@ test('the native queue builds all four buckets from native records', async () =>
   assert.equal(queue.counts.total, 5)
 })
 
-test('another tenant sees an empty queue, never the first tenant records', async () => {
+test('another tenant sees the empty state on every surface, never the first tenant records', async () => {
   const dir = root()
   await seedOperatorRecords(dir)
   await seedDecisions(dir)
 
-  const queue = await nativeOperatorReads(
+  const empty = nativeOperatorReads(
     { principalId: 'entity-other', principalKind: 'human' },
     envFor(dir, { QUICKSILVER_TENANT_ID: OTHER_TENANT }),
-  ).queue(NOW)
+  )
+  const [queue, calendar, reviews, overview, attention] = await Promise.all([
+    empty.queue(NOW),
+    empty.calendar({}),
+    empty.reviews(),
+    empty.overview(),
+    empty.attention(),
+  ])
 
   assert.equal(queue.buckets.needsDecision.length, 0)
   assert.equal(queue.buckets.needsAction.length, 0)
   assert.equal(queue.buckets.waitingOnOthers.length, 0)
   assert.equal(queue.counts.total, 0)
+  // The empty tenant keeps each surface's documented empty state, not a
+  // different shape: an empty calendar, no dashboard counts, no inbox cards,
+  // and the same live review preview the populated tenant would see first.
+  assert.deepEqual(calendar, { items: [], count: 0 })
+  assert.equal(overview.decisionCounts.total, 0)
+  assert.deepEqual(overview.recentDecisions, [])
+  assert.deepEqual(overview.metrics, [])
+  assert.deepEqual(attention.decisions, [])
+  assert.deepEqual(attention.fingerprints, {})
+  assert.equal(reviews.length, 1)
+  assert.equal(reviews[0]?.id, 'preview-daily')
+})
+
+test('an unopenable native store refuses every surface instead of an empty view', async () => {
+  const dir = root()
+  const notADirectory = join(dir, 'operator-store')
+  writeFileSync(notADirectory, 'not a data directory')
+
+  const reads = nativeOperatorReads({ principalId: 'entity-operator', principalKind: 'human' }, envFor(notADirectory))
+  const surfaces = {
+    queue: () => reads.queue(NOW),
+    calendar: () => reads.calendar({}),
+    reviews: () => reads.reviews(),
+    overview: () => reads.overview(),
+    attention: () => reads.attention(),
+  }
+  for (const [name, run] of Object.entries(surfaces)) {
+    await assert.rejects(run, `${name} fails closed when the native store cannot be opened`)
+  }
+
+  // The routes turn that read failure into one refusal shape and never into a
+  // 200 with empty lists.
+  const refusal = operatorRefusal('native', new Error('ENOTDIR'))
+  assert.equal(refusal.status, 503)
+  assert.deepEqual(refusal.body, {
+    error: 'Could not load the operator records from the native store.',
+    code: 'native-unavailable',
+  })
+  for (const path of [
+    '../app/api/operator/queue/route.ts',
+    '../app/api/operator/calendar/route.ts',
+    '../app/api/operator/reviews/route.ts',
+    '../app/api/dashboard/overview/route.ts',
+  ]) {
+    const route = readFileSync(new URL(path, import.meta.url), 'utf8')
+    assert.match(route, /operatorRefusal\(/, `${path} maps a store failure to the refusal`)
+  }
 })
 
 test('a calendar item and a review persist natively across a reopen', async () => {
@@ -349,5 +403,19 @@ test('every operator surface reads the native store, and the routes never reach 
     const route = readFileSync(new URL(path, import.meta.url), 'utf8')
     assert.match(route, /operatorReads/, `${path} reads through the operator seam`)
     assert.doesNotMatch(route, /sanity-client|sanity-operator-reads/, `${path} does not reach Sanity`)
+  }
+
+  // The libs behind those routes hold no Sanity client either, so a route
+  // cannot reach one through a helper.
+  for (const path of [
+    './operator-reads.ts',
+    './operator-queue.ts',
+    './native-operator-store.ts',
+    './native-operator-http.ts',
+    './business-dashboard.ts',
+    './attention.ts',
+  ]) {
+    const lib = readFileSync(new URL(path, import.meta.url), 'utf8')
+    assert.doesNotMatch(lib, /sanity-client|@sanity\/client|getSanityClient\(/, `${path} holds no Sanity client`)
   }
 })

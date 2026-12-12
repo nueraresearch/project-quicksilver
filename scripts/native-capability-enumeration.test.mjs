@@ -51,13 +51,13 @@ test('the unchanged fixture passes while a row that changed status fails', () =>
 
   // The check exists for this: the matrix moved, the sentence did not.
   const moved = matrixWith((rows) => {
-    rows.find((row) => row.id === 'content.query.tenant').native = 'native'
+    rows.find((row) => row.id === 'content.api-response-contract').native = 'native'
   })
   const result = runDoc(doc, moved)
   assert.equal(result.status, 1)
   assert.match(
     result.stderr,
-    /content\.query\.tenant is native in the matrix but the sentence lists "tenant-scoped query contracts" under partial\./,
+    /content\.api-response-contract is native in the matrix but the sentence lists "API response contracts" under partial\./,
   )
   assert.match(result.stderr, /This is not a pass\./)
 })
@@ -73,10 +73,10 @@ test('a row that moved to absent is caught in the other direction', () => {
 
 test('a row the sentence stops naming fails even when the matrix agrees with the rest', () => {
   // The sentence wraps across lines, so remove the phrase wherever the break falls.
-  const doc = fixture(SENTENCE.replace(/tenant-scoped query\s+contracts,\s*/, ''))
+  const doc = fixture(SENTENCE.replace(/API response\s+contracts,\s*/, ''))
   const result = runDoc(doc)
   assert.equal(result.status, 1)
-  assert.match(result.stderr, /does not name content\.query\.tenant \("tenant-scoped query contracts"\)/)
+  assert.match(result.stderr, /does not name content\.api-response-contract \("API response contracts"\)/)
 })
 
 test('a new core row no phrase covers fails instead of passing unnoticed', () => {

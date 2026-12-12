@@ -95,8 +95,9 @@ test as evidence. A blocked gate is the expected state today: local BYO-model
 planning, the native decision store, the agent catalog, native workflow
 publication, native seed fixtures, native content administration, the native entity
 directory, the native operator read models, the native host shadow store, chat
-history and native context retrieval are the native core rows, the ontology
-scaffold, tenant-scoped query contracts, API response contracts, tenant
+history, native context retrieval and the tenant-scoped query contracts are the
+native core rows, the ontology
+scaffold, API response contracts, tenant
 isolation, SMTP submission and the migration rehearsal harness are partial, and
 backup/restore, credential-free startup, local identity, model provisioning,
 inbound email, STARTTLS submission and live native delivery are absent.
@@ -131,7 +132,7 @@ seed contained no operator rows; it exists so every migrated store is exercised.
 npm run native:rehearsal -- --root data/rehearsal
 ```
 
-Recorded on an empty root (`core 11 native, 6 partial, 9 absent` matrix):
+Recorded on an empty root (`core 12 native, 5 partial, 9 absent` matrix):
 
 | Domain | Records | Content digest (SHA-256) |
 |---|---:|---|

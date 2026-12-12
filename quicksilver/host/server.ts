@@ -33,6 +33,7 @@ import {
 import { createHostContentStore, type HostContentStore } from './content-store.ts'
 import { createHostShadowStore, type HostShadowStore } from './shadow-store.ts'
 import {
+  findContradictions,
   getCapabilityGraph,
   getDecisionHistory,
   getEvidenceForMetric,
@@ -739,6 +740,9 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
       }
       if (segments.length === 3 && segments[2] === 'objective-tree') {
         return send(response, 200, { objectives: await getObjectiveTree(repository, scope, queryParam(url, 'objectiveId')) })
+      }
+      if (segments.length === 3 && segments[2] === 'contradictions') {
+        return send(response, 200, { conflicts: await findContradictions(repository, scope) })
       }
       if (segments.length === 5 && segments[2] === 'workflows' && segments[4] === 'dag') {
         return send(response, 200, await getWorkflowDAG(repository, scope, segments[3] ?? ''))
