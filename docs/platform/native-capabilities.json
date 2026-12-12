@@ -276,7 +276,7 @@
       "provider": "sanity",
       "feature": "Import/export, digests, restore and rollback",
       "core": true,
-      "native": "partial",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
         "scripts/native-migration-rehearsal.mjs",
@@ -285,8 +285,8 @@
         "scripts/native-migration-rehearsal-native.test.mjs",
         "apps/studio/seed/native.ts"
       ],
-      "gaps": "The export harness proves export-to-export parity, snapshot verification and JSONL restore. The native-corpus rehearsal imports 58 records across 14 ontology and C1 operator domains through the native stores on a clean root, prints a per-domain count and SHA-256 content digest (total 1064bb4b…), and proves a second import changes neither counts nor digests, a second tenant receives the same corpus without changing the first, a third tenant stays empty, and the seed/rehearsal path contains no Sanity client or GROQ. Still missing: a real Sanity export, asset and tombstone handling, a deployed restart/restore, and owner sign-off.",
-      "r1": "No cutover may begin before a rehearsal runs on real exports with a tested rollback and owner sign-off."
+      "gaps": "One command, `npm run native:rehearsal`, reads the Sanity-era seed corpus and writes all 58 records through the native decision, entity and C1 operator stores on a clean root. For each of the 14 domains it prints the source count, the rehearsal count and a SHA-256 digest of the business content on both sides, marks them equal or not, and reports any source field it cannot read back as absent (none today). A second run leaves every count and digest identical, a second tenant receives the same corpus under namespaced ids without changing the first, a third tenant stays empty, and a root that cannot be opened as a store fails closed with no write. The seed and rehearsal path holds no Sanity client, GROQ or write token. The export harness also proves export-to-export parity, snapshot verification and JSONL restore. The source of record is the workspace's seed corpus, not a live Sanity export: asset and tombstone handling, a deployed restart/restore and owner sign-off remain before cutover.",
+      "r1": "Native is the only served rehearsal path; a cutover still needs a run on a real Sanity export with a tested rollback and owner sign-off."
     },
     {
       "id": "content.api-response-contract",
