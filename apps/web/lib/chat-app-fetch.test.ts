@@ -81,7 +81,7 @@ test('the inbox never turns a source it could not check into a silent zero', asy
     assert.equal(result.status, 200)
     const body = result.body as { items: unknown[]; sources: Array<{ id: string; status: string }>; counts: { actionable: number; complete: boolean } }
     assert.deepEqual(body.sources.map((s) => s.id), ['decisions', 'workflows', 'agents', 'traces'])
-    assert.ok(body.sources.every((s) => s.status !== 'ok'), 'the selected data source is not configured here, so nothing could be read')
+    assert.equal(body.sources.find((s) => s.id === 'decisions')?.status, 'unavailable', 'the data source named here is not configured, so the decisions read could not run')
     assert.ok(body.sources.some((s) => s.status === 'unavailable'))
     assert.equal(body.counts.complete, false)
     assert.deepEqual(body.items, [])

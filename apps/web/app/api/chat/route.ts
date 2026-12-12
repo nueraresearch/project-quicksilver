@@ -20,6 +20,7 @@ import { appFetchFor } from '@/lib/chat-app-fetch'
 import { PAGE_HINT } from '@/lib/chat-request'
 import { persistEvaluations } from '@/lib/evaluation-store'
 import { guardWebRoute } from '@/lib/route-guard'
+import { modelProviderRefusal } from '@/lib/model-capability'
 import { apiErrorBody, errorCode } from '@/lib/api-errors'
 import { persistTraceSpans } from '@/lib/telemetry-store'
 import type { TraceSpanInput } from '@/lib/telemetry'
@@ -79,6 +80,10 @@ export async function POST(
   const { message, history, page } = (body ?? {}) as { message?: unknown; history?: unknown; page?: unknown }
   if (typeof message !== 'string' || message.trim().length < 2 || message.length > 2_000) {
     return NextResponse.json(apiErrorBody('message must be a string of 2 to 2,000 characters.', 400), { status: 400 })
+  }
+  if (!dependencies.ask) {
+    const noModel = modelProviderRefusal()
+    if (noModel) return noModel
   }
   const turns = Array.isArray(history)
     ? history.slice(-6).filter((t): t is { question: string; answer: string } => !!t && typeof t === 'object' && typeof (t as { question?: unknown }).question === 'string' && typeof (t as { answer?: unknown }).answer === 'string')

@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+
+import { nativeDataDir } from './native-store-dir.ts'
 import type { SanityClient } from '@sanity/client'
 import { BUILT_IN_AGENT_MANIFESTS, validateAgentManifest, type AgentManifest } from '@quicksilver/kernel'
 import { getSanityClient } from './sanity-client.ts'
@@ -41,10 +43,10 @@ const tenantId = () => process.env.QUICKSILVER_TENANT_ID?.trim() || 'default'
 export function resolveAgentCatalogStorePath(env: Readonly<Record<string, string | undefined>> = process.env): string {
   const configured = env.QUICKSILVER_AGENT_CATALOG_STORE_PATH?.trim()
   if (configured) return configured
-  const dataDir = env.QUICKSILVER_DATA_DIR?.trim()
+  const dataDir = env.QUICKSILVER_DATA_DIR?.trim() || env.QUICKSILVER_NATIVE_DATA_DIR?.trim()
   if (dataDir) return join(dataDir, 'agent-catalog.jsonl')
   if (process.env.NODE_TEST_CONTEXT) return join(tmpdir(), `quicksilver-web-agent-catalog-${process.pid}.jsonl`)
-  throw new Error('Set QUICKSILVER_AGENT_CATALOG_STORE_PATH or QUICKSILVER_DATA_DIR so agent catalog state has durable storage.')
+  return join(nativeDataDir(env, 'quicksilver-web-agent-catalog'), 'agent-catalog.jsonl')
 }
 
 function loadAgentCatalogDocs(path: string): Map<string, Record<string, unknown>> {
@@ -78,7 +80,7 @@ function nativeAgentCatalogClient(): SanityClient {
   const path = resolveAgentCatalogStorePath()
   const client = {
     fetch: async <T = unknown>(query: string, params: Record<string, unknown> = {}): Promise<T> => {
-      const explicit = !!process.env.QUICKSILVER_AGENT_CATALOG_STORE_PATH?.trim() || !!process.env.QUICKSILVER_DATA_DIR?.trim()
+      const explicit = !!process.env.QUICKSILVER_AGENT_CATALOG_STORE_PATH?.trim() || !!process.env.QUICKSILVER_DATA_DIR?.trim() || !!process.env.QUICKSILVER_NATIVE_DATA_DIR?.trim()
       if (process.env.NODE_TEST_CONTEXT && !explicit && !existsSync(path)) {
         throw new Error('Agent catalog storage is not configured.')
       }

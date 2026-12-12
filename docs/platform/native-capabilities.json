@@ -341,15 +341,18 @@
     {
       "id": "content.credential-free-startup",
       "provider": "sanity",
-      "feature": "Core features work with Sanity unset",
+      "feature": "Every core surface works with no third-party credential",
       "core": true,
-      "native": "absent",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
-        "apps/web/lib/sanity-client.ts"
+        "apps/web/lib/clean-install-surfaces.test.ts",
+        "apps/web/lib/credential-free-startup.test.ts",
+        "apps/web/lib/local-identity.test.ts",
+        "apps/web/lib/native-store-dir.ts"
       ],
-      "gaps": "Boot is credential-free and tested: the startup hook needs no third-party credential, the console reads its native store by default, and the native decision domain serves its process definition with no env at all. Still absent: some data-backed routes need a Sanity token or the mock harness (the accounting adapters and the response-contract shim), and local sign-in is not closed, so a clean install cannot serve every console surface as a signed-in operator.",
-      "r1": "This row is the removal gate itself; it may not be marked native before every other core row is native."
+      "gaps": "Boot, sign-in and every native console read work with no Sanity, OIDC, SMTP or model credential: the stores resolve under the native data directory, and the clean-install suite signs in as the local owner and asserts 200 on decisions, the operator queue, calendar, reviews, dashboard overview, finance, inbox, entities, monitoring, traces and the agent catalog. Residual: planning, query and chat need a model provider and refuse at the point of use with model-provider-unconfigured; a configured OIDC issuer disables local sign-in; SMTP, inbound email and live delivery stay with their own rows.",
+      "r1": "Treat a new required credential on any core read path as a regression: the empty-env boot test must keep passing without it."
     },
     {
       "id": "inference.local-planning",

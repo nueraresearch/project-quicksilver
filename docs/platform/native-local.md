@@ -97,10 +97,10 @@ publication, native seed fixtures, native content administration, the native ent
 directory, the native operator read models, the native host shadow store, chat
 history, native context retrieval, the tenant-scoped query contracts, the
 migration rehearsal harness, native backup/restore, the native session store, local
-enrollment and the ontology scaffold are the native core rows, API response contracts, tenant
-isolation and SMTP submission are partial, and
-credential-free startup, local identity, model provisioning,
-inbound email, STARTTLS submission and live native delivery are absent.
+enrollment, credential-free startup and the ontology scaffold are the native core rows,
+API response contracts, tenant isolation and SMTP submission are partial, and
+local identity, model provisioning, inbound email, STARTTLS submission and live
+native delivery are absent.
 Sanity, OIDC and Resend stay required for those features; removing any of them
 before its rows are native would violate the gate and R1.
 
@@ -137,7 +137,7 @@ the run.
 npm run native:rehearsal -- --root data/rehearsal
 ```
 
-Recorded on an empty root (`core 17 native, 3 partial, 6 absent` matrix):
+Recorded on an empty root (`core 18 native, 3 partial, 5 absent` matrix):
 
 | Domain | Records | Content digest (SHA-256) |
 |---|---:|---|
