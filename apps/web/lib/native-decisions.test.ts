@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 
-import { DecisionLifecycle, decisionActionFingerprint, type AuthorizeFn } from '@quicksilver/strapi-plugin-quicksilver/engine/decisionLifecycle.ts'
+import { DecisionLifecycle, decisionActionFingerprint, recordedDeviation, type AuthorizeFn } from '@quicksilver/strapi-plugin-quicksilver/engine/decisionLifecycle.ts'
 import { MemoryStore, TenantRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
 import type { OntologyRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
 import type { TenantScope } from '@quicksilver/strapi-plugin-quicksilver/utils/types.ts'
@@ -26,8 +26,11 @@ import {
   executeNativeDecision,
   expectedActionFingerprint,
   nativeLocalCompanyReads,
+  observeNativeDecision,
   openNativeDecisionDomain,
+  resumeNativeDecision,
   rollbackNativeDecision,
+  type NativeDecisionDomain,
 } from './native-decision-store.ts'
 
 const roots: string[] = []
@@ -90,6 +93,16 @@ async function fixture(authorize: AuthorizeFn = allow): Promise<Fixture> {
   const lifecycle = new DecisionLifecycle({ repository, authorize })
   await lifecycle.defineProcess(scope, DECISION_LIFECYCLE_PROCESS)
   return { repository, lifecycle, scope }
+}
+
+function domainOf(fixtureValue: Fixture, principalId: string): NativeDecisionDomain {
+  return {
+    repository: fixtureValue.repository,
+    lifecycle: fixtureValue.lifecycle,
+    scope: { ...fixtureValue.scope, principalId },
+    tenantId: TENANT,
+    soleOperator: false,
+  }
 }
 
 async function proposed(fixtureValue: Fixture, id = 'decision-1') {
@@ -331,6 +344,12 @@ test('the native domain refuses a rollback proposed by the approver (separation 
     human: true,
     expectedFingerprint: expectedActionFingerprint(decision)!,
   })
+  await value.lifecycle.observe(value.scope, decision.id, {
+    observedBy: EXECUTOR,
+    human: true,
+    note: 'Downtime rose after the change.',
+    deviation: true,
+  })
   await assert.rejects(
     rollbackNativeDecision(
       {
@@ -344,5 +363,131 @@ test('the native domain refuses a rollback proposed by the approver (separation 
       'Approver tried to roll back their own approval.',
     ),
     /cannot also request its rollback/,
+  )
+})
+
+test('observe records a native metric deviation and unlocks a rollback', async () => {
+  const value = await fixture()
+  const decision = await proposed(value)
+  await value.lifecycle.approve(value.scope, decision.id, {
+    approvedBy: APPROVER,
+    human: true,
+    expectedFingerprint: expectedActionFingerprint(decision)!,
+  })
+  await value.lifecycle.execute(value.scope, decision.id, { executedBy: EXECUTOR, human: true })
+  const observer = domainOf(value, ROLLBACKER)
+
+  // No metric and no explicit deviation: there is nothing to record.
+  const before = await value.repository.get(value.scope, 'decision', decision.id)
+  const empty = await observeNativeDecision(observer, decision.id)
+  assert.equal(empty.observed, null)
+  assert.equal(empty.deviationDetected, false)
+  assert.deepEqual(empty.record.fields.observations, before?.fields.observations)
+
+  await value.repository.put(value.scope, {
+    id: 'metric-downtime',
+    type: 'metric',
+    fields: { name: 'Weekly downtime', value: 14, baseline: 10, unit: 'hours', direction: 'lower-better' },
+  })
+  const observed = await observeNativeDecision(observer, decision.id)
+  assert.deepEqual(observed.observed, { metric: 'Weekly downtime', unit: 'hours', baseline: 10, value: 14, delta: 4, pctChange: 40 })
+  assert.equal(observed.deviationDetected, true)
+  assert.match(observed.diagnosis, /High-confidence evidence contradicts the change/)
+  assert.equal(observed.recommendedRollback?.summary, 'Roll back the change and inspect the underlying cause.')
+
+  const stored = await value.repository.get(value.scope, 'decision', decision.id)
+  assert.equal(stored?.fields.status, 'executed')
+  assert.match(recordedDeviation(stored!)?.note ?? '', /moved 40.0% in the wrong direction/)
+  const audit = stored?.fields.audit as Array<{ event: string }>
+  assert.equal(audit.at(-1)?.event, 'deviation-observed')
+
+  const rollback = await rollbackNativeDecision(observer, decision.id, 'Weekly downtime rose.')
+  assert.equal(rollback.fields.status, 'proposed')
+  const deviation = rollback.fields.deviation as Record<string, unknown>
+  assert.equal(deviation.detected, true)
+})
+
+test('a native rollback refuses when no observation recorded a deviation', async () => {
+  const value = await fixture()
+  const decision = await proposed(value)
+  await value.lifecycle.approve(value.scope, decision.id, {
+    approvedBy: APPROVER,
+    human: true,
+    expectedFingerprint: expectedActionFingerprint(decision)!,
+  })
+  await value.lifecycle.execute(value.scope, decision.id, { executedBy: EXECUTOR, human: true })
+
+  await assert.rejects(
+    rollbackNativeDecision(domainOf(value, ROLLBACKER), decision.id, 'No observation yet.'),
+    /has no observed deviation/,
+  )
+  const stored = await value.repository.get(value.scope, 'decision', decision.id)
+  assert.equal(stored?.fields.status, 'executed')
+})
+
+test('resume re-runs the kernel and auto-approves a decision it calls autonomous', async () => {
+  const value = await fixture()
+  const decision = await proposed(value)
+
+  const resumed = await resumeNativeDecision(domainOf(value, PROPOSER), decision.id)
+  assert.equal(resumed.record.fields.status, 'approved')
+  assert.deepEqual(resumed.transition, { id: 'approve', from: 'proposed', to: 'approved' })
+  assert.equal(resumed.recommendation, 'execute-autonomously')
+  assert.deepEqual(resumed.record.fields.process, {
+    id: DECISION_LIFECYCLE_PROCESS.id,
+    name: DECISION_LIFECYCLE_PROCESS.name,
+    version: DECISION_LIFECYCLE_PROCESS.version,
+  })
+  const audit = resumed.record.fields.audit as Array<{ event: string }>
+  assert.equal(audit.at(-1)?.event, 'auto-approved')
+})
+
+test('resume refuses a decision the kernel does not call autonomous', async () => {
+  const value = await fixture()
+  await value.repository.put(value.scope, {
+    id: 'capability-risky',
+    type: 'capability',
+    fields: {
+      name: 'Change production',
+      baseRiskLevel: 5,
+      reversible: false,
+      operationalImpact: 5,
+      uncertainty: 5,
+      customerFacing: true,
+      entities: [PROPOSER],
+    },
+  })
+  const decision = await value.lifecycle.propose(value.scope, {
+    id: 'decision-risky',
+    title: 'Change production',
+    selectedAction: 'Change production',
+    actorId: PROPOSER,
+    capabilityId: 'capability-risky',
+    policyIds: ['policy-deploy'],
+    evidenceIds: ['evidence-benchmark'],
+    riskLevel: 5,
+    requiredApproval: true,
+  })
+
+  await assert.rejects(
+    resumeNativeDecision(domainOf(value, PROPOSER), decision.id),
+    /needs a human approval/,
+  )
+  const stored = await value.repository.get(value.scope, 'decision', decision.id)
+  assert.equal(stored?.fields.status, 'proposed')
+})
+
+test('resume refuses a decision that is no longer proposed', async () => {
+  const value = await fixture()
+  const decision = await proposed(value)
+  await value.lifecycle.approve(value.scope, decision.id, {
+    approvedBy: APPROVER,
+    human: true,
+    expectedFingerprint: expectedActionFingerprint(decision)!,
+  })
+
+  await assert.rejects(
+    resumeNativeDecision(domainOf(value, PROPOSER), decision.id),
+    /only a proposed decision can be resumed/,
   )
 })

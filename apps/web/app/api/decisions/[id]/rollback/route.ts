@@ -22,6 +22,7 @@ import { verifySupervisorCredential } from '@/lib/nqc-approval'
 import { takeWebRateLimit } from '@/lib/route-guard'
 import { proposeLegacyRollback } from '@/lib/rollback-proposal'
 import { decisionStorageSource, openNativeDecisionDomain, rollbackNativeDecision } from '@/lib/native-decision-store'
+import { nativeEntityKind } from '@/lib/native-entity-store'
 import { nativeDecisionRefusal } from '@/lib/native-decision-http'
 import {
   KERNEL_ACTOR,
@@ -106,11 +107,8 @@ export async function POST(
     if (!original) {
       return NextResponse.json({ error: 'Decision not found', code: 'not-found' }, { status: 404 })
     }
-    const supervisorEntity = await client.fetch<{ entityType: string } | null>(
-      '*[_type == "entity" && _id == $id][0]{ entityType }',
-      { id: supervisor.supervisorId },
-    )
-    if (supervisorEntity?.entityType !== 'human') {
+    const supervisorKind = await nativeEntityKind({ principalId: supervisor.supervisorId }, supervisor.supervisorId)
+    if (supervisorKind !== 'human') {
       return NextResponse.json({ error: 'Configured supervisor must resolve to a human entity.', code: 'forbidden' }, { status: 403 })
     }
 

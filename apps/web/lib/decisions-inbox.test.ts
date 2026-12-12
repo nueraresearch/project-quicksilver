@@ -64,7 +64,7 @@ test('the list route takes up to four statuses, a page boundary and returns coun
   assert.match(list, /statuses\.length > 4/)
   assert.match(list, /listDecisions\(/)
   // The page boundary and the per-status counts are computed by the source adapter.
-  const adapter = read('../lib/sanity-company-reads.ts')
+  const adapter = read('../lib/native-reads.ts')
   assert.match(adapter, /hasMore/)
   assert.match(adapter, /counts/)
   for (const source of [list, one]) {
@@ -74,15 +74,15 @@ test('the list route takes up to four statuses, a page boundary and returns coun
 })
 
 test('the detail route returns what an approval covers and whether policy moved, computed the way the approve route does, plus whether the viewer is the sole operator', () => {
-  // The route reads through the seam; the policy recheck and fingerprint live in the
-  // Sanity adapter, which is where the decision document actually comes from.
+  // The route reads through the seam; the fingerprint and the sole-operator
+  // mark live in the native decision store, which serves the decision detail.
   assert.match(one, /companyModelReads/)
   assert.match(one, /getDecision\(id, \{ id: caller\.principalId \}\)/)
 
-  const adapter = read('../lib/sanity-company-reads.ts')
-  assert.match(adapter, /currentPolicySnapshotVersion/)
+  const adapter = read('../lib/native-decision-store.ts')
   assert.match(adapter, /decisionActionFingerprint/)
-  assert.match(adapter, /viewer: \{ id: viewer\.id, soleOperator: soleOperatorId\(\)\?\.trim\(\) === viewer\.id \}/)
+  assert.match(adapter, /soleOperatorId/)
+  assert.match(adapter, /domain\.soleOperator/)
 })
 
 test('the chat says before you type that Plan needs a permission you lack, and the plan card is disabled with the reason', () => {

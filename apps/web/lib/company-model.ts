@@ -7,6 +7,9 @@
  * synthesized from an id or copied from another source.
  */
 
+/** The directory is bounded: the first 500 entities by name are served. */
+export const ENTITY_DIRECTORY_LIMIT = 500
+
 export type ReadSourceName = 'native' | 'sanity'
 
 export interface Viewer {

@@ -1,27 +1,31 @@
 /**
  * POST /api/decisions/[id]/observe — Day 12 closed-loop: observe + diagnose.
  *
- * Reads the latest metric associated with the executed decision, compares
- * to baseline, and surfaces:
- *   - whether the action improved, held, or degraded state
- *   - whether a rollback is recommended
- *   - a one-line diagnosis grounded in supporting evidence
+ * Reads the newest native metric and the decision's own evidence, compares the
+ * metric to its baseline, and records the observation on the native decision.
+ * The status does not change; a deviation is its own audit event, and it is the
+ * fact a rollback requires.
  *
- * Idempotent: same input → same output.
+ * The body is optional: `{ note?, deviation? }`. Without a stored metric and
+ * without an explicit deviation there is nothing to record, and the reply says
+ * so, exactly as the metric-less Sanity path did.
  *
- * With QUICKSILVER_PROCESS_ENGINE=on, the result is also recorded on the
- * decision as `observedDeviation`, which is the fact the Decision Lifecycle's
- * `propose-rollback` guard checks -- so a rollback can only be proposed for
- * a decision whose metric was actually observed moving the wrong way.
+ * Observation is served by the native store. The Sanity decision source has no
+ * adapter for it: the route refuses instead of writing to a different store.
  */
 
 import { NextResponse } from 'next/server'
 import { errorCode } from '@/lib/api-errors'
-import { safeErrorName } from '@/lib/safe-log'
-import { getSanityClient } from '@/lib/sanity-client'
-import { loadDecisionLifecycle } from '@/lib/process-engine'
 import { authorizeDecisionRoute } from '@/lib/nqc-approval'
 import { takeWebRateLimit } from '@/lib/route-guard'
+import { decisionStorageSource, observeNativeDecision, openNativeDecisionDomain } from '@/lib/native-decision-store'
+import { nativeDecisionRefusal } from '@/lib/native-decision-http'
+
+export const runtime = 'nodejs'
+
+function isBody(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 
 export async function POST(
   req: Request,
@@ -36,102 +40,48 @@ export async function POST(
   const limited = takeWebRateLimit('write', caller.principalId)
   if (limited) return NextResponse.json(limited.body, { status: limited.status, headers: limited.headers })
 
-  if (!process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {
-    return NextResponse.json({ error: 'Sanity not configured', code: 'internal-error' }, { status: 500 })
+  let body: unknown = {}
+  try {
+    body = await req.json()
+  } catch {
+    // The body is optional.
+  }
+  if (!isBody(body)) {
+    return NextResponse.json({ error: 'The observation body must be an object.', code: 'invalid-request' }, { status: 400 })
+  }
+  if (body.note !== undefined && (typeof body.note !== 'string' || body.note.trim() === '')) {
+    return NextResponse.json({ error: 'note must be non-empty text when given.', code: 'invalid-request' }, { status: 400 })
+  }
+  if (body.deviation !== undefined && typeof body.deviation !== 'boolean') {
+    return NextResponse.json({ error: 'deviation must be a boolean when given.', code: 'invalid-request' }, { status: 400 })
   }
 
-  try {
-    const client = getSanityClient('write')
-
-    const decision = await client.fetch<{
-      _id: string
-      status: string
-      selectedAction: string
-      evidenceIds?: string[] | null
-    } | null>(
-      // Alias the projection: an un-aliased `evidence[]->._id` comes back under the
-      // key `evidence`, leaving `evidenceIds` undefined.
-      `*[_type == "decision" && _id == $id][0]{ _id, status, selectedAction, "evidenceIds": evidence[]._ref }`,
-      { id },
-    )
-    if (!decision) {
-      return NextResponse.json({ error: 'Decision not found', code: 'not-found' }, { status: 404 })
-    }
-
-    // Latest metric (any). Demo uses simulated single-metric world.
-    const metric = await client.fetch<{
-      _id: string
-      name: string
-      value: number
-      baseline: number
-      unit: string
-      direction: 'lower-better' | 'higher-better'
-    } | null>(
-      `*[_type == "metric"] | order(updatedAt desc)[0]{ _id, name, value, baseline, unit, direction }`,
-    )
-
-    if (!metric) {
-      return NextResponse.json({
-        decisionId: id,
-        status: decision.status,
-        observed: null,
-        diagnosis: 'No metric observed yet. Was the decision executed?',
-        deviationDetected: false,
-        recommendedRollback: null,
-      })
-    }
-
-    const delta = metric.value - metric.baseline
-    const worse = metric.direction === 'lower-better' ? metric.value > metric.baseline : metric.value < metric.baseline
-    const improved = metric.direction === 'lower-better' ? metric.value < metric.baseline : metric.value > metric.baseline
-    const pctChange = (delta / metric.baseline) * 100
-
-    // Look up the historical-incident #17 evidence for a grounded diagnosis.
-    const evidenceIds = decision.evidenceIds ?? []
-    const contradictingEvidence = evidenceIds.length
-      ? await client.fetch<Array<{ _id: string; title: string; claim: string; confidence: number }>>(
-          `*[_type == "evidence" && _id in $ids && confidence > 0.85]{ _id, title, claim, confidence } | order(confidence desc)[0..2]`,
-          { ids: evidenceIds },
-        )
-      : []
-
-    const diagnosis =
-      contradictingEvidence.length > 0
-        ? `High-confidence evidence contradicts the change: ${contradictingEvidence[0]?.claim ?? ''}`
-        : improved
-          ? 'Change moved the metric in the expected direction.'
-          : 'No change detected.'
-
-    const lifecycle = await loadDecisionLifecycle(client)
-    if (lifecycle.kind === 'ready') {
-      await client.patch(id).set({ observedDeviation: worse }).commit()
-    }
-
-    return NextResponse.json({
-      decisionId: id,
-      status: decision.status,
-      observed: {
-        metric: metric.name,
-        unit: metric.unit,
-        baseline: metric.baseline,
-        value: metric.value,
-        delta,
-        pctChange: Math.round(pctChange * 10) / 10,
-      },
-      diagnosis,
-      deviationDetected: worse,
-      recommendedRollback: worse
-        ? {
-            summary: 'Roll back the parameter change and inspect the underlying cause.',
-            rationale: `Metric "${metric.name}" moved ${Math.abs(pctChange).toFixed(1)}% in the wrong direction after the action.`,
-          }
-        : null,
-    })
-  } catch (err) {
-    console.error('[/api/decisions/[id]/observe]', safeErrorName(err))
+  if (decisionStorageSource() !== 'native') {
     return NextResponse.json(
-      { error: 'Observe failed', code: 'internal-error', detail: safeErrorName(err) },
-      { status: 500 },
+      { error: 'Observation is served by the native decision store; the Sanity decision source has no observe adapter.', code: 'conflict' },
+      { status: 501, headers: { 'cache-control': 'no-store' } },
     )
+  }
+
+  const domain = openNativeDecisionDomain({ principalId: caller.principalId, principalKind: 'human' })
+  try {
+    const result = await observeNativeDecision(domain, id, {
+      ...(typeof body.note === 'string' ? { note: body.note } : {}),
+      ...(typeof body.deviation === 'boolean' ? { deviation: body.deviation } : {}),
+    })
+    return NextResponse.json(
+      {
+        decisionId: id,
+        status: result.record.fields.status,
+        observed: result.observed,
+        diagnosis: result.diagnosis,
+        deviationDetected: result.deviationDetected,
+        recommendedRollback: result.recommendedRollback,
+        source: 'native',
+      },
+      { headers: { 'cache-control': 'no-store' } },
+    )
+  } catch (error) {
+    return nativeDecisionRefusal(error)
   }
 }
