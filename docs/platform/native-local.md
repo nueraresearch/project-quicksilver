@@ -94,9 +94,9 @@ malformed, references a missing evidence path, or claims `native` without a
 test as evidence. A blocked gate is the expected state today: local BYO-model
 planning, the native decision store, the agent catalog, native workflow
 publication, native seed fixtures, native content administration, the native entity
-directory, the native operator read models and the native host shadow store are
-the native core rows, the ontology scaffold, tenant-scoped query contracts, API
-response contracts, tenant isolation, SMTP submission, chat history and the
+directory, the native operator read models, the native host shadow store and chat
+history are the native core rows, the ontology scaffold, tenant-scoped query
+contracts, API response contracts, tenant isolation, SMTP submission and the
 migration rehearsal harness are partial, and context retrieval, backup/restore,
 credential-free startup, local identity, model provisioning, inbound email,
 STARTTLS submission and live native delivery are absent.
@@ -131,7 +131,7 @@ seed contained no operator rows; it exists so every migrated store is exercised.
 npm run native:rehearsal -- --root data/rehearsal
 ```
 
-Recorded on an empty root (`core 9 native, 7 partial, 10 absent` matrix):
+Recorded on an empty root (`core 10 native, 6 partial, 10 absent` matrix):
 
 | Domain | Records | Content digest (SHA-256) |
 |---|---:|---|
@@ -372,8 +372,8 @@ demo decision seeding now come from the CMS module (`apps/studio/seed/native.ts`
 `quicksilver/cms/catalog-sections.ts`), so no seed or reset script imports a
 Sanity client by default; `QUICKSILVER_DECISION_SOURCE=sanity` is the explicit
 legacy path. Sanity is still required for the content rows that have not
-migrated (chat history, the finance ledger and agent context), and the matrix
-gate exits non-zero until those rows and the remaining core capabilities pass.
+migrated (the finance ledger and agent context), and the matrix gate exits
+non-zero until those rows and the remaining core capabilities pass.
 
 ## Implemented First Increment: SMTP
 

@@ -5,6 +5,10 @@
  *
  * Request body: { message: string, history?: [{ question, answer }], page?: string }   (the last six turns are used)
  * Response:     { answer, links[], confidence, audit, telemetry, nqc }
+ *
+ * GET /api/chat returns the signed-in person's native conversation; DELETE clears it. History is
+ * tenant- and principal-scoped, keeps the newest 20 turns for 30 days, and never comes from the
+ * browser as the only copy.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -19,8 +23,45 @@ import { guardWebRoute } from '@/lib/route-guard'
 import { apiErrorBody, errorCode } from '@/lib/api-errors'
 import { persistTraceSpans } from '@/lib/telemetry-store'
 import type { TraceSpanInput } from '@/lib/telemetry'
+import { appendChatTurn, clearChatHistory, loadChatHistory } from '@/lib/chat-history-store'
+import { QuicksilverRefusal } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
 
 export const dynamic = 'force-dynamic'
+
+const NO_STORE = { 'cache-control': 'no-store' }
+
+/** A native store refusal as the route's JSON response. */
+function historyRefusal(error: unknown): NextResponse {
+  if (error instanceof QuicksilverRefusal) {
+    const status = error.code === 'invalid-input' ? 400 : error.code === 'payload-too-large' ? 413 : error.code === 'unauthorized' ? 403 : 503
+    return NextResponse.json({ error: error.message, code: error.code }, { status, headers: NO_STORE })
+  }
+  console.error('[/api/chat] history', safeErrorName(error))
+  return NextResponse.json({ error: 'The native chat history store could not complete the request.', code: 'unavailable' }, { status: 503, headers: NO_STORE })
+}
+
+/** The signed-in person's stored conversation, oldest first. */
+export async function GET(request: Request) {
+  const caller = await guardWebRoute(request, 'chat/history')
+  if (!caller.ok) return NextResponse.json(caller.body, { status: caller.status, headers: caller.headers })
+  try {
+    return NextResponse.json({ turns: await loadChatHistory({ principalId: caller.principalId }), source: 'native' }, { headers: NO_STORE })
+  } catch (error) {
+    return historyRefusal(error)
+  }
+}
+
+/** Start a new conversation: delete the principal's stored turns. */
+export async function DELETE(request: Request) {
+  const caller = await guardWebRoute(request, 'chat/history')
+  if (!caller.ok) return NextResponse.json(caller.body, { status: caller.status, headers: caller.headers })
+  try {
+    await clearChatHistory({ principalId: caller.principalId })
+    return NextResponse.json({ turns: [], source: 'native' }, { headers: NO_STORE })
+  } catch (error) {
+    return historyRefusal(error)
+  }
+}
 
 export async function POST(req: Request) {
   const requester = await guardWebRoute(req, 'chat')
@@ -65,7 +106,7 @@ export async function POST(req: Request) {
       { traceId, parentSpanId: requestSpanId, source: 'query', kind: 'evaluation', name: 'nqc.evaluation', status: governance.safetyDecision === 'ALLOW' ? 'ok' : 'blocked', startedAt: completedAt, durationMs: 0, requestedBy: requester.principalId, agentId: 'nuera-quicksilver:assistant', modelId: result.modelId, safetyDecision: governance.safetyDecision },
     ]
     const telemetry = await persistTraceSpans(spans)
-    return NextResponse.json({
+    const payload = {
       answer: result.answer,
       links: result.links,
       showAttention: result.showAttention,
@@ -76,7 +117,15 @@ export async function POST(req: Request) {
       audit: { persisted: audit.persisted, evaluationRecordIds: audit.ids, ...(audit.error ? { error: audit.error } : {}) },
       telemetry: { traceId, persisted: telemetry.persisted },
       nqc: { reasoningScore: governance.reasoningScore, hallucinationRisk: governance.hallucinationRisk, brittleness: governance.brittleness, issues: governance.issues, corrections: governance.corrections, safetyDecision: governance.safetyDecision },
-    })
+    }
+    // History is a record of the answer, not part of the answer: a failed write
+    // must not turn a good answer into an error.
+    try {
+      await appendChatTurn({ principalId: requester.principalId }, message, payload)
+    } catch (error) {
+      console.error('[/api/chat] history append', safeErrorName(error))
+    }
+    return NextResponse.json(payload)
   } catch (err) {
     console.error('[/api/chat]', safeErrorName(err))
     const telemetry = await persistTraceSpans([{ traceId, spanId: requestSpanId, source: 'query', kind: 'request', name: 'chat.request', status: 'error', startedAt, durationMs: Date.now() - startedAt, requestedBy: requester.principalId }])

@@ -5,7 +5,6 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 
 import { authFailureMessage, consoleHeaders, resolveConsoleAccess } from '@/lib/console-auth'
 import { chatTurnRequest, offerRequest, pageHint } from '@/lib/chat-request'
-import { loadChat, saveChat } from '@/lib/chat-store'
 import { PLAN_NDJSON, createPlanLineDecoder, planProgress, type PlanProgressItem, type PlanStreamLine } from '@/lib/plan-stream'
 import type { AnswerSource, AssistantOffer, BusinessAgentKey } from '@quicksilver/agent'
 import { usePathname } from 'next/navigation'
@@ -81,11 +80,30 @@ export function AgentChatWidget() {
   const threadRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const lastAsked = useRef<string | null>(null)
-  const restored = useRef(false)
 
-  // The conversation lasts for this tab: closing the panel or reloading keeps it.
-  useEffect(() => { setMessages(loadChat<ChatMessage>()); restored.current = true }, [])
-  useEffect(() => { if (restored.current) saveChat(messages) }, [messages])
+  // The server stores the conversation for this person, so it survives a reload
+  // and a new tab. A signed-out or unavailable store shows an empty chat.
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const access = await resolveConsoleAccess()
+      if (!access.signedIn) return
+      try {
+        const response = await fetch('/api/chat', { headers: consoleHeaders('/api/chat', access.token), cache: 'no-store' })
+        if (!response.ok) return
+        const body = (await response.json()) as { turns?: Array<{ question?: unknown; response?: unknown; at?: unknown }> }
+        if (cancelled || !Array.isArray(body.turns)) return
+        const turns: ChatMessage[] = body.turns.flatMap((turn, index) => {
+          if (typeof turn?.question !== 'string' || typeof turn.at !== 'string' || typeof turn.response !== 'object' || turn.response === null) return []
+          return [{ id: `${turn.at}-${index}`, question: turn.question, response: turn.response as QueryResponse }]
+        })
+        if (turns.length > 0) setMessages(turns)
+      } catch {
+        // History is not authority; the chat still works without it.
+      }
+    })()
+    return () => { cancelled = true }
+  }, [])
 
   useEffect(() => {
     if (open) {
@@ -181,6 +199,21 @@ export function AgentChatWidget() {
 
   function ask(event: FormEvent<HTMLFormElement>) { event.preventDefault(); void send(question.trim()) }
 
+  /** Clear the view now; delete the stored conversation when the person is signed in. */
+  function startNewConversation() {
+    setMessages([])
+    setError(null)
+    void (async () => {
+      const access = await resolveConsoleAccess()
+      if (!access.signedIn) return
+      try {
+        await fetch('/api/chat', { method: 'DELETE', headers: consoleHeaders('/api/chat', access.token) })
+      } catch {
+        // The view is already clear; the next successful answer replaces the store.
+      }
+    })()
+  }
+
   /** Pressing a card is the person's act: the app's own route runs as them, with the text they saw and may have edited. */
   async function runOffer(messageId: string, index: number, offer: AssistantOffer, text: string, onProgress: (items: PlanProgressItem[]) => void, signal: AbortSignal): Promise<string | null> {
     const access = await resolveConsoleAccess()
@@ -227,7 +260,7 @@ export function AgentChatWidget() {
                 <p>Ask anything, or describe work you want done</p>
               </div>
             </div>
-            {messages.length > 0 && <button type="button" className={styles.expand} onClick={() => { setMessages([]); setError(null) }} aria-label="Start a new conversation" title="Start a new conversation">+</button>}
+            {messages.length > 0 && <button type="button" className={styles.expand} onClick={startNewConversation} aria-label="Start a new conversation" title="Start a new conversation">+</button>}
             <button type="button" className={styles.expand} onClick={() => setExpanded((current) => !current)} aria-label={expanded ? 'Restore chat widget' : 'Expand chat to workspace'} title={expanded ? 'Restore chat widget' : 'Expand chat to workspace'}>{expanded ? '↙' : '↗'}</button>
             <button type="button" className={styles.close} onClick={close} aria-label="Close Quicksilver chat">×</button>
           </header>

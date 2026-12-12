@@ -40,7 +40,7 @@ const RATE_LIMIT_ENV: Readonly<Record<WebRateLimitClass, string>> = Object.freez
 
 /** The routes (other than the decision routes, which have their own checks) and what each needs. */
 export type WebRoute =
-  | 'plan' | 'query' | 'chat' | 'inbox' | 'agents/run' | 'dashboard/overview' | 'dashboard/finance'
+  | 'plan' | 'query' | 'chat' | 'chat/history' | 'inbox' | 'agents/run' | 'dashboard/overview' | 'dashboard/finance'
   | 'decisions' | 'decisions/detail' | 'decisions/audit'
   | 'actions/tools'
   | 'memory/read' | 'memory/write' | 'memory/review'
@@ -61,6 +61,9 @@ export const WEB_ROUTE_ACCESS: Readonly<Record<WebRoute, { permissions: readonly
   // The chat assistant (a model) reads the app as the person asking: every tool it calls goes
   // through that route's own check, so it can see nothing the person could not.
   chat: { permissions: Object.freeze<Permission[]>(['decision:read']), rateLimit: 'model' },
+  // The person's own stored conversation: no model, so it must not consume the
+  // model budget. A write limit bounds repeated appends and clears.
+  'chat/history': { permissions: Object.freeze<Permission[]>(['decision:read']), rateLimit: 'write' },
   // What needs the signed-in person: computed from records, no model. Each source it reads
   // applies its own permission, and the list only offers actions the person's permissions allow.
   inbox: { permissions: Object.freeze<Permission[]>(['decision:read']) },

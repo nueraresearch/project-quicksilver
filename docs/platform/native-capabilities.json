@@ -159,14 +159,17 @@
       "provider": "sanity",
       "feature": "Chat history and inbox items",
       "core": true,
-      "native": "partial",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
-        "apps/web/lib/chat-store.ts",
+        "apps/web/lib/chat-history-store.ts",
+        "apps/web/lib/chat-history-store.test.ts",
+        "apps/web/app/api/chat/route.ts",
+        "apps/web/components/agent-chat-widget.tsx",
         "apps/web/lib/inbox-store.ts"
       ],
-      "gaps": "The inbox's decision items, attention fingerprints and source statuses are native under content.operator-reads. Chat history itself still uses Sanity; the client store is browser-only.",
-      "r1": "Keep Sanity for chat history until it has native storage and retention rules."
+      "gaps": "Chat history is stored natively per tenant and principal, with the newest 20 turns kept for 30 days; a new conversation deletes them and the store survives a reload. No Sanity adapter remains. The inbox items, attention fingerprints and source statuses are native under content.operator-reads.",
+      "r1": "Native is the only chat history store; retention is 20 turns and 30 days."
     },
     {
       "id": "content.studio-admin",
@@ -283,7 +286,7 @@
       "evidence": [
         "apps/web/lib/api-response-schema.test.ts"
       ],
-      "gaps": "36 of 65 operations validate against a mocked empty store with 0 unimportable route modules; the remaining 29 are not successful (15 pre-existing refusals, 10 content-admin operations and 4 shadow operations that answer 403 because the fixture does not hold tenant:admin). Those 14 are covered by the host and web admin suites. The older \"42 of 46\" credential-baseline figure is the pre-operator snapshot at 3f7261c, when the tree had 45 route files and 46 operations.",
+      "gaps": "38 of 67 operations validate against a mocked empty store with 0 unimportable route modules; the remaining 29 are not successful (15 pre-existing refusals, 10 content-admin operations and 4 shadow operations that answer 403 because the fixture does not hold tenant:admin). Those 14 are covered by the host and web admin suites. The older \"42 of 46\" credential-baseline figure is the pre-operator snapshot at 3f7261c, when the tree had 45 route files and 46 operations.",
       "r1": "The contract stays partial until the unvalidated operations run against a real body."
     },
     {

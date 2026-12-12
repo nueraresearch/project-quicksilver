@@ -289,6 +289,30 @@
       }
     },
     "/api/chat": {
+      "get": {
+        "operationId": "getChatHistory",
+        "description": "The signed-in person's stored conversation, oldest first. The newest 20 turns are kept for 30 days; the store is tenant- and principal-scoped.",
+        "tags": ["Planning"],
+        "responses": {
+          "401": { "$ref": "#/components/responses/ErrorResponse" },
+          "403": { "$ref": "#/components/responses/ErrorResponse" },
+          "429": { "$ref": "#/components/responses/RateLimitResponse" },
+          "503": { "$ref": "#/components/responses/ErrorResponse" },
+          "2XX": { "$ref": "#/components/responses/ChatHistoryResponse" }
+        }
+      },
+      "delete": {
+        "operationId": "clearChatHistory",
+        "description": "Start a new conversation: delete the signed-in person's stored turns. The inbox and decisions are unaffected.",
+        "tags": ["Planning"],
+        "responses": {
+          "401": { "$ref": "#/components/responses/ErrorResponse" },
+          "403": { "$ref": "#/components/responses/ErrorResponse" },
+          "429": { "$ref": "#/components/responses/RateLimitResponse" },
+          "503": { "$ref": "#/components/responses/ErrorResponse" },
+          "2XX": { "$ref": "#/components/responses/ChatHistoryResponse" }
+        }
+      },
       "post": {
         "operationId": "chatWithQuicksilver",
         "description": "The chat assistant. It answers questions about the app and the company by reading, as the person asking: every tool it uses is one of the app's own read routes, run with that person's credentials. It cannot approve, execute or change anything.",
@@ -1828,6 +1852,26 @@
           "audit": { "type": "object", "properties": { "persisted": { "type": "boolean" }, "evaluationRecordIds": { "type": "array", "items": { "type": "string" } }, "error": { "type": "string" } } },
           "telemetry": { "type": "object", "properties": { "traceId": { "type": "string" }, "persisted": { "type": "boolean" } } },
           "nqc": { "type": "object", "properties": { "reasoningScore": { "type": "number" }, "hallucinationRisk": { "type": "string" }, "brittleness": { "type": "string" }, "issues": { "type": "array", "items": { "type": "string" } }, "corrections": { "type": "array", "items": { "type": "string" } }, "safetyDecision": { "type": "string", "enum": ["ALLOW", "ESCALATE", "BLOCK"] } } }
+        }
+      },
+      "ChatHistory": {
+        "type": "object",
+        "required": ["turns", "source"],
+        "properties": {
+          "source": { "const": "native" },
+          "turns": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "required": ["question", "response", "at"],
+              "properties": {
+                "question": { "type": "string" },
+                "response": { "type": "object" },
+                "at": { "type": "string", "format": "date-time" }
+              }
+            }
+          }
         }
       },
       "DecisionSummary": {
@@ -3449,6 +3493,7 @@
       "OperatorCalendarListResponse": { "description": "List of scheduled calendar items.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OperatorCalendarList" } } } },
       "OperatorCalendarItemResponse": { "description": "Created scheduled calendar item.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OperatorCalendarResult" } } } },
       "ChatResponse": { "description": "The assistant's answer, with links to pages of the app.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChatResponse" } } } },
+      "ChatHistoryResponse": { "description": "The signed-in person's stored conversation.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChatHistory" } } } },
       "DecisionListResponse": { "description": "Recent decisions.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisionList" } } } },
       "DecisionDetailResponse": { "description": "One decision.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisionDetail" } } } },
       "DecisionAuditExportResponse": { "description": "The audit file, sent as an attachment.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisionAuditExport" } } } },
