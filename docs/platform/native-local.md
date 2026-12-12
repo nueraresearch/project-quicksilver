@@ -95,11 +95,12 @@ test as evidence. A blocked gate is the expected state today: local BYO-model
 planning, the native decision store, the agent catalog, native workflow
 publication, native seed fixtures, native content administration, the native entity
 directory, the native operator read models, the native host shadow store, chat
-history, native context retrieval, the tenant-scoped query contracts and the
-migration rehearsal harness are the native core rows, the ontology
+history, native context retrieval, the tenant-scoped query contracts, the
+migration rehearsal harness and native backup/restore are the native core rows,
+the ontology
 scaffold, API response contracts, tenant
 isolation and SMTP submission are partial, and
-backup/restore, credential-free startup, local identity, model provisioning,
+credential-free startup, local identity, model provisioning,
 inbound email, STARTTLS submission and live native delivery are absent.
 Sanity, OIDC and Resend stay required for those features; removing any of them
 before its rows are native would violate the gate and R1.
@@ -137,7 +138,7 @@ the run.
 npm run native:rehearsal -- --root data/rehearsal
 ```
 
-Recorded on an empty root (`core 13 native, 4 partial, 9 absent` matrix):
+Recorded on an empty root (`core 14 native, 4 partial, 8 absent` matrix):
 
 | Domain | Records | Content digest (SHA-256) |
 |---|---:|---|
@@ -169,6 +170,27 @@ suite pins.
 What it still does not prove: a real Sanity export, asset or tombstone handling,
 a deployed restart/restore, or owner sign-off. `content.migration-rehearsal`
 stays `partial` until those exist.
+
+### Backup and restore
+
+`scripts/native-backup.ts` backs up and restores every native content store for
+one tenant: ten ontology types and all 58 C1 tables, including the audit,
+revision, join, observation and idempotency tables.
+
+```sh
+npm run native:backup -- backup  --root data/native --tenant <id> --out backup.json
+npm run native:backup -- verify  --backup backup.json
+npm run native:backup -- restore --root data/native --backup backup.json
+```
+
+`backup` prints a per-domain count and SHA-256 digest and writes one JSON file.
+`verify` refuses a duplicate, malformed or drifted record. `restore` verifies
+the file, writes the records through the ontology repository or the C1 store,
+then re-reads the tenant and refuses unless the counts and digests match. A
+second restore writes nothing, a backup of the restored store is byte-identical,
+a file for another tenant is refused, and a root that cannot be opened fails
+closed. Media and asset bytes (the native CMS has no asset store), configuration,
+a backup cadence, tombstone replay and a deployed restart drill are absent.
 
 ## Delivery Order
 
