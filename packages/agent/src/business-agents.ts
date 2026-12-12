@@ -7,7 +7,7 @@ import { getMode, isLlmConfigured, resolveId } from './models.ts'
 import { withMeasuredProviderFallback } from './provider-fallback.ts'
 import { normalizeModelTokenUsage } from './usage.ts'
 import { formatAgentContext } from './profile-context.ts'
-import { closeAll, createSanityContextClients, mergeClientTools, readEnvMcpConfigs } from './mcp.ts'
+import { closeAll, resolveContextTools, type ContextToolBuilder } from './mcp.ts'
 
 export type BusinessAgentKey = 'research' | 'offer' | 'content' | 'outreach' | 'sales' | 'fulfillment' | 'finance'
 
@@ -44,7 +44,13 @@ export const BusinessAgentOutputSchema = z.object({
 export type BusinessAgentOutput = z.infer<typeof BusinessAgentOutputSchema>
 export interface BusinessAgentInput { objective: string; context?: string[] }
 
-export async function runBusinessAgent(key: BusinessAgentKey, input: BusinessAgentInput, signal?: AbortSignal, agentContext?: readonly string[]): Promise<NueraAgentResult<BusinessAgentOutput>> {
+export async function runBusinessAgent(
+  key: BusinessAgentKey,
+  input: BusinessAgentInput,
+  signal?: AbortSignal,
+  agentContext?: readonly string[],
+  buildTools?: ContextToolBuilder,
+): Promise<NueraAgentResult<BusinessAgentOutput>> {
   const definition = BUSINESS_AGENT_DEFINITIONS[key]
   assertAgentDispatch(definition.id, definition.task, 'moderate')
   if (!input || typeof input.objective !== 'string' || input.objective.trim().length < 3 || input.objective.length > 2_000) {
@@ -54,10 +60,9 @@ export async function runBusinessAgent(key: BusinessAgentKey, input: BusinessAge
     throw new Error('Business-agent context must contain at most 20 strings of no more than 4,000 characters each.')
   }
   if (!isLlmConfigured()) throw new Error('No model provider is configured for business-agent work.')
-  const clients = await createSanityContextClients(readEnvMcpConfigs())
+  const toolCalls: EvaluatorToolCall[] = []
+  const { tools, clients } = await resolveContextTools(buildTools, toolCalls)
   try {
-    const toolCalls: EvaluatorToolCall[] = []
-    const tools = await mergeClientTools(clients, toolCalls)
     let selectedModelId = resolveId('planner', getMode())
     const result = await withMeasuredProviderFallback('planner', (model, modelId) => {
       selectedModelId = modelId
@@ -96,7 +101,7 @@ function createBusinessAgent(key: BusinessAgentKey): NueraQuicksilverAgent<Busin
     version: 1,
     tasks: [definition.task],
     async execute(request: NueraAgentRequest<BusinessAgentInput>) {
-      return runBusinessAgent(key, request.input, request.signal, request.context)
+      return runBusinessAgent(key, request.input, request.signal, request.context, request.buildTools)
     },
   }
 }

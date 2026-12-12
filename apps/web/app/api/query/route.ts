@@ -13,6 +13,7 @@ import { persistEvaluations } from '@/lib/evaluation-store'
 import { guardWebRoute } from '@/lib/route-guard'
 import { apiErrorBody, errorCode } from '@/lib/api-errors'
 import { requireWebAgentProfile, webAgentMemoryFor } from '@/lib/agent-profiles'
+import { createNativeContextTools } from '@/lib/native-agent-context'
 import { persistTraceSpans } from '@/lib/telemetry-store'
 import type { TraceSpanInput } from '@/lib/telemetry'
 
@@ -48,6 +49,8 @@ export async function POST(req: Request) {
       impactLevel: 'low',
       profile,
       memory,
+      // Grounding comes from the caller's native tenant context, not Sanity Context MCP.
+      buildTools: (callLog) => createNativeContextTools({ principalId: requester.principalId }, callLog),
       signal: req.signal,
     })
     const result = governed.output

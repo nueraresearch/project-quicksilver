@@ -24,6 +24,7 @@ import { apiErrorBody, errorCode } from '@/lib/api-errors'
 import { persistTraceSpans } from '@/lib/telemetry-store'
 import type { TraceSpanInput } from '@/lib/telemetry'
 import { appendChatTurn, clearChatHistory, loadChatHistory } from '@/lib/chat-history-store'
+import { createNativeContextTools } from '@/lib/native-agent-context'
 import { QuicksilverRefusal } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
 
 export const dynamic = 'force-dynamic'
@@ -89,7 +90,14 @@ export async function POST(
   try {
     const fetchApp = appFetchFor(req)
     const ask = dependencies.ask ?? askAssistant
-    const result = await ask(message, { history: turns, buildAppTools: (callLog) => buildAppTools(fetchApp, callLog), signal: req.signal, ...(typeof page === 'string' && PAGE_HINT.test(page) && page.length <= 200 ? { page } : {}) })
+    const result = await ask(message, {
+      history: turns,
+      buildAppTools: (callLog) => buildAppTools(fetchApp, callLog),
+      // Company grounding is the caller's native tenant context, not Sanity Context MCP.
+      buildContextTools: (callLog) => createNativeContextTools({ principalId: requester.principalId }, callLog),
+      signal: req.signal,
+      ...(typeof page === 'string' && PAGE_HINT.test(page) && page.length <= 200 ? { page } : {}),
+    })
     const modelSpanId = randomUUID()
     const governance = evaluateNqcRequest({
       agentId: 'nuera-quicksilver:assistant',

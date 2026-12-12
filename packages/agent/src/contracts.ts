@@ -27,6 +27,12 @@ export interface NueraAgentRequest<Input = unknown> {
   recallMemory?: { domain?: string; limit?: number }
   /** Trusted process-resolved bindings for this worker identity. */
   profile?: ResolvedAgentProfile
+  /**
+   * Per-run tool seam: a caller may supply read-only tools (the console's native
+   * tenant context) instead of a Context MCP endpoint. Supplied tools are
+   * registered and validated; they never carry authority.
+   */
+  buildTools?: (callLog: EvaluatorToolCall[]) => Record<string, unknown> | Promise<Record<string, unknown>>
   signal?: AbortSignal
 }
 

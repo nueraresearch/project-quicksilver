@@ -500,13 +500,13 @@ const SOURCE_BADGE: Record<AnswerSource['kind'], string> = {
   'knowledge-base': 'Knowledge base', 'dataset-query': 'Dataset query', schema: 'Schema', app: 'This app', other: 'Company data',
 }
 
-/** Where an answer came from: Sanity Context endpoints (knowledge base, live dataset queries) and the app's own pages. */
+/** Where an answer came from: the tenant's native context (company records) and the app's own pages. */
 function Sources({ sources }: { sources: AnswerSource[] }) {
-  const sanity = sources.filter((source) => source.kind !== 'app')
+  const companyData = sources.filter((source) => source.kind !== 'app')
   return (
     <details className={styles.references}>
       <summary>What I looked at ({sources.length})</summary>
-      {sanity.length > 0 && <p className={styles.agentRouting}>Read through Sanity Context, as you; nothing was written.</p>}
+      {companyData.length > 0 && <p className={styles.agentRouting}>Read from your company&rsquo;s native context, as you; nothing was written.</p>}
       <ul className={styles.sources}>
         {sources.map((source, index) => (
           <li key={`${source.tool}-${index}`}>

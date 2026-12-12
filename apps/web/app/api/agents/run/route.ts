@@ -7,6 +7,7 @@ import { presentBusinessAgentResult } from '@/lib/business-agent-response'
 import { guardWebRoute } from '@/lib/route-guard'
 import { safeErrorName } from '@/lib/safe-log'
 import { requireWebAgentProfile, webAgentMemoryFor } from '@/lib/agent-profiles'
+import { createNativeContextTools } from '@/lib/native-agent-context'
 import { persistTraceSpans } from '@/lib/telemetry-store'
 import type { TraceSpanInput } from '@/lib/telemetry'
 
@@ -39,6 +40,8 @@ export async function POST(request: Request) {
       impactLevel: 'moderate',
       profile,
       memory: webAgentMemoryFor(definition.id),
+      // Grounding comes from the caller's native tenant context, not Sanity Context MCP.
+      buildTools: (callLog) => createNativeContextTools({ principalId: caller.principalId }, callLog),
       signal: request.signal,
     })
     const completedAt = Date.now()

@@ -149,10 +149,13 @@
         "apps/web/lib/native-operator-store.ts",
         "apps/web/lib/native-operator-reads.test.ts",
         "apps/web/lib/native-operator-host.test.ts",
+        "apps/web/lib/native-finance-store.ts",
+        "apps/web/lib/native-finance-store.test.ts",
+        "apps/web/app/api/dashboard/finance/route.ts",
         "quicksilver/host/operator-shadow.test.ts"
       ],
-      "gaps": "The queue, calendar, reviews, dashboard overview and inbox attention list read native decisions, entities and the C1 operator records (commitments, scheduled items, reviews, metrics, experiments). With a native host configured every read goes through its authorized API; with none, the console opens the same tenant repository in process. A scheduled item or review write is validated, tenant-scoped and recorded with the acting principal. The Sanity operator adapter is deleted; naming QUICKSILVER_READ_SOURCE=sanity answers 503 sanity-read-retired, and the route tests prove none of the five routes imports the Sanity client.",
-      "r1": "Native is the only served operator read path; the finance ledger rollup still reads Sanity and is not part of these read models."
+      "gaps": "The queue, calendar, reviews, dashboard overview and inbox attention list read native decisions, entities and the C1 operator records (commitments, scheduled items, reviews, metrics, experiments); the finance rollup sums the tenant's native money ledger (`qs_money_entries`), paging to a bounded total and refusing rather than reporting a partial one. With a native host configured every read goes through its authorized API; with none, the console opens the same tenant repository in process. A scheduled item or review write is validated, tenant-scoped and recorded with the acting principal. The Sanity operator adapter is deleted; naming QUICKSILVER_READ_SOURCE=sanity answers 503 sanity-read-retired, and the route tests prove none of the five routes imports the Sanity client.",
+      "r1": "Native is the only served operator and finance read path; no route in these read models imports the Sanity client."
     },
     {
       "id": "content.chat-inbox",
@@ -250,14 +253,21 @@
       "provider": "sanity",
       "feature": "Agent context and grounded retrieval",
       "core": true,
-      "native": "absent",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
         "quicksilver/context/contextBuilder.ts",
-        "docs/platform/native-local.md"
+        "quicksilver/context/contextBuilder.test.ts",
+        "quicksilver/host/server.ts",
+        "apps/web/lib/native-agent-context.ts",
+        "apps/web/lib/native-agent-context.test.ts",
+        "apps/web/app/api/query/route.ts",
+        "apps/web/app/api/chat/route.ts",
+        "apps/web/app/api/agents/run/route.ts",
+        "packages/agent/src/context-tools.test.ts"
       ],
-      "gaps": "Context assembly is a placeholder; grounded query uses Sanity Context MCP.",
-      "r1": "Keep the Context MCP path until native retrieval has parity and refusal tests."
+      "gaps": "One deterministic builder assembles tenant context from the native repository: fixed section order, a per-type bound, a truncation flag and the exact records it included. The native host serves it at GET /api/context, and the console's query, chat and specialist-agent routes pass it to the model as a read-only, kernel-registered tool. A supplied tool replaces Context MCP, so none of those three routes needs a Sanity Context endpoint; a Sanity Context MCP endpoint is read only when a caller supplies no tools at all. Unknown types, out-of-range limits, extra arguments and a blank principal are refused before any read.",
+      "r1": "Native tenant context is the served grounding path for the query, chat and specialist-agent routes; Context MCP remains an explicit non-default adapter for callers that supply no tools."
     },
     {
       "id": "content.migration-rehearsal",
@@ -329,7 +339,7 @@
       "evidence": [
         "apps/web/lib/sanity-client.ts"
       ],
-      "gaps": "A Sanity token or the test mock is required for every data-backed route; a clean install with Sanity unset cannot serve them.",
+      "gaps": "The finance rollup and the agent-context path now read natively, but some data-backed routes still need a Sanity token or the mock harness (the accounting adapters and the response-contract shim); a clean install with Sanity unset cannot serve all of them.",
       "r1": "This row is the removal gate itself; it may not be marked native before every other core row is native."
     },
     {

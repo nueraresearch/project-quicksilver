@@ -26,12 +26,7 @@ import type { NueraQuicksilverAgent } from './contracts.ts'
 import { withMeasuredProviderFallback } from './provider-fallback.ts'
 import { normalizeModelTokenUsage } from './usage.ts'
 import { formatAgentContext } from './profile-context.ts'
-import {
-  closeAll,
-  createSanityContextClients,
-  mergeClientTools,
-  readEnvMcpConfigs,
-} from './mcp.ts'
+import { closeAll, resolveContextTools, type ContextToolBuilder } from './mcp.ts'
 
 export const QueryResultSchema = z.object({
   question: z.string(),
@@ -74,7 +69,14 @@ export interface QueryAgentOutput extends QueryResult {
   usage: import('./contracts.ts').ModelTokenUsage
 }
 
-export async function queryCompany(question: string, options: { signal?: AbortSignal; agentContext?: readonly string[] } = {}): Promise<QueryAgentOutput> {
+export interface QueryOptions {
+  signal?: AbortSignal
+  agentContext?: readonly string[]
+  /** Per-run tools (the console's native tenant context). Supplied tools replace Context MCP. */
+  buildTools?: ContextToolBuilder
+}
+
+export async function queryCompany(question: string, options: QueryOptions = {}): Promise<QueryAgentOutput> {
   assertAgentDispatch('nuera-quicksilver:query', 'reasoning', 'moderate')
   if (!isLlmConfigured()) {
     throw new Error(
@@ -82,12 +84,10 @@ export async function queryCompany(question: string, options: { signal?: AbortSi
     )
   }
 
-  const mcpConfigs = readEnvMcpConfigs()
-  const clients = await createSanityContextClients(mcpConfigs)
+  const toolCalls: EvaluatorToolCall[] = []
+  const { tools, clients } = await resolveContextTools(options.buildTools, toolCalls)
 
   try {
-    const toolCalls: EvaluatorToolCall[] = []
-    const tools = await mergeClientTools(clients, toolCalls)
 
     // Structured output via `experimental_output` (still supported in AI SDK 6).
     // The tool-call loop runs first — `stopWhen` is required, because the default
@@ -126,7 +126,11 @@ export const queryQuicksilverAgent: NueraQuicksilverAgent<string, QueryAgentOutp
   version: 1,
   tasks: ['reasoning'],
   async execute(request) {
-    const result = await queryCompany(request.input, { signal: request.signal, agentContext: request.context })
+    const result = await queryCompany(request.input, {
+      signal: request.signal,
+      agentContext: request.context,
+      ...(request.buildTools ? { buildTools: request.buildTools } : {}),
+    })
     return {
       output: result,
       modelId: result.modelId,

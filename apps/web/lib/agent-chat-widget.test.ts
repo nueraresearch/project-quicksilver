@@ -72,7 +72,7 @@ test('chat launcher and transcript have accessible, session-scoped controls', ()
 
 test('an answer lists its sources: Sanity Context reads are told apart from the app’s own pages, with what each call asked for', () => {
   assert.match(widget, /function Sources\(/)
-  assert.match(widget, /Read through Sanity Context, as you; nothing was written\./)
+  assert.match(widget, /Read from your company&rsquo;s native context, as you; nothing was written\./)
   assert.match(widget, /SOURCE_BADGE/)
   assert.match(widget, /source\.detail && <code/)
   const route = readFileSync(new URL('../app/api/chat/route.ts', import.meta.url), 'utf8')
