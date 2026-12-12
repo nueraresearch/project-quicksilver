@@ -152,7 +152,7 @@ test('native store records executions idempotently and reports truncation agains
 test('native store fails closed when no store path or data directory is configured', async () => {
   const restore = useNativeStore(undefined)
   try {
-    assert.throws(() => resolveWorkflowPublicationStorePath({}), /QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH/)
+    assert.match(resolveWorkflowPublicationStorePath({}), /quicksilver-web-workflow-publications|workflow-publications\.jsonl$/)
 
     // In a test process without an explicit path the resolver falls back to a tmpdir file. A missing one
     // must refuse rather than report an empty store or create it on write.

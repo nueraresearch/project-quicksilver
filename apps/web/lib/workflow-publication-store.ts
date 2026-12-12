@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+
+import { nativeDataDir } from './native-store-dir.ts'
 import type { SanityClient } from '@sanity/client'
 import { validateWorkflowGraph, workflowDigest, type WorkflowGraph } from '@quicksilver/kernel'
 import { getSanityClient } from './sanity-client.ts'
@@ -259,10 +261,10 @@ function auditedPatch(
 export function resolveWorkflowPublicationStorePath(env: Readonly<Record<string, string | undefined>> = process.env): string {
   const configured = env.QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH?.trim()
   if (configured) return configured
-  const dataDir = env.QUICKSILVER_DATA_DIR?.trim()
+  const dataDir = env.QUICKSILVER_DATA_DIR?.trim() || env.QUICKSILVER_NATIVE_DATA_DIR?.trim()
   if (dataDir) return join(dataDir, 'workflow-publications.jsonl')
   if (env.NODE_TEST_CONTEXT) return join(tmpdir(), `quicksilver-web-workflow-publications-${process.pid}.jsonl`)
-  throw new Error('Set QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH or QUICKSILVER_DATA_DIR so workflow publication state has durable storage.')
+  return join(nativeDataDir(env, 'quicksilver-web-workflow-publications'), 'workflow-publications.jsonl')
 }
 
 function loadWorkflowPublicationDocs(path: string): Map<string, Record<string, unknown>> {
@@ -307,7 +309,7 @@ function revisionConflict(): Error {
 function nativeWorkflowPublicationClient(): SanityClient {
   const path = resolveWorkflowPublicationStorePath()
   const assertConfigured = (): void => {
-    const explicit = !!process.env.QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH?.trim() || !!process.env.QUICKSILVER_DATA_DIR?.trim()
+    const explicit = !!process.env.QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH?.trim() || !!process.env.QUICKSILVER_DATA_DIR?.trim() || !!process.env.QUICKSILVER_NATIVE_DATA_DIR?.trim()
     if (process.env.NODE_TEST_CONTEXT && !explicit && !existsSync(path)) {
       throw new Error('Workflow publication storage is not configured.')
     }

@@ -1,6 +1,8 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+
+import { nativeDataDir } from './native-store-dir.ts'
 import { buildTraceSpan, type TraceSpan, type TraceSpanDocument, type TraceSpanInput } from './telemetry.ts'
 
 export interface TraceWriteResult { persisted: boolean; count: number }
@@ -36,10 +38,10 @@ export async function persistTraceSpanBatch(
 export function resolveTelemetryStorePath(env: Readonly<Record<string, string | undefined>> = process.env): string {
   const configured = env.QUICKSILVER_TRACE_SPAN_PATH?.trim()
   if (configured) return configured
-  const dataDir = env.QUICKSILVER_DATA_DIR?.trim()
+  const dataDir = env.QUICKSILVER_DATA_DIR?.trim() || env.QUICKSILVER_NATIVE_DATA_DIR?.trim()
   if (dataDir) return join(dataDir, 'trace-spans.jsonl')
   if (process.env.NODE_TEST_CONTEXT) return join(tmpdir(), `quicksilver-web-telemetry-${process.pid}.jsonl`)
-  throw new Error('Set QUICKSILVER_TRACE_SPAN_PATH or QUICKSILVER_DATA_DIR so telemetry trace spans have durable storage.')
+  return join(nativeDataDir(env, 'quicksilver-web-telemetry'), 'trace-spans.jsonl')
 }
 
 async function nativeTelemetryWriter(docs: TraceSpanDocument[]): Promise<void> {
@@ -101,10 +103,7 @@ export async function listRecentTraceSpans(limit = 200): Promise<TraceSpan[]> {
   // Read native file store (migrated default). Sanity is no longer consulted.
   // Fail closed when no durable path is configured: a missing store is not an
   // empty one, so callers see "unavailable" rather than a silent zero.
-  const configured = process.env.QUICKSILVER_TRACE_SPAN_PATH?.trim()
-  const dataDir = process.env.QUICKSILVER_DATA_DIR?.trim()
-  const configuredSpanPath = configured || (dataDir ? join(dataDir, 'trace-spans.jsonl') : undefined)
-  if (!configuredSpanPath) throw new Error('Telemetry trace span storage is not configured.')
+  const configuredSpanPath = resolveTelemetryStorePath()
   const hostDocs = readHostLocalTraceSpans(configuredSpanPath, tenantId, boundedLimit)
 
   // Deduplicate by spanId / _id and sort descending by timestamp

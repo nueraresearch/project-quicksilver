@@ -11,6 +11,7 @@ import { safeErrorName } from '@/lib/safe-log'
 import { estimateModelCostUsd, executeGovernedAgent, queryQuicksilverAgent } from '@quicksilver/agent'
 import { persistEvaluations } from '@/lib/evaluation-store'
 import { guardWebRoute } from '@/lib/route-guard'
+import { modelProviderRefusal } from '@/lib/model-capability'
 import { apiErrorBody, errorCode } from '@/lib/api-errors'
 import { requireWebAgentProfile, webAgentMemoryFor } from '@/lib/agent-profiles'
 import { createNativeContextTools } from '@/lib/native-agent-context'
@@ -34,6 +35,9 @@ export async function POST(req: Request) {
   if (!question || typeof question !== 'string') {
     return NextResponse.json(apiErrorBody('Missing required field: question', 400), { status: 400 })
   }
+
+  const noModel = modelProviderRefusal()
+  if (noModel) return noModel
 
   const traceId = randomUUID()
   const requestSpanId = randomUUID()
