@@ -27,8 +27,18 @@ const run = (...args) => spawnSync(
 )
 
 function domainLines(output) {
-  return [...output.matchAll(/^domain (\S+): (\d+) records, digest (sha256:[0-9a-f]{64})$/gm)]
-    .map((match) => ({ domain: match[1], count: Number(match[2]), digest: match[3] }))
+  return [
+    ...output.matchAll(
+      /^domain (\S+): source (\d+), rehearsal (\d+), digest (sha256:[0-9a-f]{64}) (=|!=) source (sha256:[0-9a-f]{64})$/gm,
+    ),
+  ].map((match) => ({
+    domain: match[1],
+    sourceCount: Number(match[2]),
+    count: Number(match[3]),
+    digest: match[4],
+    relation: match[5],
+    sourceDigest: match[6],
+  }))
 }
 
 function totalDigest(output) {
@@ -57,8 +67,16 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
     'operator.metrics',
     'operator.experiments',
   ])
-  assert.equal(domains.reduce((sum, row) => sum + row.count, 0), 58)
-  for (const row of domains) assert.match(row.digest, /^sha256:[0-9a-f]{64}$/)
+  assert.equal(domains.reduce((sum, row) => sum + row.sourceCount, 0), 58)
+  for (const row of domains) {
+    assert.match(row.digest, /^sha256:[0-9a-f]{64}$/)
+    // Every source row landed: same count, same digest, no field absent.
+    assert.equal(row.count, row.sourceCount, `${row.domain} rehearsal count equals the source count`)
+    assert.equal(row.digest, row.sourceDigest, `${row.domain} rehearsal digest equals the source digest`)
+    assert.equal(row.relation, '=', `${row.domain} reports a match`)
+  }
+  assert.match(result.stdout, /^absent fields: none across 14 domains$/m)
+  assert.match(result.stdout, /corpus: 58 source records in 14 domains/)
   assert.match(result.stdout, /second run: identical counts and digests \(idempotent, no duplicates\)/)
   assert.match(result.stdout, /tenant isolation: second tenant matches under namespaced ids, primary unchanged; third tenant empty/)
   assert.match(result.stdout, /sanity: no Sanity client, GROQ or write token in the rehearsal or seed path/)
@@ -95,7 +113,7 @@ test('a rogue record in the tenant fails the count and digest audit', () => {
   )
   const result = run('--root', store, '--tenant', tenant)
   assert.equal(result.status, 1)
-  assert.match(result.stdout, /decisions: 2 native records for 1 corpus records/)
+  assert.match(result.stdout, /decisions: 2 rehearsal records for 1 source records/)
   assert.match(result.stdout, /NATIVE CORPUS REHEARSAL FAILED/)
   assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
 })
@@ -105,4 +123,15 @@ test('a missing root is invalid input, not a pass', () => {
   assert.equal(result.status, 2)
   assert.match(result.stderr, /needs --root/)
   assert.match(result.stderr, /This is not a pass/)
+})
+
+test('a root that cannot be opened as a store fails closed', () => {
+  const notADirectory = path.join(temp, 'not-a-store')
+  writeFileSync(notADirectory, 'not a store directory')
+
+  const result = run('--root', notADirectory)
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /NATIVE CORPUS REHEARSAL FAILED \(store\)/)
+  assert.match(result.stderr, /This is not a pass/)
+  assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
 })

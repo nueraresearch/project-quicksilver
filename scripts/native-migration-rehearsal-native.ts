@@ -72,6 +72,18 @@ interface DomainResult {
   domain: string
   count: number
   digest: string
+  /** Field names the rehearsal read back, so a dropped field shows as absent. */
+  fields: string[]
+}
+
+/** The union of field names in a group's business content, sorted. */
+function fieldNames(rows: Array<{ content: unknown }>): string[] {
+  const names = new Set<string>()
+  for (const row of rows) {
+    if (row.content === null || typeof row.content !== 'object') continue
+    for (const key of Object.keys(row.content as Record<string, unknown>)) names.add(key)
+  }
+  return [...names].sort(byId)
 }
 
 function domainDigest(rows: Array<{ id: string; content: unknown }>): string {
@@ -219,11 +231,8 @@ async function readOntology(root: string, tenantId: string, idSuffix = ''): Prom
   const results: DomainResult[] = []
   for (const group of ontologyCorpus()) {
     const records = await repository.list(scope, group.type)
-    results.push({
-      domain: group.domain,
-      count: records.length,
-      digest: domainDigest(records.map((record) => ({ id: unscopedId(record.id, idSuffix), content: record.fields }))),
-    })
+    const rows = records.map((record) => ({ id: unscopedId(record.id, idSuffix), content: record.fields }))
+    results.push({ domain: group.domain, count: rows.length, digest: domainDigest(rows), fields: fieldNames(rows) })
   }
   return results
 }
@@ -235,11 +244,8 @@ async function readOperators(root: string, tenantId: string, idSuffix = ''): Pro
     const repository = repositories[group.repository]
     if (repository === undefined) fail(`the C1 catalog has no ${group.repository}`)
     const page = await repository.list(tenantId, { limit: 100 })
-    results.push({
-      domain: group.domain,
-      count: page.items.length,
-      digest: domainDigest(page.items.map((row) => ({ id: unscopedId(String(row.id), idSuffix), content: businessContent(row) }))),
-    })
+    const rows = page.items.map((row) => ({ id: unscopedId(String(row.id), idSuffix), content: businessContent(row) }))
+    results.push({ domain: group.domain, count: rows.length, digest: domainDigest(rows), fields: fieldNames(rows) })
   }
   return results
 }
@@ -318,14 +324,15 @@ async function main(): Promise<number> {
       domain: group.domain,
       rows: group.records.map((record) => ({ id: String(record.id), content: businessContent(record) })),
     })),
-  ]
+  ].map((group) => ({ ...group, fields: fieldNames(group.rows) }))
 
   const problems: string[] = []
+  const absentFields: string[] = []
 
   console.log('NATIVE CORPUS REHEARSAL')
   console.log(`root: ${options.root}`)
   console.log(`tenant: ${options.tenant}`)
-  console.log(`corpus: ${source.reduce((sum, group) => sum + group.rows.length, 0)} records in ${source.length} domains`)
+  console.log(`corpus: ${source.reduce((sum, group) => sum + group.rows.length, 0)} source records in ${source.length} domains`)
 
   await importOntology(options.root, options.tenant)
   await importOperators(options.root, options.tenant)
@@ -337,15 +344,27 @@ async function main(): Promise<number> {
       problems.push(`unexpected native domain ${result.domain}`)
       continue
     }
-    if (result.count !== expected.rows.length) problems.push(`${result.domain}: ${result.count} native records for ${expected.rows.length} corpus records`)
+    if (result.count !== expected.rows.length) problems.push(`${result.domain}: ${result.count} rehearsal records for ${expected.rows.length} source records`)
     const expectedDigest = domainDigest(expected.rows)
-    if (result.digest !== expectedDigest) problems.push(`${result.domain}: native digest ${result.digest} does not match the corpus digest ${expectedDigest}`)
-    console.log(`domain ${result.domain}: ${result.count} records, digest ${result.digest}`)
+    if (result.digest !== expectedDigest) problems.push(`${result.domain}: rehearsal digest ${result.digest} does not match the source digest ${expectedDigest}`)
+    const absent = expected.fields.filter((field) => !result.fields.includes(field))
+    absentFields.push(...absent.map((field) => `${result.domain}.${field}`))
+    // A field the source carried but the rehearsal cannot read back is reported
+    // as absent. It is never dropped from the report and never invented.
+    console.log(
+      `domain ${result.domain}: source ${expected.rows.length}, rehearsal ${result.count}, digest ${result.digest} ${result.digest === expectedDigest ? '=' : '!='} source ${expectedDigest}`,
+    )
+    if (absent.length > 0) console.log(`  absent fields: ${absent.join(', ')}`)
   }
   for (const expected of source) {
     if (!first.some((result) => result.domain === expected.domain)) problems.push(`native store did not report the ${expected.domain} domain`)
   }
   console.log(`total: ${first.reduce((sum, row) => sum + row.count, 0)} records, digest ${totalDigest(first)}`)
+  console.log(
+    absentFields.length === 0
+      ? `absent fields: none across ${first.length} domains`
+      : `absent fields: ${absentFields.length} field(s) absent from the rehearsal: ${absentFields.join(', ')}`,
+  )
 
   // Second run: same corpus, same store. Counts, digests and row counts must not move.
   await importOntology(options.root, options.tenant)
@@ -383,7 +402,9 @@ async function main(): Promise<number> {
     return 1
   }
   console.log('')
-  console.log(`NATIVE CORPUS REHEARSAL OK: ${first.length} domains, ${first.reduce((sum, row) => sum + row.count, 0)} records, digest ${totalDigest(first)}.`)
+  console.log(
+    `NATIVE CORPUS REHEARSAL OK: ${first.length} domains, ${first.reduce((sum, row) => sum + row.count, 0)} records, digest ${totalDigest(first)}, absent fields: ${absentFields.length}.`,
+  )
   return 0
 }
 
@@ -395,7 +416,9 @@ main().then(
       console.error('This is not a pass.')
       process.exitCode = 2
     } else {
-      console.error(error)
+      const message = error instanceof Error ? error.message : String(error)
+      console.error(`NATIVE CORPUS REHEARSAL FAILED (store): ${message}`)
+      console.error('This is not a pass.')
       process.exitCode = 1
     }
   },

@@ -95,10 +95,10 @@ test as evidence. A blocked gate is the expected state today: local BYO-model
 planning, the native decision store, the agent catalog, native workflow
 publication, native seed fixtures, native content administration, the native entity
 directory, the native operator read models, the native host shadow store, chat
-history, native context retrieval and the tenant-scoped query contracts are the
-native core rows, the ontology
+history, native context retrieval, the tenant-scoped query contracts and the
+migration rehearsal harness are the native core rows, the ontology
 scaffold, API response contracts, tenant
-isolation, SMTP submission and the migration rehearsal harness are partial, and
+isolation and SMTP submission are partial, and
 backup/restore, credential-free startup, local identity, model provisioning,
 inbound email, STARTTLS submission and live native delivery are absent.
 Sanity, OIDC and Resend stay required for those features; removing any of them
@@ -127,12 +127,17 @@ It takes the Sanity-era seed corpus, writes all of it through the native stores
 (ontology repository plus the five C1 operator repositories), and audits the
 result. The operator slice is a deterministic fixture because the Sanity-era
 seed contained no operator rows; it exists so every migrated store is exercised.
+For each domain it prints the source count, the rehearsal count, and the SHA-256
+digest of the business content on both sides, marked `=` or `!=`; a source field
+it cannot read back is printed as `absent fields:` rather than dropped. The
+summary line reports the same absent-field count, so a lost field is visible in
+the run.
 
 ```sh
 npm run native:rehearsal -- --root data/rehearsal
 ```
 
-Recorded on an empty root (`core 12 native, 5 partial, 9 absent` matrix):
+Recorded on an empty root (`core 13 native, 4 partial, 9 absent` matrix):
 
 | Domain | Records | Content digest (SHA-256) |
 |---|---:|---|
