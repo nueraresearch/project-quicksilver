@@ -23,12 +23,16 @@
  * - a third tenant stays empty;
  * - the rehearsal and seed sources contain no Sanity client or GROQ.
  *
+ * With `--report <dir>` it also writes the passing audit as a deterministic,
+ * tenant-scoped artifact (`quicksilver/host/rehearsal-report.ts`) that the
+ * console's `/api/rehearsal` routes read. A failing run writes no report.
+ *
  * It does not prove a real Sanity export, asset or tombstone handling, a
  * deployed restart/restore, or owner sign-off. Those remain open.
  *
  * Usage:
  *   node --experimental-strip-types --no-warnings \
- *     scripts/native-migration-rehearsal-native.ts --root <dir> [--tenant <id>]
+ *     scripts/native-migration-rehearsal-native.ts --root <dir> [--tenant <id>] [--report <dir>]
  *
  * Exit: 0 rehearsal passed · 1 rehearsal failed · 2 invalid input.
  */
@@ -40,6 +44,7 @@ import { seedOntologyRecords } from '../apps/studio/seed/native.ts'
 import { FileStore as CmsFileStore } from '../quicksilver/cms/file-store.ts'
 import { NotFoundError } from '../quicksilver/cms/errors.ts'
 import { createRepositories, type RepositoryMap } from '../quicksilver/cms/repositories.ts'
+import { writeRehearsalReport } from '../quicksilver/host/rehearsal-report.ts'
 import { FileStore, TenantRepository } from '../quicksilver/repository/index.ts'
 import type { OntologyType } from '../quicksilver/utils/types.ts'
 
@@ -288,6 +293,8 @@ interface Options {
   tenant: string
   otherTenant: string
   emptyTenant: string
+  /** Where to write the passing audit; absent means print only. */
+  report?: string
 }
 
 function parseOptions(argv: string[]): Options {
@@ -308,6 +315,7 @@ function parseOptions(argv: string[]): Options {
     tenant,
     otherTenant: options['other-tenant'] ?? `${tenant}-other`,
     emptyTenant: `${tenant}-empty`,
+    ...(options.report === undefined ? {} : { report: path.resolve(options.report) }),
   }
 }
 
@@ -393,6 +401,27 @@ async function main(): Promise<number> {
 
   assertNoSanity(problems)
   console.log(`sanity: ${problems.some((problem) => problem.includes('references')) ? 'Sanity reference found' : 'no Sanity client, GROQ or write token in the rehearsal or seed path'}`)
+
+  if (problems.length === 0 && options.report !== undefined) {
+    mkdirSync(options.report, { recursive: true, mode: 0o700 })
+    const artifact = writeRehearsalReport(options.report, {
+      tenantId: options.tenant,
+      domains: first.map((row) => {
+        const expected = source.find((group) => group.domain === row.domain)
+        return {
+          domain: row.domain,
+          count: row.count,
+          digest: row.digest,
+          sourceCount: expected?.rows.length ?? 0,
+          sourceDigest: domainDigest(expected?.rows ?? []),
+          fields: row.fields,
+          absentFields: (expected?.fields ?? []).filter((field) => !row.fields.includes(field)),
+        }
+      }),
+      total: { count: first.reduce((sum, row) => sum + row.count, 0), digest: totalDigest(first) },
+    })
+    console.log(`report: ${artifact.id} written for ${options.tenant}`)
+  }
 
   if (problems.length > 0) {
     console.log('')

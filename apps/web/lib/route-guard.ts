@@ -47,6 +47,7 @@ export type WebRoute =
   | 'entities'
   | 'content'
   | 'shadow'
+  | 'rehearsal'
   | 'monitoring/workflows' | 'monitoring/traces'
   | 'agents/catalog' | 'agents/definitions' | 'agents/drafts' | 'agents/drafts/submit' | 'agents/review' | 'agents/publish' | 'agents/rollback'
   | 'workflows/validate' | 'workflows/simulate' | 'workflows/run' | 'workflows/diff'
@@ -89,6 +90,9 @@ export const WEB_ROUTE_ACCESS: Readonly<Record<WebRoute, { permissions: readonly
   // The host shadow store is the same tenant authority as content: its source
   // records are read-only and only the human-owned overlay can change.
   shadow: { permissions: Object.freeze<Permission[]>(['tenant:admin']) },
+  // A cutover rehearsal report is tenant content: reading it is the same
+  // tenant authority as the content store, and a foreign tenant sees nothing.
+  rehearsal: { permissions: Object.freeze<Permission[]>(['tenant:admin']) },
   'dashboard/overview': { permissions: Object.freeze<Permission[]>(['decision:read']) },
   'dashboard/finance': { permissions: Object.freeze<Permission[]>(['finance:read']) },
   'monitoring/workflows': { permissions: Object.freeze<Permission[]>(['workflow:read']) },
