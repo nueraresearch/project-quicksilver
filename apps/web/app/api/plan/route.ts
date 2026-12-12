@@ -57,6 +57,7 @@ import { getSanityClient } from '@/lib/sanity-client'
 import { z } from 'zod'
 import { decisionActionFingerprint, policySnapshotVersion } from '@/lib/nqc-approval'
 import { guardWebRoute } from '@/lib/route-guard'
+import { modelProviderRefusal } from '@/lib/model-capability'
 import { apiErrorBody, errorCode } from '@/lib/api-errors'
 import { PLAN_NDJSON, countDetail, encodePlanLine, type PlanStepName, type PlanStepStatus } from '@/lib/plan-stream'
 import { requireWebAgentProfile, webAgentMemoryFor } from '@/lib/agent-profiles'
@@ -305,6 +306,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ ...apiErrorBody('Validation failed', 400), issues: parsed.error.issues }, { status: 400 })
   }
   const { objective } = parsed.data
+
+  const noModel = modelProviderRefusal()
+  if (noModel) return noModel
 
   if (!isLlmConfigured()) {
     return NextResponse.json(

@@ -296,15 +296,18 @@
     {
       "id": "content.api-response-contract",
       "provider": "sanity",
-      "feature": "API response contracts",
+      "feature": "API response contract enforced",
       "core": true,
-      "native": "partial",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
-        "apps/web/lib/api-response-schema.test.ts"
+        "apps/web/lib/api-response-schema.test.ts",
+        "apps/web/lib/app-routes.test.ts",
+        "docs/api/openapi.json",
+        "apps/web/lib/clean-install-surfaces.test.ts"
       ],
-      "gaps": "38 of 67 operations validate against a mocked empty store with 0 unimportable route modules; the remaining 29 are not successful (15 pre-existing refusals, 10 content-admin operations and 4 shadow operations that answer 403 because the fixture does not hold tenant:admin). Those 14 are covered by the host and web admin suites. The older \"42 of 46\" credential-baseline figure is the pre-operator snapshot at 3f7261c, when the tree had 45 route files and 46 operations.",
-      "r1": "The contract stays partial until the unvalidated operations run against a real body."
+      "gaps": "All 68 operations return a response the contract declares, and every body validates against that schema: 43 successes from native stores and 25 documented refusals (a missing draft or record, a signed-out session, a state conflict, or model-provider-unconfigured), each checked against the Error schema. No mock harness selects a store: QS_SANITY_MOCK no longer switches the decision, catalog or publication domain to Sanity.",
+      "r1": "A new route must declare every status it can return, and the contract suite must validate refusals as well as successes before this row stays native."
     },
     {
       "id": "content.tenant-isolation",

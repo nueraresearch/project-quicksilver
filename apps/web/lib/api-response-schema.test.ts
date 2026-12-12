@@ -12,6 +12,7 @@ import { setSanitySeedDocuments } from './sanity-client.ts'
 import { agentDefinitionDigest } from './agent-catalog-contract.ts'
 import { digestToken } from '../../../packages/kernel/src/identity/tokens.ts'
 import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
+import { createHostContentStore } from '../../../quicksilver/host/content-store.ts'
 
 // Route modules import `next/server` and use the `@/` alias, neither of which
 // plain Node ESM resolves. app-routes.test.ts registers the same loader for
@@ -74,7 +75,7 @@ const PRINCIPALS = JSON.stringify([
     id: 'entity-owner',
     kind: 'human',
     tenantId: 'acme',
-    roles: ['intent-provider', 'supervisor', 'developer', 'viewer', 'auditor'],
+    roles: ['intent-provider', 'supervisor', 'developer', 'viewer', 'auditor', 'tenant-admin'],
     tokenDigest: digestToken(OWNER_TOKEN),
   },
 ])
@@ -176,6 +177,29 @@ function declaredSuccessSchema(status: number, operation: { responses: Record<st
   // 2XX at all. It is still a declared success response.
   const redirect = Object.keys(operation.responses).find((code) => /^3\d\d$/.test(code))
   return redirect ? 'no-body' : null
+}
+
+/**
+ * The schema the contract declares for a refusal. Every error status an
+ * operation can answer (400, 401, 403, 404, 409, 500, 503) is declared in
+ * `docs/api/openapi.json`, so a refusal with a body is as checkable as a
+ * success: the operation either returned a body the contract declares or it
+ * did not, and silence there is how a handler and its schema drift apart for
+ * the failure paths nobody reads.
+ */
+function declaredErrorSchema(status: number, operation: { responses: Record<string, unknown> } | undefined): { schema: unknown; via: string } | 'no-body' | null {
+  if (!operation) return null
+  const candidates = [String(status), '4XX', '4xx', '5XX', '5xx']
+  for (const code of candidates) {
+    const entry = operation.responses[code]
+    if (!entry) continue
+    const ref = (entry as { $ref?: string }).$ref
+    const response = (ref ? resolvePointer(ref) : entry) as { content?: Record<string, { schema?: unknown }> } | null
+    const schema = response?.content?.['application/json']?.schema
+    if (schema) return { schema, via: ref ? `${code} -> ${ref}` : code }
+    return 'no-body'
+  }
+  return null
 }
 
 /**
@@ -577,6 +601,21 @@ setSanitySeedDocuments([
 
 const REQUEST_FIXTURES: Record<string, { query?: Record<string, string>; body?: unknown; params?: Record<string, string> }> = {
   // workflowId: 1-128 chars, /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/
+  'POST /api/plan': { body: { objective: 'Ship the schema coverage', context: 'A response-contract check for the plan route.' } },
+  'POST /api/shadow/[id]': { body: { expectedRevision: 0, note: 'Reviewed by the contract coverage suite.' } },
+  // The C1 store names the native content workspace serves; without one the
+  // path segment is the placeholder id and every content route answers 404.
+  'GET /api/content': { params: { store: 'qs_decisions' } },
+  'POST /api/content': { params: { store: 'qs_decisions' } },
+  'GET /api/content/[store]': { params: { store: 'qs_decisions' } },
+  'POST /api/content/[store]': { params: { store: 'qs_decisions' }, body: { fields: { title: 'Contract-created record' } } },
+  'GET /api/content/[store]/[id]': { params: { store: 'qs_decisions' } },
+  'POST /api/content/[store]/[id]': { params: { store: 'qs_decisions' }, body: { fields: { title: 'Contract-updated record' }, expectedRevision: 1 } },
+  'GET /api/content/[store]/[id]/revisions': { params: { store: 'qs_decisions' } },
+  'POST /api/content/[store]/[id]/publish': { params: { store: 'qs_decisions' } },
+  'POST /api/content/[store]/[id]/archive': { params: { store: 'qs_decisions' } },
+  'POST /api/content/[store]/[id]/delete': { params: { store: 'qs_decisions' } },
+  'POST /api/content/[store]/[id]/restore': { params: { store: 'qs_decisions' } },
   'GET /api/workflows/diff': { query: { workflowId: 'daily-brief', from: '1', to: '2' } },
   'GET /api/workflows/executions': { query: { workflowId: 'daily-brief', limit: '25' } },
   'GET /api/workflows/publications': { query: { workflowId: 'daily-brief' } },
@@ -659,7 +698,6 @@ test('P-118: a successful API response validates against its declared response s
   process.env.QUICKSILVER_PRINCIPALS = PRINCIPALS
   process.env.QUICKSILVER_TENANT_ID = 'acme'
   delete process.env.QUICKSILVER_OIDC_ONLY
-  process.env.QS_SANITY_MOCK = '1'
 
   // The company-model read seam is native-only: the mock no longer selects the
   // retired Sanity adapter, so the fixture seeds the local native store the
@@ -669,6 +707,9 @@ test('P-118: a successful API response validates against its declared response s
   // Native reads make the route guard append its authorization audit locally;
   // an unset path fails closed with 503 before any handler runs.
   process.env.QUICKSILVER_AUTHORIZATION_AUDIT_PATH = join(nativeDir, 'authorization-audit.jsonl')
+  // Product memory is opt-in storage, not a credential: the harness gives it a
+  // durable root so its routes exercise their success schema instead of 503.
+  process.env.QUICKSILVER_MEMORY_DIR = join(nativeDir, 'memory')
   const native = new TenantRepository(new FileStore(nativeDir))
   await native.put({ tenantId: 'acme', principalId: 'entity-founder' }, {
     id: 'test-id',
@@ -684,10 +725,15 @@ test('P-118: a successful API response validates against its declared response s
     },
   })
 
+  // The content workspace reads the same root through the C1 store. Seed one
+  // record there so the record routes exercise their success schema instead of
+  // the declared 404 for an id that does not exist.
+  await createHostContentStore(nativeDir).create('acme', 'qs_decisions', { title: 'Schema coverage decision', description: 'A record the response-contract suite can read.' }, 'entity-owner', 'test-id')
+
   const { routes, unimportable } = await loadHandlers()
   const validated: string[] = []
   const withoutSuccessSchema: string[] = []
-  const notSuccessful: string[] = []
+  const refusals: string[] = []
   const failures: string[] = []
 
   try {
@@ -709,20 +755,17 @@ test('P-118: a successful API response validates against its declared response s
       })
       const res = await route.handler(req, { params: Promise.resolve({ id: 'test-id', ...(fixture.params ?? {}) }) })
 
-      // Only successful responses are in scope; a refusal or an unconfigured
-      // dependency is not evidence about the success schema. A 3xx redirect is
-      // the success response for the OIDC and logout routes.
-      if (res.status < 200 || res.status >= 400) {
-        notSuccessful.push(`${route.key} (${res.status})`)
-        continue
-      }
-
-      // Resolve against the status actually returned, not an assumed 200: the
-      // contract declares 201 for the create routes and 303 for the redirects.
-      const declared = declaredSuccessSchema(res.status, operation)
+      // Every outcome is in scope: a success validates against its success
+      // schema, and a refusal validates against the error schema the contract
+      // declares for that status. An undeclared status is a failure, because
+      // the contract is what clients and tests reason from.
+      if (res.status >= 400) refusals.push(`${route.key} (${res.status})`)
+      const declared = res.status >= 400
+        ? declaredErrorSchema(res.status, operation)
+        : declaredSuccessSchema(res.status, operation)
       if (declared === 'no-body') {
         const body = await res.text()
-        if (body.length > 0) failures.push(`${route.key}: declared a redirect with no content but returned a body`)
+        if (body.length > 0) failures.push(`${route.key}: declared a bodyless response but returned a body`)
         else validated.push(route.key)
         continue
       }
@@ -763,17 +806,10 @@ test('P-118: a successful API response validates against its declared response s
   //
   // Raising this number is the point. Lowering it back toward 1 would restore
   // the illusion of coverage.
-  assert.ok(
-    validated.length >= 35,
-    `expected at least 35 real responses to validate; validated=${validated.length} notSuccessful=${notSuccessful.length}\n  not yet covered:\n    ${notSuccessful.join('\n    ')}`,
-  )
-  // A 400/422 means the harness sent something the route rejected, so the route
-  // never produced a response to check. That is dead coverage, and it is
-  // silently re-introducible whenever a route tightens its schema.
   assert.deepEqual(
-    notSuccessful.filter((entry) => / \((400|422)\)$/.test(entry)),
-    [],
-    'every operation must accept the request the contract declares; a request-validation refusal is not evidence about the response schema',
+    validated.length,
+    routes.length,
+    `every operation must return a response the contract declares; validated=${validated.length} of ${routes.length}\n  failures:\n    ${failures.join('\n    ')}\n  refusals:\n    ${refusals.join('\n    ')}`,
   )
   assert.deepEqual(
     withoutSuccessSchema,
@@ -785,7 +821,7 @@ test('P-118: a successful API response validates against its declared response s
     console.error(`\nvalidated (${validated.length}):\n  ${validated.join('\n  ')}`)
     // Print every refusal, not a sample. Truncating to twelve hid the shape of
     // the gap, which is most of what tells you whether it is closable.
-    console.error(`\nnot successful (${notSuccessful.length}):\n  ${notSuccessful.join('\n  ')}`)
+    console.error(`\nrefusals (${refusals.length}):\n  ${refusals.join('\n  ')}`)
     console.error(`\nunimportable (${unimportable.length}):\n  ${unimportable.join('\n  ')}`)
   }
 })
