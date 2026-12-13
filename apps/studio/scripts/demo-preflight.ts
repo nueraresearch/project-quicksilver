@@ -10,7 +10,7 @@
  * Add --chat to ask the chat one question (one model call, so a little credit). Exits 1 if anything FAILs.
  */
 import { assertSafeBaseUrl } from '../lib/demo-decisions.ts'
-import { checkAudit, checkChat, checkDataset, checkDecisions, checkWhoami, hasFailure, type Finding } from '../lib/demo-preflight.ts'
+import { checkAudit, checkChat, checkDecisions, checkWhoami, hasFailure, type Finding } from '../lib/demo-preflight.ts'
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name)
@@ -84,12 +84,6 @@ async function main(): Promise<void> {
       show(f); all.push(...f)
     } else console.log('SKIP  Chat: add --chat to ask it one question (one model call).')
   }
-
-  const datasetUrl = new URL('https://f87t11g1.apicdn.sanity.io/v2024-10-01/data/query/demo')
-  datasetUrl.searchParams.set('query', '*[_type=="policy"][0...3]{name}')
-  const dataset = await call(datasetUrl)
-  const f = checkDataset(dataset.status, dataset.body)
-  show(f); all.push(...f)
 
   const failed = all.filter((x) => x.level === 'fail').length
   const warned = all.filter((x) => x.level === 'warn').length

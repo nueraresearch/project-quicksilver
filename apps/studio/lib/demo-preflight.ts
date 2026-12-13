@@ -100,14 +100,4 @@ export function checkChat(status: number, body: unknown): Finding[] {
     : [pass(`Chat: answered, reading ${sources} source${sources === 1 ? '' : 's'}.`)]
 }
 
-export function checkDataset(status: number, body: unknown): Finding[] {
-  if (status === 0) return [unreachable('Public dataset')]
-  if (status === 401 || status === 403) return [fail('Public dataset: it is private. Judges cannot query it. Set it to public: npx sanity dataset visibility set demo public')]
-  if (status === 404) return [fail('Public dataset: not found. Check the project id and the dataset name.')]
-  if (status !== 200) return [fail(`Public dataset: the query answered ${status}.`)]
-  const result = asRecord(body).result
-  const rows = Array.isArray(result) ? result.length : 0
-  return rows > 0 ? [pass(`Public dataset: answers without a token, ${rows} row${rows === 1 ? '' : 's'}.`)] : [fail('Public dataset: it answers but returned no rows. It may not be seeded.')]
-}
-
 export const hasFailure = (findings: readonly Finding[]): boolean => findings.some((f) => f.level === 'fail')

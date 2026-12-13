@@ -60,6 +60,24 @@ The read models are derived in code, not in a query language: the queue buckets 
 
 `QUICKSILVER_NATIVE_OPERATOR_STORE_DIR` sets the root, else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No operator module imports the Sanity client; `operator-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `native-operator-reads.test.ts` checks the six routes, the four pages, the libraries and the boundary ledger for a Sanity import, a `client.fetch` or a `*[_type` query.
 
+## Seed corpus
+
+The seed is not a separate store: `npm run seed` writes the ontology records the
+decision and entity domains read, through `apps/studio/seed/native.ts`. Its
+migration rule is the one `native-seed.test.ts` holds:
+
+- a record is written only when its fields differ from the stored record, so a
+  second `npm run seed` writes nothing and leaves every file byte-identical;
+- `npm run seed:processes` follows the same rule for workflows only;
+- another tenant receives its own copy and the first tenant's files do not
+  change;
+- a seed root that cannot be opened as a store fails closed.
+
+`npm run smoke` reads that store back and checks the corpus: record counts, the
+`policy-ops-17` / `policy-emergency-4` conflict pair, the entities
+`cap-process-param` authorizes and `decision-cnc2-param`. No seeding or smoke
+script imports the Sanity client.
+
 ## Shadow domain
 
 The host shadow store is the C1 snapshot pattern too: `<root>/snapshot.json`, one

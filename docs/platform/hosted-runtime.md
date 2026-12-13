@@ -94,8 +94,8 @@ access (threat model A-7):
 
 | Access | Variable | Sanity role | Used by |
 |---|---|---|---|
-| read | `SANITY_READ_TOKEN` | Viewer | The web decision log page; `npm run smoke`; the dataset export in `npm run reset:history` |
-| write | `SANITY_WRITE_TOKEN` | Editor | `/api/plan`, the decision routes, evaluation records (web and host), the host's Sanity stores, `npm run seed`, `seed:processes`, `reset:history`, `e2e:live` |
+| read | `SANITY_READ_TOKEN` | Viewer | The web decision log page and the host's Sanity stores; `npm run smoke` now reads the native store and needs no token |
+| write | `SANITY_WRITE_TOKEN` | Editor | `/api/plan`, the decision routes, evaluation records (web and host), the host's Sanity stores; `npm run seed`, `seed:processes` and `reset:history` are native and need no token |
 
 Both split tokens are created and in use (founder confirmation, 2026-10-09).
 `SANITY_AUTH_TOKEN` is no longer declared in `deploy/render.yaml` or

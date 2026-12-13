@@ -208,16 +208,16 @@ The Studio is both an admin surface and a collection of operational scripts. No 
 | Vision GROQ playground | Ad hoc read-only GROQ | **Optional adapter** | Optional debugging/read-only tool only; not part of the native query path. |
 | `npm run seed` | Pushes 53 baseline documents through the Sanity loader | **Optional adapter** | Native deterministic fixture loader; preserve IDs, order, references, and idempotency. |
 | `npm run seed:processes` | Pushes only the two process definitions | **Optional adapter** | Native fixture loader for `workflow`; validate before write. |
-| `npm run smoke` | Sanity dataset counts and graph checks | **Optional adapter** | Native smoke test; same counts, references, and conflict-pair checks. |
+| `npm run smoke` | Native store counts and graph checks | **Native** | Done: reads the ontology store the seed wrote; same counts, references and conflict-pair checks, no token. |
 | `npm run reset:history` | Sanity export backup, inventory, delete, re-seed, smoke | **Optional adapter** | Native admin/ops reset with native backup and tombstones; no Sanity dependency. |
-| `npm run audit:exposure` | Read-only Sanity dataset exposure audit | **Optional adapter** | Retain only if a public Sanity adapter remains; native privacy audit if public data is still served. |
+| `npm run audit:exposure` | Read-only Sanity dataset exposure audit | **Retired** | Deleted with the Studio Sanity client; a native public-exposure audit would be new product behaviour. |
 | `npm run demo:reset` | Deletes demo records and re-seeds the tenant | **Native** | Native is the default; Sanity reset remains behind `QUICKSILVER_DECISION_SOURCE=sanity`, and the demo-only guard remains. |
 | `npm run demo:seed-decisions` | Calls the deployed `/api/plan` as demo principals | **Native** | Target native planner/decision path; no direct Sanity dependency. |
 | `npm run demo:preflight` | HTTP checks against a deployed app | **Native** | Keep; no CMS-specific operation. |
 | `npm run demo:post-check` | Post text and link checks | **Native** | Keep; no CMS operation. |
 | `npm run demo:email-proof` | Host email approval/delivery proof | **Native** | Keep; delivery adapter is separate from CMS. |
 | `npm run dev:preflight` | Refuses Studio when the dedicated project is unset | **Optional adapter** | Retire with the Studio adapter. |
-| `npm run e2e:live` | Direct Sanity backup/restore and live decision process tests | **Optional adapter** | Replace with native e2e and native backup/restore; do not run destructive tests against production. |
+| `npm run e2e:live` | Direct Sanity backup/restore and live decision process tests | **Retired** | Deleted: it drove a deployment by rewriting Sanity documents. A native live e2e needs a deployment-side fixture API; use `demo:preflight` until then. |
 
 ## 6. Seed inventory
 

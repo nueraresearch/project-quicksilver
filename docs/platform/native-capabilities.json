@@ -258,10 +258,12 @@
         "apps/web/lib/native-plan.test.ts",
         "apps/web/app/api/plan/route.ts",
         "quicksilver/host/content-store.ts",
-        "apps/web/lib/native-content-isolation-http.test.ts"
+        "apps/web/lib/native-content-isolation-http.test.ts",
+        "apps/studio/lib/studio-boundary.test.ts",
+        "apps/studio/scripts/smoke-test.ts"
       ],
-      "gaps": "`npm run seed` writes the seed dataset through the native ontology repository (`apps/studio/seed/native.ts`), and the demo reset writes the same store; there is no Sanity client, GROQ or write token in that path, and a second run is a no-op. The fixtures the console reads are the records that seed wrote, and the content HTTP suite proves the tenant boundary over those stores.",
-      "r1": "Native is the default for the seed, demo reset, history reset and demo decision seeding. Sanity remains only behind QUICKSILVER_DECISION_SOURCE=sanity (or the explicit plan source flags)."
+      "gaps": "`npm run seed` writes the seed dataset through the native ontology repository (`apps/studio/seed/native.ts`), and the demo reset writes the same store; there is no Sanity client, GROQ or write token in that path, and a second run is a no-op. `npm run smoke` reads that store and checks the seed corpus (counts, the policy conflict pair, the capability's authorized entities and the seed decision). The fixtures the console reads are the records that seed wrote, and the content HTTP suite proves the tenant boundary over those stores.",
+      "r1": "Native is the only seed, demo reset, history reset, demo decision seed and smoke path. Naming `QUICKSILVER_DECISION_SOURCE=sanity` refuses instead of handing off to a Sanity reset. The Studio Sanity scripts that only sampled or rewrote Sanity documents are deleted (smoke, demo-reset-sanity, reset-history-sanity, audit-exposure, e2e-live), `apps/studio/lib/sanity-client.ts` is gone, and `apps/studio/lib/studio-boundary.test.ts` fails if any Studio runtime file imports a Sanity client or carries GROQ. A live decision e2e against a deployed native deployment needs a deployment-side fixture API, which does not exist yet; that is the one open item."
     },
     {
       "id": "content.context-retrieval",

@@ -131,7 +131,8 @@ npm run seed:processes
 # kernel against the Decision Lifecycle process definition in Sanity):
 #   QUICKSILVER_PROCESS_ENGINE=on   in .env
 
-# Smoke test the dataset integrity
+# Smoke test the seeded native store (counts, the policy conflict pair, the
+# capability's authorized entities and the seed decision)
 npm run smoke
 
 # Verify Context MCP connection
@@ -146,15 +147,10 @@ npm run kernel:test
 # Run the agent tests (model config + strict-schema guards: 13 tests)
 npm run agent:test
 
-# Live end-to-end test (Resume after a broken process definition; Retry after
-# a rollback that fails). Passed 44/44 against production on Sep 23, 2026, with
-# fault injection switched on for the run and off again afterwards.
-# It writes to the dataset and briefly breaks the Decision Lifecycle, so it
-# needs SANITY_AUTH_TOKEN and a deployment you control with
-# QUICKSILVER_PROCESS_ENGINE=on and QUICKSILVER_ALLOW_FAULT_INJECTION=on
-# (off in production). Point it with QUICKSILVER_E2E_BASE_URL; add
-# -- --cleanup to delete what it created.
-npm run e2e:live
+# The live end-to-end script is retired: it drove a deployment by rewriting
+# Sanity documents, and a native deployment's store is not remotely writable.
+# Use `npm run demo:preflight` against the deployment for the checks that need
+# no fixtures.
 
 # Start the Studio (localhost:3333)
 npm run dev:studio

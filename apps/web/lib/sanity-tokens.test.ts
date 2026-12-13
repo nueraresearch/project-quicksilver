@@ -17,7 +17,6 @@ const REPO = fileURLToPath(new URL('../../../', import.meta.url))
 const CLIENT_HELPERS = new Map([
   ['apps/web/lib/sanity-client.ts', 'the web app\'s one client helper'],
   ['packages/host/src/sanity-client.ts', 'the host\'s one client helper'],
-  ['apps/studio/lib/sanity-client.ts', 'the Studio scripts\' one client helper'],
   ['packages/kernel/src/sanity-tokens.ts', 'the shared read/write token choice (reads env, creates no client)'],
   ['apps/studio/scripts/deploy-schema.ts', 'schema deploys: clears SANITY_AUTH_TOKEN so the Sanity CLI uses SANITY_DEPLOY_TOKEN or a login session; creates no client'],
 ])
