@@ -21,6 +21,15 @@ test('company directory is discoverable, native, read-only over HTTP, and expose
   // The directory route is a read: writes live on the host and the native store.
   assert.doesNotMatch(route, /getSanityClient|\*\[_type == "entity"\]|nativeEntityWrite|writeEntity/)
   assert.doesNotMatch(route + store, /getSanityClient\('write'\)|\.create\(|\.patch\(/)
+  // No entity runtime module may grow a Sanity read, import or GROQ query back.
+  for (const [name, source] of Object.entries({ route, store, engine, page })) {
+    for (const forbidden of ['@sanity/client', 'getSanityClient', 'sanity-client', 'client.fetch(', '*[_type', '_type ==']) {
+      assert.equal(source.includes(forbidden), false, `${name} holds no ${forbidden}`)
+    }
+  }
+  // The page labels only the native source; another source is not rendered as native.
+  assert.match(page, /body\.source === 'native' \? 'native' : null/)
+  assert.doesNotMatch(page, /'sanity'/)
   assert.match(page, /href="\/content"/)
   assert.match(page, /Manage content records/)
   assert.equal(mayCarryConsoleToken('/api/content'), true)

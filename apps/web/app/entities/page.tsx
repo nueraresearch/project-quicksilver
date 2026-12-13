@@ -30,7 +30,7 @@ type DirectoryBody = {
   entities: EntityRecord[]
   truncated?: boolean
   capabilities?: CapabilityRecord[]
-  source?: 'sanity' | 'native'
+  source?: 'native'
 }
 
 const API_PATH = '/api/entities'
@@ -44,9 +44,9 @@ export default function EntitiesPage() {
   const [error, setError] = useState<string | null>(null)
   const [needsSignIn, setNeedsSignIn] = useState(false)
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([])
-  // `native` means the Quicksilver host served this directory; `sanity` is the
-  // labelled legacy path. Editing lives on the native Content page.
-  const [source, setSource] = useState<'sanity' | 'native' | null>(null)
+  // The native store is the only directory source. The label stays explicit so
+  // a response that names another source reads as unlabelled, not as native.
+  const [source, setSource] = useState<'native' | null>(null)
 
   useEffect(() => {
     setSearch(new URLSearchParams(window.location.search).get('search') ?? '')
@@ -70,7 +70,7 @@ export default function EntitiesPage() {
         setTruncated(body.truncated === true)
         setEntities(body.entities)
         setCapabilities(body.capabilities ?? [])
-        setSource(body.source ?? 'sanity')
+        setSource(body.source === 'native' ? 'native' : null)
       })
       .catch((cause) => { if (current) setError((cause as Error).message) })
       .finally(() => { if (current) setLoading(false) })
@@ -91,11 +91,9 @@ export default function EntitiesPage() {
         <a className="qs-action-primary" href="/content">Manage content records</a>
       </div>
 
-      {source && (
+      {source === 'native' && (
         <p className="qs-helper" role="status" data-source={source}>
-          {source === 'native'
-            ? 'Directory and capabilities read from the native Quicksilver store. Content records are edited in the native Content workspace.'
-            : 'The entity directory is not available from the selected source.'}
+          Directory and capabilities read from the native Quicksilver store. Content records are edited in the native Content workspace.
         </p>
       )}
 

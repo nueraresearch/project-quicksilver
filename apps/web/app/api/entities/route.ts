@@ -6,10 +6,15 @@ import { companyModelReads, readRefusal } from '@/lib/company-reads'
 export const dynamic = 'force-dynamic'
 
 /**
- * Authenticated read-only directory. With the native Quicksilver host
- * configured, the directory and its capabilities come from the host's API;
- * record edits still have no native route and remain a Sanity-only surface,
- * which the page labels.
+ * Authenticated read-only directory.
+ *
+ * The directory and its capabilities come from the native entity store, read
+ * directly when `QUICKSILVER_READ_SOURCE=native-local` or through the host's
+ * `GET /entity` and `GET /capability` when it is `native`. There is no Sanity
+ * adapter: naming `sanity` refuses. Entity writes go to the same native store
+ * (the host's `POST /entity` and `PUT /entity/:id`, and
+ * `lib/native-entity-store.ts`); this route never writes and never reaches
+ * Sanity.
  */
 export async function GET(request: Request) {
   const caller = await guardWebRoute(request, 'entities')
