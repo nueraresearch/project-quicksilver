@@ -297,6 +297,13 @@ the planner's actor read see one entity store.
 
 ## Implemented: decision writes
 
+There is one decision store: the native tenant repository described in
+[native store migrations](native-store-migrations.md#decision-domain). Planning,
+approval, execution, observation, resume, audit and rollback all write through
+it, and none of those modules imports the Sanity client or carries a GROQ query.
+Naming a Sanity decision source no longer selects an adapter; the shared source
+flags were removed with the adapters they chose.
+
 A decision moves through `proposed → approved → executed`, with `rejected`,
 `rollback-proposed → rolled-back` and `resumed` as the alternatives. The host
 exposes one route per move — `POST /api/decisions/:id/reject`, `/execute`,

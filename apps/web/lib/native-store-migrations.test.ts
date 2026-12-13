@@ -37,6 +37,7 @@ const catalogStore = await import('./agent-catalog-store.ts')
 const evaluationStore = await import('./evaluation-store.ts')
 const telemetryStore = await import('./telemetry-store.ts')
 const sessionStore = await import('./oidc-session-store.ts')
+const decisionStore = await import('./native-decision-store.ts')
 
 const TENANT = 'tenant-migrate'
 const ENV_KEYS = [
@@ -327,4 +328,127 @@ test('OIDC session journal: append-only kinds, a consumed transaction stays cons
     )
   })
   rmSync(path, { force: true })
+})
+
+test('decision domain: policy snapshot, approval, audit, rollback and process definition are durable native records', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qs-decision-migrate-'))
+  const env = {
+    ...process.env,
+    QUICKSILVER_NATIVE_DECISION_STORE_DIR: dir,
+    QUICKSILVER_TENANT_ID: TENANT,
+    NODE_TEST_CONTEXT: '1',
+  }
+  try {
+    const founder = decisionStore.openNativeDecisionDomain({ principalId: 'entity-founder', principalKind: 'human' }, env)
+    const definition = await decisionStore.ensureDecisionProcess(founder)
+    assert.equal(definition.fields.kind, 'decision-process')
+
+    for (const [id, kind] of [
+      ['entity-founder', 'human'],
+      ['entity-operator', 'human'],
+      ['entity-executor', 'human'],
+      ['entity-auditor', 'human'],
+    ] as const) {
+      await founder.repository.put(founder.scope, {
+        id,
+        type: 'entity',
+        fields: { kind, name: id, capabilities: ['capability-deploy'] },
+      })
+    }
+    await founder.repository.put(founder.scope, {
+      id: 'capability-deploy',
+      type: 'capability',
+      fields: {
+        name: 'Deploy a parameter change',
+        baseRiskLevel: 1,
+        reversible: true,
+        operationalImpact: 1,
+        uncertainty: 1,
+        customerFacing: false,
+        entities: ['entity-founder', 'entity-operator', 'entity-executor', 'entity-auditor'],
+      },
+    })
+    await founder.repository.put(founder.scope, {
+      id: 'policy-deploy',
+      type: 'policy',
+      fields: { name: 'Deploy policy', effect: 'allow', priority: 10, rules: { scope: 'deploy' }, capabilities: ['capability-deploy'] },
+    })
+    await founder.repository.put(founder.scope, {
+      id: 'evidence-benchmark',
+      type: 'evidence',
+      fields: { title: 'Downtime benchmark', content: { confidence: 0.95 } },
+    })
+
+    const proposed = await founder.lifecycle.propose(founder.scope, {
+      id: 'decision-migrate-1',
+      title: 'Change the controller parameter',
+      description: 'Reduce weekly downtime by changing the controller parameter.',
+      selectedAction: 'Set controller batch size to 250',
+      actorId: 'entity-founder',
+      capabilityId: 'capability-deploy',
+      policyIds: ['policy-deploy'],
+      evidenceIds: ['evidence-benchmark'],
+      riskLevel: 2,
+      requiredApproval: true,
+      policyChecks: [{ policy: 'policy-deploy', result: 'pass' }],
+      processDefinitionId: decisionStore.DECISION_LIFECYCLE_PROCESS.id,
+    })
+
+    const decisionFile = join(dir, TENANT, 'decision', 'decision-migrate-1.json')
+    const onDisk = JSON.parse(readFileSync(decisionFile, 'utf8')) as { fields: Record<string, unknown> }
+    assert.match(String(onDisk.fields.policySnapshotVersion), /^sha256:[0-9a-f]{64}$/)
+    const snapshot = onDisk.fields.policySnapshot as { revisions: Array<{ id: string }>; checks: unknown[] }
+    assert.deepEqual(snapshot.revisions.map((entry) => entry.id), ['policy-deploy'])
+    assert.equal(snapshot.checks.length, 1)
+    assert.deepEqual(onDisk.fields.process, {
+      id: decisionStore.DECISION_LIFECYCLE_PROCESS.id,
+      name: decisionStore.DECISION_LIFECYCLE_PROCESS.name,
+      version: decisionStore.DECISION_LIFECYCLE_PROCESS.version,
+    })
+    assert.equal((onDisk.fields.audit as unknown[]).length, 1)
+    assert.equal(onDisk.fields.status, 'proposed')
+
+    const approver = decisionStore.openNativeDecisionDomain({ principalId: 'entity-operator', principalKind: 'human' }, env)
+    const approved = await decisionStore.applyNativeDecisionAction(approver, {
+      decisionId: 'decision-migrate-1',
+      action: 'approve',
+      comment: 'Reviewed the deploy plan.',
+      expectedActionFingerprint: decisionStore.expectedActionFingerprint(proposed)!,
+    })
+    assert.equal(approved.fields.status, 'approved')
+    const approvedOnDisk = JSON.parse(readFileSync(decisionFile, 'utf8')) as { fields: Record<string, unknown> }
+    const approval = approvedOnDisk.fields.approvalRecord as Record<string, unknown>
+    assert.equal(approval.supervisorId, 'entity-operator')
+    assert.match(String(approval.actionFingerprint), /^sha256:[0-9a-f]{64}$/)
+
+    const executor = decisionStore.openNativeDecisionDomain({ principalId: 'entity-executor', principalKind: 'human' }, env)
+    const executed = await decisionStore.executeNativeDecision(executor, 'decision-migrate-1')
+    assert.equal(executed.fields.status, 'executed')
+    const executedOnDisk = JSON.parse(readFileSync(decisionFile, 'utf8')) as { fields: Record<string, unknown> }
+    assert.equal((executedOnDisk.fields.executionAudit as Record<string, unknown>).executorId, 'entity-executor')
+
+    const auditor = decisionStore.openNativeDecisionDomain({ principalId: 'entity-auditor', principalKind: 'human' }, env)
+    await decisionStore.observeNativeDecision(auditor, 'decision-migrate-1', { deviation: true, note: 'The metric moved against the change.' })
+    const rollback = await decisionStore.rollbackNativeDecision(auditor, 'decision-migrate-1', 'Roll back the parameter change.')
+    assert.equal(rollback.fields.status, 'proposed')
+    assert.equal(existsSync(join(dir, TENANT, 'decision', `${rollback.id}.json`)), true)
+    const parentOnDisk = JSON.parse(readFileSync(decisionFile, 'utf8')) as { fields: Record<string, unknown> }
+    assert.equal(parentOnDisk.fields.status, 'rollback-proposed')
+    assert.ok((parentOnDisk.fields.audit as unknown[]).length >= 4)
+
+    const processFile = join(dir, TENANT, 'workflow', 'process-decision-lifecycle.json')
+    const processOnDisk = JSON.parse(readFileSync(processFile, 'utf8')) as { fields: Record<string, unknown> }
+    assert.equal(processOnDisk.fields.kind, 'decision-process')
+    assert.equal(processOnDisk.fields.version, 1)
+
+    // Reopen: a new domain over the same directory sees the same decision, snapshot and audit.
+    const reopened = decisionStore.openNativeDecisionDomain({ principalId: 'entity-founder', principalKind: 'human' }, env)
+    const stored = await reopened.repository.get(reopened.scope, 'decision', 'decision-migrate-1')
+    assert.equal(stored?.fields.status, 'rollback-proposed')
+    const storedAudit = stored?.fields.audit as Array<{ event: string }>
+    assert.ok(storedAudit.some((entry) => entry.event === 'approved'))
+    assert.ok(storedAudit.some((entry) => entry.event === 'executed'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

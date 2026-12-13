@@ -13,7 +13,7 @@ import { after, test } from 'node:test'
 
 import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
 import { openNativeDecisionDomain } from './native-decision-store.ts'
-import { persistNativePlanDecision, planStorageSource, resolveNativePlanAction } from './native-plan.ts'
+import { persistNativePlanDecision, resolveNativePlanAction } from './native-plan.ts'
 
 const TENANT = 'tenant-native-plan'
 const roots: string[] = []
@@ -117,13 +117,11 @@ test('a planned decision is stored natively with a policy snapshot and audit ent
   assert.equal(await repository.get({ tenantId: 'other-tenant', principalId: 'someone' }, 'decision', 'decision-plan-test-1'), undefined)
 })
 
-test('Sanity is named only by an explicit source flag', () => {
-  assert.equal(planStorageSource({}), 'native')
-  assert.equal(planStorageSource({ QUICKSILVER_DECISION_SOURCE: 'sanity' }), 'sanity')
-  assert.equal(planStorageSource({ QUICKSILVER_PLAN_SOURCE: 'sanity' }), 'sanity')
-  assert.equal(planStorageSource({ QUICKSILVER_READ_SOURCE: 'sanity' }), 'sanity')
-  const source = readFileSync(new URL('./native-plan.ts', import.meta.url), 'utf8')
-  for (const forbidden of ['@sanity/client', 'getSanityClient', 'client.fetch(', '*[_type']) {
-    assert.equal(source.includes(forbidden), false, `native-plan still references ${forbidden}`)
+test('the plan and decision stores hold no Sanity client or query', () => {
+  for (const file of ['native-plan.ts', 'native-decision-store.ts']) {
+    const source = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8')
+    for (const forbidden of ['@sanity/client', 'getSanityClient', 'client.fetch(', '*[_type']) {
+      assert.equal(source.includes(forbidden), false, `${file} still references ${forbidden}`)
+    }
   }
 })

@@ -18,7 +18,7 @@ import { NextResponse } from 'next/server'
 import { errorCode } from '@/lib/api-errors'
 import { authorizeDecisionRoute } from '@/lib/nqc-approval'
 import { takeWebRateLimit } from '@/lib/route-guard'
-import { decisionStorageSource, observeNativeDecision, openNativeDecisionDomain } from '@/lib/native-decision-store'
+import { observeNativeDecision, openNativeDecisionDomain } from '@/lib/native-decision-store'
 import { nativeDecisionRefusal } from '@/lib/native-decision-http'
 
 export const runtime = 'nodejs'
@@ -54,13 +54,6 @@ export async function POST(
   }
   if (body.deviation !== undefined && typeof body.deviation !== 'boolean') {
     return NextResponse.json({ error: 'deviation must be a boolean when given.', code: 'invalid-request' }, { status: 400 })
-  }
-
-  if (decisionStorageSource() !== 'native') {
-    return NextResponse.json(
-      { error: 'Observation is served by the native decision store; the Sanity decision source has no observe adapter.', code: 'conflict' },
-      { status: 501, headers: { 'cache-control': 'no-store' } },
-    )
   }
 
   const domain = openNativeDecisionDomain({ principalId: caller.principalId, tenantId: caller.tenantId, principalKind: 'human' })

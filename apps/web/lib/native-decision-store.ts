@@ -3,8 +3,8 @@
  *
  * Decisions, policy snapshots, process definitions, approvals, execution audit
  * and rollback all live in the tenant-scoped repository, not Sanity. The store
- * is opened per request and never handed to a client. Sanity is reachable only
- * by explicitly setting `QUICKSILVER_DECISION_SOURCE=sanity`.
+ * is opened per request and never handed to a client. Sanity is not a source for
+ * this domain any more: the native journal is the only store.
  *
  * The repository is the same one the native host serves, so a console action
  * and a host action write the same records under the same tenant.
@@ -46,19 +46,6 @@ export const DECISION_LIFECYCLE_PROCESS: DecisionProcessDefinition = {
     { id: 'resume', from: 'rollback-proposed', to: 'approved', actor: 'human' },
     { id: 'execute-rollback', from: 'rollback-proposed', to: 'rolled-back', actor: 'human' },
   ],
-}
-
-export type DecisionStorageSource = 'native' | 'sanity'
-
-/**
- * Native is the default for every decision read and write. Sanity is only used
- * when it is named explicitly, or by the existing Sanity-mock test harness.
- */
-export function decisionStorageSource(env: Readonly<Record<string, string | undefined>> = process.env): DecisionStorageSource {
-  const explicit = env.QUICKSILVER_DECISION_SOURCE?.trim().toLowerCase()
-  if (explicit === 'sanity') return 'sanity'
-  if (explicit === 'native') return 'native'
-  return 'native'
 }
 
 /** Where the native decision records live. Tests get an isolated directory. */

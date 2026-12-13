@@ -5,20 +5,17 @@
  *
  * Flow:
  *   1. Plan via @quicksilver/agent → candidateActions (ProposedAction-shaped)
- *   2. Resolve each referenced entity/capability/policy/evidence via Sanity
+ *   2. Resolve each referenced entity/capability/policy/evidence from the tenant's native records
  *   3. Convert to kernel types
  *   4. Run Quicksilver Engine evaluation and NQC Kernel governance on each
  *      candidate. The deterministic kernel is the only authority.
  *   5. Run reviewProposedAction() as an independent second opinion — ADVISORY
  *      ONLY, never changes the kernel's outcome (see packages/agent/src/reviewer.ts)
- *   6. Persist one `decision` document per authorized/rejected candidate
- *      (status `awaiting-approval`, or `rejected` on a kernel hard block),
- *      including the reviewer's notes.
- *      With QUICKSILVER_PROCESS_ENGINE=on, the initial status instead comes
- *      from the Decision Lifecycle process definition in Sanity: the kernel
- *      takes the first automatic transition out of `proposed` whose guard
- *      holds against the kernel's own result (kernel-reject, auto-approve,
- *      or route-to-human) and records it in processHistory.
+ *   6. Store one decision per authorized/rejected candidate through the native
+ *      Decision Lifecycle (status `awaiting-approval`, or `rejected` on a
+ *      kernel hard block), including the reviewer's notes. The lifecycle
+ *      records the policy snapshot, the process definition version and an
+ *      audit entry with every decision.
  *   7. Return plan + kernel decisions + reviewer notes, each with its `decisionDocId`
  *
  * Progress: with `Accept: application/x-ndjson` the same work is streamed as
@@ -37,7 +34,7 @@
  *         why: DecisionWhy | null,            // risk arithmetic, guards, policy revision, what would change the answer
  *         escalationReasons: string[],        // evaluator reasons that tightened an allow into human review
  *         review: ReviewResult | null,        // independent reviewer's notes; advisory only, null if not resolved
- *         decisionDocId: string | null,       // Sanity _id of the persisted decision; null if not persisted
+ *         decisionDocId: string | null,       // native record id of the persisted decision; null if not persisted
  *         resolvedReferences: {
  *           actor: { id, name, entityType },
  *           capability: { id, name, riskLevel },
@@ -53,7 +50,6 @@
 import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { safeErrorName } from '@/lib/safe-log'
-import { getSanityClient } from '@/lib/sanity-client'
 import { z } from 'zod'
 import { decisionActionFingerprint, policySnapshotVersion } from '@/lib/nqc-approval'
 import { guardWebRoute } from '@/lib/route-guard'
@@ -71,119 +67,31 @@ import {
 import {
   applyUpstreamEscalation,
   evaluateAndAuthorize,
-  nextAutomaticTransition,
-  CAPABILITIES_QUERY,
-  POLICIES_QUERY,
-  capabilityFromSanity,
-  policyFromSanity,
-  policyScopesToFetch,
   snapshotPolicyIds,
   explainWhy,
   type AuthorizeArgs,
   type AuthorizeResult,
   type DecisionWhy,
-  type Facts,
   type CapabilityRef,
   type EntityRef,
-  type EvidenceRef,
-  type PolicyRef,
   type ProposedAction,
   type RiskLevel,
   type EvaluationResult,
-  type SanityCapabilityDocument,
-  type SanityPolicyDocument,
 } from '@quicksilver/kernel'
 import { estimateModelCostUsd } from '@quicksilver/agent'
 import { persistTraceSpans } from '@/lib/telemetry-store'
 import { openNativeDecisionDomain } from '@/lib/native-decision-store'
-import { nativeEntityActor } from '@/lib/native-entity-store'
-import { persistNativePlanDecision, planStorageSource, resolveNativePlanAction } from '@/lib/native-plan'
+import { persistNativePlanDecision, resolveNativePlanAction, type NativeResolvedAction } from '@/lib/native-plan'
 import type { TraceSpanInput } from '@/lib/telemetry'
-import {
-  KERNEL_ACTOR,
-  loadDecisionLifecycle,
-  processStatus,
-  processView,
-  transitionFields,
-} from '@/lib/process-engine'
 
-// ── Resolution: planner IDs → kernel refs ──────────────────────────────────
-
-type Resolved = {
-  actor: EntityRef | null
-  capability: CapabilityRef | null
-  /** The whole capability graph (M7): conflicts and requirements need more than the one capability. */
-  capabilities: CapabilityRef[]
-  policies: PolicyRef[]
-  /** Revisions of every fetched policy; the snapshot is taken over those the decision's rows name. */
-  policyRevisions: Array<{ id: string; revision: string }>
-  evidence: EvidenceRef[]
-}
-
-async function resolveAction(
-  client: ReturnType<typeof getSanityClient>,
-  action: ProposedAction,
-  requestedBy: string,
-): Promise<Resolved> {
-  // NOTE on the GROQ: reference arrays are read with `arr[]._ref` (the raw
-  // reference keys), NOT `arr[]->._ref` — dereferencing returns the target
-  // document, which has no `_ref`, so that yields `[null]`. The queries live
-  // in @quicksilver/kernel (model-document.ts) and are all parameterized.
-  //
-  // All capabilities are fetched, not just the action's: conflicts may be
-  // declared only on the other capability, and the actor's other grants count
-  // for conflicts. Company models are small, so one query cannot under-fetch.
-  // The actor is read from the native entity store, the only entity source: the
-  // Sanity adapter no longer queries an `entity` document.
-  const [actorRecord, capabilityDocs, evidenceDocs] = await Promise.all([
-    nativeEntityActor({ principalId: requestedBy }, action.actorId),
-    client.fetch<SanityCapabilityDocument[]>(CAPABILITIES_QUERY),
-    client.fetch<Array<{ _id: string; title: string; confidence: number }>>(
-      `*[_type == "evidence" && _id in $ids]{ _id, title, confidence }`,
-      { ids: action.evidenceIds },
-    ),
-  ])
-
-  const capabilities = (capabilityDocs ?? []).map(capabilityFromSanity)
-  const capability = capabilities.find((c) => c.id === action.capabilityId) ?? null
-
-  // Cited policies PLUS every policy in the capability's effective scopes (own
-  // and inherited) or an ancestor scope of one, every policy naming the actor,
-  // and their lineage siblings: the kernel decides what governs, not the planner.
-  const policyDocs = await client.fetch<SanityPolicyDocument[]>(POLICIES_QUERY, {
-    ids: action.applicablePolicyIds,
-    scopes: capability ? policyScopesToFetch(capability.id, capabilities) : [],
-    actorId: action.actorId,
-  })
-
-  const actor: EntityRef | null = actorRecord === null
-    ? null
-    : {
-        id: actorRecord.id,
-        name: actorRecord.name,
-        entityType: actorRecord.entityType as EntityRef['entityType'],
-        capabilityIds: actorRecord.capabilityIds,
-      }
-  const policies: PolicyRef[] = policyDocs.map(policyFromSanity)
-
-  const evidence: EvidenceRef[] = evidenceDocs.map((e) => ({
-    id: e._id,
-    title: e.title,
-    confidence: e.confidence,
-  }))
-
-  const policyRevisions = policyDocs.map((policy) => ({ id: policy._id, revision: policy._rev }))
-  return { actor, capability, capabilities, policies, policyRevisions, evidence }
-}
-
-// ── Persistence: kernel result → `decision` document ───────────────────────
+// ── Persistence: kernel result → native decision record ────────────────────
 
 const ref = (id: string) => ({ _type: 'reference' as const, _ref: id, _key: id })
 
 /**
- * Build the auditable decision record (schema: apps/studio/schemas/decision.ts).
- * Only references documents that were actually resolved from Sanity — a planner-
- * invented ID must never become a dangling strong reference.
+ * Build the auditable decision record. Only records that were actually resolved
+ * from the tenant are referenced — a planner-invented id must never become a
+ * dangling strong reference.
  */
 function buildDecisionDoc(args: {
   id: string
@@ -191,7 +99,7 @@ function buildDecisionDoc(args: {
   constraints: string[]
   reasoning: string
   action: ProposedAction
-  refs: Resolved & { actor: EntityRef; capability: CapabilityRef }
+  refs: NativeResolvedAction & { actor: EntityRef; capability: CapabilityRef }
   decision: AuthorizeResult
   evaluation: EvaluationResult
   safetyDecision: 'ALLOW' | 'BLOCK' | 'ESCALATE'
@@ -319,13 +227,6 @@ export async function POST(req: Request) {
       { status: 500 },
     )
   }
-  if (planStorageSource() === 'sanity' && !process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {
-    return NextResponse.json(
-      apiErrorBody('Sanity project ID not configured.', 500),
-      { status: 500 },
-    )
-  }
-
   if (!(req.headers.get('accept') ?? '').toLowerCase().includes(PLAN_NDJSON)) {
     const outcome = await executePlan({ objective, requester, signal: req.signal }, () => {})
     return NextResponse.json(outcome.body, { status: outcome.status })
@@ -371,11 +272,7 @@ async function executePlan(
     emit(name, status, detail)
   }
   try {
-    const storage = planStorageSource()
-    const client = storage === 'sanity' ? getSanityClient('write') : undefined
-    const domain = storage === 'native'
-      ? openNativeDecisionDomain({ principalId: requester.principalId, principalKind: requester.principalKind })
-      : undefined
+    const domain = openNativeDecisionDomain({ principalId: requester.principalId, principalKind: requester.principalKind })
     // The planner runs on the standard agent contract, so its output is evaluated
     // by the Quicksilver Engine before any candidate action reaches the kernel.
     step('planner', 'started')
@@ -411,9 +308,7 @@ async function executePlan(
     }
     const results = await Promise.all(
       plan.candidateActions.map(async (action, i) => {
-        const refs = storage === 'native'
-          ? await resolveNativePlanAction(domain!, action as ProposedAction)
-          : await resolveAction(client!, action as ProposedAction, requester.principalId)
+        const refs = await resolveNativePlanAction(domain, action as ProposedAction)
         let decision: AuthorizeResult | null = null
         let evaluation: EvaluationResult | null = null
         let safetyDecision: 'ALLOW' | 'BLOCK' | 'ESCALATE' | null = null
@@ -545,53 +440,28 @@ async function executePlan(
     // execute-autonomously are auto-approved here, with no human click.
     const hasDocs = results.some((r) => r.doc)
     if (hasDocs) step('saved', 'started')
-    const lifecycle = client === undefined ? { kind: 'off' as const } : await loadDecisionLifecycle(client)
     const processByDoc = new Map<string, unknown>()
     for (const r of results) {
       if (!r.doc || !r.decision) continue
-      const facts: Facts = {
-        'decision.kind': 'plan',
-        'kernel.recommendation': r.decision.recommendation,
-        'kernel.authorized': r.decision.authorized,
-        'kernel.riskLevel': r.decision.riskLevel,
-        'kernel.requiresApproval': r.decision.requiresApproval,
-      }
       const doc = r.doc as Record<string, unknown>
       doc.kind = 'plan'
-      // Store the kernel's verdict so a decision held in `proposed` (e.g. while
-      // the definition was invalid) can resume later from the same facts.
+      // Store the kernel's verdict so a decision held in `proposed` can resume
+      // later from the same facts.
       doc.kernelRecommendation = r.decision.recommendation
       doc.kernelAuthorized = r.decision.authorized
-      if (lifecycle.kind === 'ready') {
-        const step = nextAutomaticTransition(lifecycle.definition, lifecycle.definition.initialState, facts)
-        if (step) {
-          const f = transitionFields(lifecycle.definition, step, KERNEL_ACTOR, now)
-          doc.status = f.status
-          doc.process = f.process
-          doc.processHistory = [f.historyEntry]
-          processByDoc.set(r.doc._id, processView(lifecycle.definition, f.status, facts, step.transition?.id))
-        } else {
-          // No automatic route matched: the decision waits in the initial state.
-          doc.status = lifecycle.definition.initialState
-          processByDoc.set(r.doc._id, processView(lifecycle.definition, lifecycle.definition.initialState, facts))
-        }
-      } else if (lifecycle.kind === 'invalid') {
-        // Fail closed: an invalid process definition moves nothing.
-        doc.status = 'proposed'
-        processByDoc.set(r.doc._id, processStatus(lifecycle))
-      } else {
-        processByDoc.set(r.doc._id, processStatus(lifecycle))
-      }
+      // The kernel-level process-engine flag is off; the native lifecycle owns
+      // the decision's states and records them with the decision itself.
+      processByDoc.set(r.doc._id, { engine: 'off' as const })
     }
 
     // Persist every decision atomically. Failure here is loud on purpose: without
     // a decision document the Approve → Execute → Observe loop cannot proceed.
     const docs = results.flatMap((r) => (r.doc ? [r.doc] : []))
     if (docs.length > 0) {
-      if (storage === 'native') {
+      {
         for (const r of results) {
           if (!r.doc || !r.decision || !r.refs.actor || !r.refs.capability) continue
-          const persisted = await persistNativePlanDecision(domain!, {
+          const persisted = await persistNativePlanDecision(domain, {
             id: r.doc._id,
             title: objective,
             description: plan.reasoning,
@@ -610,10 +480,6 @@ async function executePlan(
           stored.policySnapshotVersion = String(persisted.fields.policySnapshotVersion)
           stored.status = String(persisted.fields.status)
         }
-      } else {
-        const tx = client!.transaction()
-        for (const d of docs) tx.create(d)
-        await tx.commit()
       }
       step('saved', 'done', `${docs.length} ${docs.length === 1 ? 'decision' : 'decisions'}`)
     } else if (total > 0) {
