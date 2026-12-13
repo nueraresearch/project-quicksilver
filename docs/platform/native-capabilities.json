@@ -237,7 +237,7 @@
         "docs/api/openapi.json"
       ],
       "gaps": "",
-      "r1": "The native tenant-scoped host shadow store is the only shadow read/write path for the web console, host API, Onboard CLI, Operate and What-if. The legacy host file store, per-intent file log and Sanity adapter are deleted. A Sanity-selected source is refused with 503 sanity-shadow-not-native (apps/web/lib/native-shadow.test.ts), a repo-wide removal test fails if a file or Sanity shadow writer reappears, and no refused request can fall back to a legacy store."
+      "r1": "The native tenant-scoped host shadow store is the only shadow read/write path for the web console, host API, Onboard CLI, Operate and What-if. The legacy host file store, per-intent file log and Sanity adapter are deleted. A Sanity-selected source is refused with 503 sanity-shadow-not-native (apps/web/lib/native-shadow.test.ts), a repo-wide removal test fails if a file or Sanity shadow writer reappears, and no refused request can fall back to a legacy store. The shadow rows are on the store contract in native-store-migrations.test.ts: the `qs_shadow_recommendations` and `qs_shadow_overlays` shape under the tenant, reopen, a replayed create refused with the snapshot byte-identical, a stale overlay revision, a source field and an outcome before a verdict refused, the 100-row newest-first page, and another tenant reading nothing."
     },
     {
       "id": "content.seed-fixtures",
