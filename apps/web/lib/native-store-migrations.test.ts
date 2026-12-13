@@ -29,6 +29,7 @@ import type { WorkflowPublicationFault as WorkflowPublicationFaultType } from '.
 import type { AgentCatalogFault as AgentCatalogFaultType } from './agent-catalog-contract.ts'
 import type { AgentManifest } from '@quicksilver/kernel'
 import type { PendingEvaluation } from './evaluation-store.ts'
+import { QuicksilverRefusal } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
 
 register('./route-test-loader.mjs', import.meta.url)
 
@@ -38,6 +39,7 @@ const evaluationStore = await import('./evaluation-store.ts')
 const telemetryStore = await import('./telemetry-store.ts')
 const sessionStore = await import('./oidc-session-store.ts')
 const decisionStore = await import('./native-decision-store.ts')
+const entityStore = await import('./native-entity-store.ts')
 
 const TENANT = 'tenant-migrate'
 const ENV_KEYS = [
@@ -448,6 +450,140 @@ test('decision domain: policy snapshot, approval, audit, rollback and process de
     const storedAudit = stored?.fields.audit as Array<{ event: string }>
     assert.ok(storedAudit.some((entry) => entry.event === 'approved'))
     assert.ok(storedAudit.some((entry) => entry.event === 'executed'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+async function entityRefuses(promise: Promise<unknown>, code: string): Promise<void> {
+  await assert.rejects(promise, (error: unknown) => error instanceof QuicksilverRefusal && error.code === code)
+}
+
+test('entity domain: identity, relations and audit are durable native records with the reader\'s shape', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qs-entity-migrate-'))
+  const env = {
+    ...process.env,
+    QUICKSILVER_NATIVE_ENTITY_STORE_DIR: dir,
+    QUICKSILVER_TENANT_ID: TENANT,
+    NODE_TEST_CONTEXT: '1',
+  }
+  try {
+    const admin = { principalId: 'entity-admin', principalKind: 'human' as const }
+    const store = entityStore.openNativeEntityDomain(admin, env)
+    await store.repository.put(store.scope, {
+      id: 'capability-deploy',
+      type: 'capability',
+      fields: { name: 'Deploy', baseRiskLevel: 2, entities: [] },
+    })
+    await store.repository.put(store.scope, {
+      id: 'department-ops',
+      type: 'department',
+      fields: { name: 'Operations' },
+    })
+    await entityStore.createNativeEntity(store, 'entity-supervisor', {
+      name: 'Rui Costa',
+      entityType: 'human',
+      capabilities: [],
+      departmentId: 'department-ops',
+    })
+    await entityStore.createNativeEntity(store, 'entity-ana', {
+      name: 'Ana Silva',
+      entityType: 'human',
+      capabilities: ['capability-deploy'],
+      departmentId: 'department-ops',
+      reportsToId: 'entity-supervisor',
+      availability: 'business hours',
+      riskProfile: 2,
+    })
+
+    // The on-disk record is a native row, keyed by id under the tenant, with the
+    // field names the directory reads and no Sanity document markers.
+    const file = join(dir, TENANT, 'entity', 'entity-ana.json')
+    const onDisk = JSON.parse(readFileSync(file, 'utf8')) as { id: string; type: string; fields: Record<string, unknown> }
+    assert.equal(onDisk.id, 'entity-ana')
+    assert.equal(onDisk.type, 'entity')
+    assert.equal(onDisk.fields.name, 'Ana Silva')
+    assert.equal(onDisk.fields.kind, 'human')
+    assert.deepEqual(onDisk.fields.capabilities, ['capability-deploy'])
+    assert.deepEqual(onDisk.fields.departments, ['department-ops'])
+    assert.equal(onDisk.fields.reportsTo, 'entity-supervisor')
+    assert.equal(onDisk.fields.availability, 'business hours')
+    assert.equal(onDisk.fields.riskProfile, 2)
+    assert.equal('department' in onDisk.fields, false, 'the write keeps one department shape')
+    assert.deepEqual(
+      (onDisk.fields.audit as Array<{ event: string; actorId: string; status: string }>).map((entry) => [entry.event, entry.actorId, entry.status]),
+      [['entity-created', 'entity-admin', 'active']],
+    )
+    for (const marker of ['_id', '_type', '_rev']) assert.equal(marker in onDisk, false, `${marker} is not written`)
+
+    // Reopen: a new domain over the same directory resolves the same row, its
+    // department and capability names, and the planner's actor shape.
+    const reopened = entityStore.openNativeEntityDomain(admin, env)
+    const directory = await entityStore.nativeEntityDirectory(reopened)
+    assert.equal(directory.source, 'native')
+    assert.equal(directory.total, 2)
+    assert.equal(directory.truncated, false)
+    const ana = directory.entities.find((entry) => entry.id === 'entity-ana')
+    assert.deepEqual(ana, {
+      id: 'entity-ana',
+      name: 'Ana Silva',
+      entityType: 'human',
+      availability: 'business hours',
+      riskProfile: 2,
+      costProfile: null,
+      department: 'Operations',
+      reportsTo: { id: 'entity-supervisor', name: 'Rui Costa' },
+      capabilities: [{ id: 'capability-deploy', name: 'Deploy' }],
+    })
+    assert.equal((await entityStore.getNativeEntity(reopened, 'entity-ana'))?.reportsTo?.name, 'Rui Costa')
+    assert.equal(await entityStore.nativeEntityKind(admin, 'entity-ana', env), 'human')
+    assert.deepEqual(await entityStore.nativeEntityActor(admin, 'entity-ana', env), {
+      id: 'entity-ana',
+      name: 'Ana Silva',
+      entityType: 'human',
+      capabilityIds: ['capability-deploy'],
+    })
+
+    // A replayed create is refused and leaves the stored file byte-identical.
+    const before = readFileSync(file, 'utf8')
+    await entityRefuses(
+      entityStore.createNativeEntity(reopened, 'entity-ana', { name: 'Ana Silva', entityType: 'human' }),
+      'conflict',
+    )
+    assert.equal(readFileSync(file, 'utf8'), before)
+
+    // An update is one record with one appended audit entry, not a second row.
+    const updated = await entityStore.updateNativeEntity(reopened, 'entity-ana', {
+      name: 'Ana Silva',
+      entityType: 'agent',
+      capabilities: ['capability-deploy'],
+      riskProfile: 3,
+    })
+    assert.deepEqual(
+      (updated.fields.audit as Array<{ event: string }>).map((entry) => entry.event),
+      ['entity-created', 'entity-updated'],
+    )
+    assert.equal(await entityStore.nativeEntityKind(admin, 'entity-ana', env), 'agent')
+
+    // A dangling relation is refused before anything is written.
+    await entityRefuses(
+      entityStore.createNativeEntity(reopened, 'entity-ghost', { name: 'Ghost', entityType: 'human', capabilities: ['capability-missing'] }),
+      'unknown-record',
+    )
+    assert.equal(existsSync(join(dir, TENANT, 'entity', 'entity-ghost.json')), false)
+
+    // The tenant is the upper directory: another tenant sees nothing and cannot
+    // address the row by id.
+    const other = entityStore.openNativeEntityDomain(
+      { principalId: 'entity-other', principalKind: 'human' },
+      { ...env, QUICKSILVER_TENANT_ID: 'tenant-other' },
+    )
+    assert.equal((await entityStore.nativeEntityDirectory(other)).total, 0)
+    await entityRefuses(entityStore.getNativeEntity(other, 'entity-ana'), 'tenant-mismatch')
+    await entityRefuses(
+      entityStore.updateNativeEntity(other, 'entity-ana', { name: 'Stolen', entityType: 'human' }),
+      'unknown-record',
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

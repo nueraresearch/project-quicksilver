@@ -1,7 +1,7 @@
 # Native store migrations
 
-The five stores that replaced their Sanity slices, what each writes, and how a
-replay is supposed to behave. `apps/web/lib/native-store-migrations.test.ts`
+The five journal stores, plus the decision and entity domains that replaced
+their Sanity slices, what each writes, and how a replay is supposed to behave. `apps/web/lib/native-store-migrations.test.ts`
 checks this table against the real files; it is registered in `npm run
 seed:test`, so `npm run verify` runs it.
 
@@ -31,6 +31,17 @@ No decision-domain module imports the Sanity client or carries a GROQ query:
 strings by `native-plan.test.ts` and `clean-install-surfaces.test.ts`, and
 `sanity-boundary.test.ts` fails if any of them is added back to the allowlist.
 
+## Entity domain
+
+| Record | Type directory | Holds | Replay rule |
+|---|---|---|---|
+| Entity | `entity/` | `name`, `kind`, capabilities, departments, `reportsTo`, permissions, constraints, availability, risk and cost profiles, and an append-only `audit` of `entity-created` / `entity-updated` with the acting principal | the id is the key: a second create is a 409 and leaves the file unchanged, an update rewrites one record and appends one audit entry |
+| Capability, department, policy | `capability/`, `department/`, `policy/` | the names and relations the directory resolves for a row and the planner resolves for an actor | ordinary record writes; a malformed or dangling relation is refused before anything is stored |
+
+The store root is `QUICKSILVER_NATIVE_ENTITY_STORE_DIR`, else `QUICKSILVER_NATIVE_DECISION_STORE_DIR`, else `QUICKSILVER_NATIVE_DATA_DIR`. Decisions and entities share one tenant root on purpose: a decision references an entity the directory must see. The reader is `apps/web/lib/native-entity-store.ts` over `quicksilver/engine/entityDirectory.ts`.
+
+No entity module imports the Sanity client or carries a GROQ query. `company-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `company-data.test.ts` fails if the route, the store, the engine or the page grows a Sanity import, a `client.fetch`, a `*[_type` query or a `sanity` source label back.
+
 ## What the contract test holds
 
 For every store the test configures only the environment, never a client or a
@@ -45,8 +56,9 @@ writer, then:
 5. applies the replay rule from the table, including that a refused call writes
    nothing.
 
-Tenant isolation is asserted where the store implements it: the agent catalog
-and trace spans return nothing for another tenant.
+Tenant isolation is asserted where the store implements it: the agent catalog,
+trace spans, decisions and entities return nothing for another tenant, and a
+cross-tenant id is refused instead of silently reading as missing.
 
 ## Not covered here
 
@@ -57,3 +69,6 @@ and trace spans return nothing for another tenant.
 - Multi-process writers. The id-keyed stores rewrite the whole file under a
   rename, which is crash-safe but assumes one writer, as the matrix rows for
   those stores already say.
+- Studio smoke and MCP verification tooling still sample Sanity entity
+  documents. That is the Studio/seeding block, not the served directory; the
+  entity runtime is native and `company-data.test.ts` keeps it so.
