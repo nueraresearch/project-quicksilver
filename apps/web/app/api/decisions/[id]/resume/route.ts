@@ -22,7 +22,6 @@ import { authorizeDecisionRoute } from '@/lib/nqc-approval'
 import { takeWebRateLimit } from '@/lib/route-guard'
 import {
   DECISION_LIFECYCLE_PROCESS,
-  decisionStorageSource,
   openNativeDecisionDomain,
   resumeNativeDecision,
 } from '@/lib/native-decision-store'
@@ -39,13 +38,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (!caller.ok) return NextResponse.json({ error: caller.reason, code: errorCode(caller.status) }, { status: caller.status })
   const limited = takeWebRateLimit('write', caller.principalId)
   if (limited) return NextResponse.json(limited.body, { status: limited.status, headers: limited.headers })
-
-  if (decisionStorageSource() !== 'native') {
-    return NextResponse.json(
-      { error: 'Resume is served by the native decision store; the Sanity decision source has no resume adapter.', code: 'conflict' },
-      { status: 501, headers: { 'cache-control': 'no-store' } },
-    )
-  }
 
   const domain = openNativeDecisionDomain({ principalId: caller.principalId, tenantId: caller.tenantId, principalKind: 'human' })
   try {

@@ -3,9 +3,8 @@
  *
  * Resolution and persistence use the tenant repository the host and the
  * console already read. No Sanity client, GROQ or write token is imported
- * here. Sanity remains available only when the rest of the migrated surface
- * names it explicitly (`QUICKSILVER_PLAN_SOURCE=sanity`,
- * `QUICKSILVER_DECISION_SOURCE=sanity` or `QUICKSILVER_READ_SOURCE=sanity`).
+ * here, and there is no source flag: the native tenant records are the only
+ * source for a plan's actor, capability, policy, evidence and decision.
  */
 import type {
   CapabilityRef,
@@ -17,18 +16,7 @@ import type {
 } from '@quicksilver/kernel'
 import type { OntologyRecord } from '@quicksilver/strapi-plugin-quicksilver/utils/types.ts'
 
-import { decisionStorageSource, ensureDecisionProcess, type NativeDecisionDomain } from './native-decision-store.ts'
-
-export type PlanStorageSource = 'native' | 'sanity'
-
-/** Native is the default. Sanity is used only when it is named explicitly. */
-export function planStorageSource(env: Readonly<Record<string, string | undefined>> = process.env): PlanStorageSource {
-  const explicit = env.QUICKSILVER_PLAN_SOURCE?.trim().toLowerCase()
-  if (explicit === 'sanity') return 'sanity'
-  if (explicit === 'native') return 'native'
-  if (env.QUICKSILVER_READ_SOURCE?.trim().toLowerCase() === 'sanity') return 'sanity'
-  return decisionStorageSource(env)
-}
+import { ensureDecisionProcess, type NativeDecisionDomain } from './native-decision-store.ts'
 
 type Row = Record<string, unknown>
 

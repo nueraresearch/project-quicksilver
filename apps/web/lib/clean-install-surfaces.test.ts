@@ -1,13 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { register as registerLoader } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { LOCAL_SESSION_COOKIE, startLocalSession } from './local-identity.ts'
 import { resolveAgentCatalogStorePath } from './agent-catalog-store.ts'
-import { decisionStorageSource } from './native-decision-store.ts'
+import { nativeDecisionStoreDir } from './native-decision-store.ts'
 import { resolveTelemetryStorePath } from './telemetry-store.ts'
 import { resolveWorkflowPublicationStorePath } from './workflow-publication-store.ts'
 import { resolveLocalIdentityPath } from './local-identity.ts'
@@ -122,10 +122,14 @@ test('a model-backed route refuses with one typed error that names the missing p
   }
 })
 
-test('the retired Sanity mock flag does not select a Sanity store', () => {
-  assert.equal(decisionStorageSource({ QS_SANITY_MOCK: '1' }), 'native')
-  assert.equal(decisionStorageSource({ QS_SANITY_MOCK: '1', QUICKSILVER_DECISION_SOURCE: 'sanity' }), 'sanity')
-  assert.equal(decisionStorageSource({}), 'native')
+test('the retired Sanity mock flag does not select a Sanity store, and the decision domain has no Sanity path', () => {
+  assert.equal(nativeDecisionStoreDir({ QS_SANITY_MOCK: '1', QUICKSILVER_DECISION_SOURCE: 'sanity' }), nativeDecisionStoreDir({}))
+  for (const file of ['native-decision-store.ts', 'native-plan.ts']) {
+    const source = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8')
+    for (const forbidden of ['@sanity/client', 'getSanityClient', 'client.fetch(', '*[_type']) {
+      assert.equal(source.includes(forbidden), false, `${file} still references ${forbidden}`)
+    }
+  }
 })
 
 test('no store path needs an OIDC, Sanity or model variable to resolve', () => {

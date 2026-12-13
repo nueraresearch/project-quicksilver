@@ -1,5 +1,4 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import type { SanityClient } from '@sanity/client'
 import { AccessController, PERMISSIONS, type Permission, type PrincipalKind } from '@quicksilver/kernel'
 import { localOwnerId } from './local-identity.ts'
 import { validatePrincipal, type Principal } from '@quicksilver/kernel/identity'
@@ -19,19 +18,6 @@ export function policySnapshotVersion(policies: PolicyRevision[]): string {
     .sort((left, right) => left.id.localeCompare(right.id))
     .map(({ id, revision }) => [id, revision])
   return `sha256:${createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')}`
-}
-
-export async function currentPolicySnapshotVersion(
-  client: Pick<SanityClient, 'fetch'>,
-  policyIds: string[],
-): Promise<string | null> {
-  const ids = [...new Set(policyIds)].sort()
-  const policies = await client.fetch<Array<{ _id: string; _rev: string }>>(
-    '*[_type == "policy" && _id in $ids]{ _id, _rev }',
-    { ids },
-  )
-  if (policies.length !== ids.length || policies.some((policy) => !policy._rev)) return null
-  return policySnapshotVersion(policies.map((policy) => ({ id: policy._id, revision: policy._rev })))
 }
 
 export interface DecisionActionBinding {

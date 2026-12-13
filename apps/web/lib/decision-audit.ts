@@ -1,22 +1,5 @@
 import { createHash } from 'node:crypto'
 
-/** Everything the decision page shows, in one query, so the page and the audit export cannot disagree. */
-export const DECISION_DETAIL_QUERY = `*[_type == "decision" && _id == $id][0]{
-  _id, question, selectedAction, reasoningSummary, constraints, riskLevel, requiredApproval, status, safetyDecision,
-  requestedBy, proposedBy, createdAt, executedAt, policySnapshotVersion, policyResolutions, kind, observedDeviation,
-  "actorId": candidateActions[0].actor._ref,
-  "policyIds": policyChecks[].policy._ref,
-  "approvedByName": approvedBy->name,
-  "policyChecks": policyChecks[]{ result, reason, "policyName": policy->name },
-  "evidenceTitles": evidence[]->title,
-  evaluation{ reasoningScore, hallucinationRisk, brittleness, failedToolCount, issues, corrections, modelId, evaluatedAt },
-  reviewerNotes,
-  why,
-  "processName": process.definition->name,
-  "processVersion": process.version,
-  processHistory[]{ transitionId, from, to, actorId, actorType, at }
-}`
-
 export interface DecisionAuditExport {
   schema: 'quicksilver.decision-audit/1'
   exportedAt: string
