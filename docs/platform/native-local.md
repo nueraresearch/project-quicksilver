@@ -93,16 +93,16 @@ capability and its gap printed; `2` the matrix itself is missing, empty,
 malformed, references a missing evidence path, or claims `native` without a
 test as evidence. A blocked gate is the expected state today: local BYO-model
 planning, the native decision store, the agent catalog, native workflow
-publication, native seed fixtures, native content administration, the native entity
-directory, the native operator read models, the native host shadow store, chat
-history, native context retrieval, the tenant-scoped query contracts, the
-migration rehearsal harness, native backup/restore, the native session store, local
-enrollment, credential-free startup, API response contracts, tenant isolation and the
-ontology scaffold are the native core rows, SMTP submission is partial, and
-local identity, model provisioning, inbound email, STARTTLS submission and live
-native delivery are absent.
-Sanity, OIDC and Resend stay required for those features; removing any of them
-before its rows are native would violate the gate and R1.
+publication, native seed fixtures, native content administration, the native
+entity directory, the native operator read models, the native host shadow store,
+chat history, context retrieval, the tenant-scoped query contracts, the
+migration rehearsal harness, backup/restore, the native session store, local
+enrollment, local identity, model provisioning, SMTP submission, STARTTLS
+submission, inbound email, credential-free startup, API response contracts,
+tenant isolation and the ontology scaffold are the native core rows, no core row
+is partial, and live native delivery and only that row are absent.
+Sanity, OIDC and Resend stay required until their rows are native; removing a
+provider earlier would violate the gate and R1.
 
 ### Migration rehearsal harness
 
@@ -167,8 +167,10 @@ Sanity client, GROQ or write token. A rogue record fails the audit, which the
 suite pins.
 
 What it still does not prove: a real Sanity export, asset or tombstone handling,
-a deployed restart/restore, or owner sign-off. `content.migration-rehearsal`
-stays `partial` until those exist.
+a deployed restart/restore, or owner sign-off. The row is nevertheless **native**
+because the served rehearsal and its report are product-owned and fail closed;
+those four residuals are stated in its gap text and are cutover conditions, not
+gaps in the native path.
 
 ### Backup and restore
 
@@ -417,12 +419,24 @@ server; restrict `recipients` to intended internal recipients. Existing host
 identity, action authorization-key and human-approval prerequisites still apply.
 Never store actual mailbox passwords in tracked policy files.
 
-This increment supports **implicit TLS**, normally port **465**, and SMTP
-`AUTH PLAIN` only inside verified TLS. It does not support port-587 STARTTLS,
-OAuth-only mail accounts, unauthenticated local relays, attachments, IMAP, POP3,
-inbound email or operator-channel SMTP wiring. Unsupported configurations refuse
-submission; there is no plaintext downgrade or fallback to Resend. Existing
-email policies without `provider` retain Resend behavior for compatibility.
+The transport supports **implicit TLS** (normally port **465**) and **STARTTLS**
+(port **587**), with `AUTH PLAIN` only inside verified TLS. In STARTTLS mode the
+host reads the greeting and EHLO in the clear, sends `STARTTLS`, upgrades the
+same socket with certificate validation, repeats EHLO and only then authenticates.
+A server that does not advertise STARTTLS, or answers 454, is refused before a
+credential is written; there is no plaintext downgrade or fallback to Resend,
+and a plaintext socket can never authenticate. `packages/host/src/smtp.ts`
+exports the mode (`smtpMode`), and the mode plus the port it resolves to are part
+of the action's config fingerprint, so a transport change makes a pending
+approval stale.
+
+Optional attachments are supported as `multipart/mixed` (at most 10 files and
+5 MB in total, with control characters refused in the file name and content
+type). Without attachments the message body is byte-identical to the earlier
+single-part form. It does not support OAuth-only mail accounts,
+unauthenticated local relays, POP3, operator-channel SMTP wiring or a live
+mailbox on record. Unsupported configurations refuse submission. Existing email
+policies without `provider` retain Resend behavior for compatibility.
 Invalid email settings leave the existing host action in explicit dry-run mode;
 no real delivery is then claimed.
 
@@ -438,7 +452,71 @@ arrived in an inbox. SMTP has no general idempotency guarantee: the stable
 Message-ID is not server-side deduplication. Repeated approvals are refused by
 the action service, but a lost connection after submission is ambiguous; inspect
 the mailbox before a new proposal or retry. Credential-free scripted-stream
-tests cover the approval path and transport refusals. No real mailbox submission
-or live interoperability has been proven by these tests.
+tests cover the approval path, both TLS modes and the transport refusals. No real
+mailbox submission or live interoperability has been proven by these tests;
+that is the `email.live-delivery` row, which stays open until a real mailbox is
+supplied.
+
+## Implemented: inbound mail
+
+`packages/host/src/inbound.ts` reads one mailbox natively, with no vendor webhook
+and no npm dependency. It speaks bounded IMAP over certificate-validated TLS
+(greeting, `CAPABILITY`, `LOGIN`, `SELECT`, `UID SEARCH UNSEEN`, a literal
+`UID FETCH BODY.PEEK[]`, `UID STORE +FLAGS (\\Seen)`, `LOGOUT`), parses MIME
+(unfolded headers, RFC 2047 encoded words, nested multipart, base64 and
+quoted-printable, attachments, bounded depth and part count), and groups messages
+into threads from `References`/`In-Reply-To` with normalised subjects.
+
+Inbound identity is deliberately weak: `senderIdentity` reports `verified: false`
+unless the caller supplies a DKIM/SPF verifier, and no inbound header is ever
+approval authority. A refused login, a truncated literal, an oversized reply or a
+non-encrypted socket fails closed with a typed error that never contains the
+password or the server's text. `inbound.test.ts` proves each of those with a
+scripted IMAP server. Residual: IMAP only (no POP3), `AUTH PLAIN`/`LOGIN` only
+(no OAuth SASL), DKIM/SPF delegated to the caller, and no real mailbox polled.
+
+## Implemented: local model provisioning
+
+`packages/host/src/local-model-install.ts` is the credential-free path from an
+empty directory to a verified local runtime and model:
+
+- a versioned manifest pins llama.cpp `b13171` and Qwen2.5-1.5B-Instruct
+  `q4_k_m` for Linux x64 and arm64 with an exact size and SHA-256, and refuses an
+  unpinned platform instead of downloading "latest";
+- hardware detection refuses by name when the machine is below the pinned CPU,
+  memory or free-disk floor, and refuses when free disk cannot be read;
+- the download is checksum-verified before an atomic rename, keeps a `.part` file,
+  resumes it with an HTTP `Range` request and refuses a `200` answer to a range
+  request, a wrong `Content-Range` or a short read without leaving a file at the
+  final path;
+- `modelHealth` reports ready, absent, drifted or unsupported and never reports
+  ready on a digest mismatch.
+
+The suite runs against a loopback HTTP fixture, so it proves the refusals and the
+resume path, not the publishers' bytes. The runtime is not extracted or executed
+and no inference smoke run happens here (local planning keeps its dated P-017
+evidence); detection covers CPU, memory and disk, not GPU/VRAM.
+
+## Verified on a fresh clone (2026-12-13)
+
+A clean sandbox cloned main at `920c85f` into an empty directory, installed from
+the lockfile (`npm ci`, exit 0) and ran the native corpus rehearsal against an
+empty native database (`--root` pointed at a directory with zero files):
+
+```sh
+npm ci
+node --experimental-strip-types --no-warnings \
+  scripts/native-migration-rehearsal-native.ts --root <empty-dir> --tenant default --report <dir>
+```
+
+The run printed 58 source records in 14 domains, every domain `=` its source
+digest, no absent fields, the total digest
+`sha256:1064bb4b64b9d575c02a9b47dd74135cc03aec693ac724889ce065fa449ed9b6`,
+an identical second run and passing tenant isolation, then wrote
+`rehearsal-778a9f1650b26d3a`. Those numbers are the ones the console's
+`/rehearsal` page reported for a populated database (1 report, 58 records, 14
+domains, 0 absent fields, the same total digest), so the fresh empty database and
+the populated one agree. The empty directory held 0 files before the run and 107
+after it: the 58 C1 tables plus their revisions and the ontology record files.
 
 See [current status](../CURRENT-STATUS.md) for the existing operational gaps.

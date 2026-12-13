@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "updated": "2026-12-12",
+  "version": 2,
+  "updated": "2026-12-13",
   "gate": "default-backend removal gate",
   "providers": [
     {
@@ -392,12 +392,14 @@
       "provider": "hosted-model",
       "feature": "Pinned runtime and model provisioning",
       "core": true,
-      "native": "absent",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
+        "packages/host/src/local-model-install.ts",
+        "packages/host/src/local-model-install.test.ts",
         "docs/platform/native-local.md"
       ],
-      "gaps": "No hardware detection, pinned local runtime, checksum-verified model download, interrupted-download recovery or model health surface.",
+      "gaps": "`packages/host/src/local-model-install.ts` is the whole path from an empty directory to a verified runtime and model with no provider credential on it: a versioned manifest pins llama.cpp `b13171` and Qwen2.5-1.5B-Instruct q4_k_m for Linux x64 and arm64 with an exact size and SHA-256; hardware detection refuses by name when the machine is below the pinned CPU, memory or free-disk floor (an unreadable disk probe refuses too); the download is checksum-verified before an atomic rename, keeps a `.part` file and resumes it with an HTTP `Range` request, and refuses a `200` answer to a range request, a wrong `Content-Range` or a short read without leaving a file at the final path; `modelHealth` reports ready, absent, drifted or unsupported and never reports ready on a digest mismatch. Tests run the module against a loopback HTTP fixture, so no release server is contacted: that proves the refusals and the resume path, not the publishers' bytes. Residual: the runtime tarball is not extracted or executed and there is no inference smoke run in this module (local planning has its own dated P-017 evidence); detection covers CPU, memory and disk but not GPU/VRAM; macOS and Windows have no pin and refuse rather than guess.",
       "r1": "Hosted keys stay permitted until local provisioning is implemented and evidenced."
     },
     {
@@ -418,13 +420,16 @@
       "provider": "oidc",
       "feature": "Sign-in and sessions",
       "core": true,
-      "native": "absent",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
+        "apps/web/lib/local-identity.ts",
+        "apps/web/lib/local-identity.test.ts",
+        "apps/web/lib/credential-free-startup.test.ts",
         "apps/web/lib/oidc-browser-auth.ts",
         "docs/platform/sso-setup.md"
       ],
-      "gaps": "Sign-in works through Google (P-108 covered with live evidence), but it is not product-owned; there is no local credential.",
+      "gaps": "Sign-in is product-owned: the first owner is enrolled locally from Ed25519 key material, the actor id is derived from the public key, and a local session in the native session store resolves on the status, queue and dashboard surfaces with no OIDC issuer, Sanity project or model key. `local-identity.test.ts` proves the owner is stable, the key file is owner-only, a local sign-in mints a native session and the guard resolves it, an OIDC deployment refuses local sign-in rather than offering a second way in, and deleting the key material ends its sessions; `credential-free-startup.test.ts` signs in with an empty credential set. Google OIDC remains an optional adapter. Residual: no key rotation or recovery workflow, and the live-evidence note that P-108 records for Google has no local counterpart beyond the suite above.",
       "r1": "Do not retire OIDC in the milestone that adds local identity; local identity needs its own live evidence first (R1)."
     },
     {
@@ -464,13 +469,16 @@
       "provider": "resend",
       "feature": "Outbound submission without a vendor",
       "core": true,
-      "native": "partial",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
+        "packages/host/src/smtp.ts",
+        "packages/host/src/smtp-starttls.test.ts",
+        "packages/host/src/tool-adapters.test.ts",
         "packages/qcs/src/adapters/smtp_adapter.ts",
         "deploy/actions/actions.smtp.example.json"
       ],
-      "gaps": "Implicit TLS 465 and AUTH PLAIN only; no STARTTLS, OAuth, attachments, IMAP or inbound. A successful submission means server acceptance, not inbox delivery.",
+      "gaps": "Native submission covers both secure transports with no vendor: implicit TLS (465) and STARTTLS (587) with AUTH PLAIN inside verified TLS only, plus optional `multipart/mixed` attachments (10 files, 5 MB, control characters refused). A server that does not advertise STARTTLS, or refuses it, is refused before any credential is written; there is no plaintext downgrade. The mode and the port it resolves to are part of the action's config fingerprint, so changing the transport makes a pending approval stale. `smtp-starttls.test.ts` drives both modes over scripted streams and proves the credential is only sent after TLS, the refusal without STARTTLS, and the attachment body. Residual: AUTH PLAIN only (no OAuth-only accounts), no operator-channel wiring, and a successful submission still means server acceptance, not inbox delivery — that is `email.live-delivery`.",
       "r1": "Resend stays for live delivery until native SMTP has a live mailbox submission."
     },
     {
@@ -478,12 +486,14 @@
       "provider": "resend",
       "feature": "STARTTLS submission on port 587",
       "core": true,
-      "native": "absent",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
+        "packages/host/src/smtp.ts",
+        "packages/host/src/smtp-starttls.test.ts",
         "docs/platform/native-local.md"
       ],
-      "gaps": "Port 587 STARTTLS is refused; there is no plaintext downgrade.",
+      "gaps": "Port 587 is served with STARTTLS: plain TCP for the greeting and EHLO, a `STARTTLS` command answered 220, the same socket upgraded with certificate-validated TLS, EHLO again, then authentication. A server that does not advertise STARTTLS, or answers 454, is refused before any credential exists, and `smtp-starttls.test.ts` asserts no AUTH bytes reached the wire; the implicit-TLS 465 path still works and no plaintext connection can authenticate.",
       "r1": "Keep Resend where STARTTLS is required."
     },
     {
@@ -491,12 +501,14 @@
       "provider": "resend",
       "feature": "Inbound mail, MIME and threads",
       "core": true,
-      "native": "absent",
+      "native": "native",
       "externalRequired": false,
       "evidence": [
+        "packages/host/src/inbound.ts",
+        "packages/host/src/inbound.test.ts",
         "docs/platform/native-local.md"
       ],
-      "gaps": "No IMAP/POP3 polling, MIME parsing, thread handling or inbound identity.",
+      "gaps": "Inbound mail is native with no vendor webhook: `packages/host/src/inbound.ts` polls one mailbox over certificate-validated TLS with a bounded IMAP client (greeting, CAPABILITY, LOGIN, SELECT, UID SEARCH UNSEEN, literal UID FETCH, UID STORE \\Seen, LOGOUT), parses MIME (unfolding, RFC 2047 encoded words, nested multipart, base64 and quoted-printable, attachments, depth and part bounds), and groups messages into threads from References/In-Reply-To with normalised subjects. Inbound identity is explicitly weak: `senderIdentity` reports `verified: false` unless a caller verifier supplies a DKIM/SPF result, and no inbound header is approval authority. `inbound.test.ts` runs a scripted IMAP server and proves the poll, a refused login without leaking the password, a truncated literal failing closed, a non-encrypted socket refused before any byte, the MIME cases and the thread grouping. Residual: IMAP only (no POP3), LOGIN/AUTH PLAIN only (no OAuth SASL), and DKIM/SPF verification is delegated rather than implemented. No real mailbox has been polled.",
       "r1": "Inbound email remains unsupported natively; Resend is outbound only."
     },
     {
@@ -505,12 +517,13 @@
       "feature": "A live delivered message",
       "core": true,
       "native": "absent",
-      "externalRequired": false,
+      "externalRequired": true,
       "evidence": [
         "docs/platform/parity-tests.md",
+        "packages/host/src/smtp.ts",
         "packages/qcs/src/adapters/smtp_adapter.ts"
       ],
-      "gaps": "The only live send on record is Resend (P-095); native SMTP has no live mailbox submission evidence.",
+      "gaps": "The only live send on record is Resend (P-095); the native SMTP path has no live mailbox submission. This row cannot pass from code alone: it needs a real mailbox that accepts submission and a place to receive. To close it, supply `QUICKSILVER_SMTP_USERNAME` and `QUICKSILVER_SMTP_PASSWORD` (put them in the host secret environment, never in a tracked file) and a policy file with `provider: \"smtp\"`, `smtp.host`, `smtp.port` (465 or 587), `from` and `recipients`, then approve one `notification.send` and record the received message; the Resend alternative needs `QUICKSILVER_EMAIL_API_KEY` and `QUICKSILVER_EMAIL_FROM`. Without one of those accounts the row stays open by design.",
       "r1": "C6/R1: do not retire Resend on scripted-stream tests alone."
     },
     {

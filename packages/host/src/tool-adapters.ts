@@ -4,7 +4,7 @@ import { isIP } from 'node:net'
 
 import { signWebhook } from '@quicksilver/kernel/triggers'
 
-import { sendSmtpMail, validateSmtpOptions, type SmtpOptions, type SmtpConnector } from './smtp.ts'
+import { sendSmtpMail, smtpMode, validateSmtpOptions, type SmtpOptions, type SmtpConnector } from './smtp.ts'
 import { sha256, type ToolDefinition } from './tool-executor.ts'
 
 /**
@@ -78,10 +78,12 @@ export function emailNotificationToolFromConfig(config: Record<string, unknown>,
   if (config.provider === 'smtp') {
     const smtp = objectOf(config.smtp)
     if (smtp.port !== undefined && typeof smtp.port !== 'number') throw new Error('SMTP needs a numeric TLS port.')
+    if (smtp.mode !== undefined && smtp.mode !== 'starttls' && smtp.mode !== 'implicit-tls') throw new Error('SMTP mode must be starttls or implicit-tls.')
     return smtpNotificationTool({
       ...common,
       host: typeof smtp.host === 'string' ? smtp.host : '',
       port: smtp.port as number | undefined,
+      ...(smtp.mode === undefined ? {} : { mode: smtp.mode as 'starttls' | 'implicit-tls' }),
       username: env[typeof smtp.usernameEnv === 'string' ? smtp.usernameEnv : 'QUICKSILVER_SMTP_USERNAME'] ?? '',
       password: env[typeof smtp.passwordEnv === 'string' ? smtp.passwordEnv : 'QUICKSILVER_SMTP_PASSWORD'] ?? '',
     })
@@ -97,7 +99,10 @@ export function smtpNotificationTool(options: SmtpOptions & { from: string; reci
   return {
     manifest: { id: 'notification.send', contractVersion: 1, provider: 'smtp', access: 'side-effect', requiresApproval: true, description: 'Email an operational notice to an allowed internal recipient through SMTP.' },
     live: true,
-    configDigest: sha256({ provider: 'smtp', host: options.host, port: options.port ?? 465, username: options.username, from: options.from, recipients: [...options.recipients].map((recipient) => recipient.toLowerCase()).sort() }),
+    // The mode and the port it resolves to are part of the identity of the
+    // action: switching 465 to 587, or STARTTLS to implicit TLS, makes a pending
+    // approval stale instead of silently sending through a different transport.
+    configDigest: sha256({ provider: 'smtp', mode: smtpMode(options), host: options.host, port: options.port ?? (smtpMode(options) === 'starttls' ? 587 : 465), username: options.username, from: options.from, recipients: [...options.recipients].map((recipient) => recipient.toLowerCase()).sort() }),
     validate: (input) => emailProblem(input, options.recipients),
     run: async (call) => {
       const problem = emailProblem(call.input, options.recipients)
