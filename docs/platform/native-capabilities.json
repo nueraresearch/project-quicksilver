@@ -475,10 +475,14 @@
         "packages/host/src/smtp.ts",
         "packages/host/src/smtp-starttls.test.ts",
         "packages/host/src/tool-adapters.test.ts",
+        "packages/host/src/operator-mail.ts",
+        "packages/host/src/operator-mail.test.ts",
+        "packages/operator/src/channels/smtp-email.ts",
+        "packages/operator/src/communications.test.ts",
         "packages/qcs/src/adapters/smtp_adapter.ts",
         "deploy/actions/actions.smtp.example.json"
       ],
-      "gaps": "Native submission covers both secure transports with no vendor: implicit TLS (465) and STARTTLS (587) with AUTH PLAIN inside verified TLS only, plus optional `multipart/mixed` attachments (10 files, 5 MB, control characters refused). A server that does not advertise STARTTLS, or refuses it, is refused before any credential is written; there is no plaintext downgrade. The mode and the port it resolves to are part of the action's config fingerprint, so changing the transport makes a pending approval stale. `smtp-starttls.test.ts` drives both modes over scripted streams and proves the credential is only sent after TLS, the refusal without STARTTLS, and the attachment body. Residual: AUTH PLAIN only (no OAuth-only accounts), no operator-channel wiring, and a successful submission still means server acceptance, not inbox delivery — that is `email.live-delivery`.",
+      "gaps": "Native submission covers both secure transports with no vendor: implicit TLS (465) and STARTTLS (587) with AUTH PLAIN inside verified TLS only, plus optional `multipart/mixed` attachments (10 files, 5 MB, control characters refused). A server that does not advertise STARTTLS, or refuses it, is refused before any credential is written; there is no plaintext downgrade. The mode and the port it resolves to are part of the action's config fingerprint, so changing the transport makes a pending approval stale. `smtp-starttls.test.ts` drives both modes over scripted streams and proves the credential is only sent after TLS, the refusal without STARTTLS, and the attachment body. Operator mail uses the same transport: `packages/host/src/operator-mail.ts` adapts `sendSmtpMail` to the operator's `ChannelAdapter` shape, and `packages/operator/src/channels/smtp-email.ts` is the channel the operator gateway selects when `QUICKSILVER_SMTP_HOST` is set. A drafted communication is only sent after a human approval record: `CommunicationsDispatcher` refuses a draft, a status flip with no approver, an unparseable approval timestamp and an approver equal to the drafter, and `communications.test.ts` proves the SMTP submit is never reached for an unapproved draft. Residual: AUTH PLAIN only (no OAuth-only accounts), and a successful submission still means server acceptance, not inbox delivery — that is `email.live-delivery`.",
       "r1": "Resend stays for live delivery until native SMTP has a live mailbox submission."
     },
     {

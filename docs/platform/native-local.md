@@ -457,6 +457,28 @@ mailbox submission or live interoperability has been proven by these tests;
 that is the `email.live-delivery` row, which stays open until a real mailbox is
 supplied.
 
+### Operator mail uses the same transport
+
+Operator mail does not have a second SMTP client. `packages/host/src/operator-mail.ts`
+adapts the same `sendSmtpMail` to the operator's channel shape, and
+`packages/operator/src/channels/smtp-email.ts` is the email channel that
+`adaptersFromEnv` chooses when `QUICKSILVER_SMTP_HOST` and
+`QUICKSILVER_SMTP_FROM` are set and the host transport is injected. When both
+SMTP and the Resend settings are present, SMTP wins; the operator never picks a
+provider the deployment did not choose.
+
+A drafted communication is sent only after a human approves it.
+`CommunicationsDispatcher` refuses an email whose status is not `approved`, an
+`approved` status with no `approval` record, an approval with no valid
+timestamp, and an approver equal to the recorded drafter. The channel then
+checks the recipient against the allowlist and the subject and body bounds
+before the transport is reached. `communications.test.ts` proves the SMTP submit
+is never called for a draft, is called once for an approved draft with its
+subject and id, and is never called for a recipient outside the allowlist;
+`operator-mail.test.ts` proves the channel writes through the same scripted SMTP
+conversation, refuses injection and an outside recipient before any connection,
+and reports a transport failure as a failure.
+
 ## Implemented: inbound mail
 
 `packages/host/src/inbound.ts` reads one mailbox natively, with no vendor webhook

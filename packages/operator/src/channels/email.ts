@@ -48,8 +48,8 @@ export class EmailAdapter implements ChannelAdapter {
     return { status: 200, body: 'ok' }
   }
 
-  async send(to: string, text: string): Promise<void> {
-    const subject = this.subjects.get(to) ?? ''
+  async send(to: string, text: string, options: { subject?: string; idempotencyKey?: string } = {}): Promise<void> {
+    const subject = options.subject ?? this.subjects.get(to) ?? ''
     const res = await this.o.fetch(this.o.apiUrl, {
       method: 'POST',
       headers: { authorization: `Bearer ${this.o.apiKey}`, 'content-type': 'application/json' },
