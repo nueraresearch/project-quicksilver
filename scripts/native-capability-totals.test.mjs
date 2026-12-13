@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
@@ -12,6 +12,18 @@ import { after, test } from 'node:test'
 
 const script = path.resolve('scripts/native-capability-totals.mjs')
 const matrix = path.resolve('docs/platform/native-capabilities.json')
+
+// Derive the quoted totals from the committed matrix, so a row that changes
+// status does not make this suite lie about which line is a clean quote.
+const CORE = JSON.parse(readFileSync(matrix, 'utf8')).capabilities.filter((row) => row.core)
+const TALLY = {
+  total: CORE.length,
+  native: CORE.filter((row) => row.native === 'native').length,
+  partial: CORE.filter((row) => row.native === 'partial').length,
+  absent: CORE.filter((row) => row.native === 'absent').length,
+}
+const REAL_QUOTE = `- **${TALLY.total} core capabilities:** ${TALLY.native} native, ${TALLY.partial} partial, ${TALLY.absent} absent.\n`
+const REAL_TOTALS = `the matrix has ${TALLY.native} native, ${TALLY.partial} partial, ${TALLY.absent} absent of ${TALLY.total}`
 const temp = mkdtempSync(path.join(tmpdir(), 'capability-totals-'))
 after(() => rmSync(temp, { recursive: true, force: true }))
 
@@ -54,7 +66,7 @@ test('the committed docs quote the committed matrix', () => {
 })
 
 test('a drifted core total fails while the same fixture unedited passes', () => {
-  const good = fixture('- **26 core capabilities:** 20 native, 1 partial, 5 absent.\n')
+  const good = fixture(REAL_QUOTE)
   const goodRun = run('--docs', good, '--matrix', matrix)
   assert.equal(goodRun.status, 0, goodRun.stderr)
 
@@ -63,7 +75,7 @@ test('a drifted core total fails while the same fixture unedited passes', () => 
   assert.equal(badRun.status, 1)
   assert.match(badRun.stderr, /CAPABILITY TOTALS FAILED/)
   assert.match(badRun.stderr, /doc-\d+\.md:1 core: quoted 3 native, 6 partial, 15 absent of 24/)
-  assert.match(badRun.stderr, /the matrix has 20 native, 1 partial, 5 absent of 26/)
+  assert.ok(badRun.stderr.includes(REAL_TOTALS), badRun.stderr)
   assert.match(badRun.stderr, /This is not a pass\./)
 })
 
@@ -82,7 +94,7 @@ test('a wrong capability count fails even when the status split is right', () =>
   const result = run('--docs', bad, '--matrix', matrix)
   assert.equal(result.status, 1)
   assert.match(result.stderr, /quoted 5 native, 6 partial, 11 absent of 22/)
-  assert.match(result.stderr, /the matrix has 20 native, 1 partial, 5 absent of 26/)
+  assert.ok(result.stderr.includes(REAL_TOTALS), result.stderr)
 })
 
 test('a doc set that quotes nothing fails instead of passing over nothing', () => {

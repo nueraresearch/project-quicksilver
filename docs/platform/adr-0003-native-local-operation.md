@@ -5,7 +5,7 @@
 - **Deciders:** Product owner (Nuera RDL)
 - **Supersedes:** none
 - **Superseded by:** none
-- **Body digest:** sha256:72b2812a8fda9b5bbb2c16ababd044ea3a449aacfc9256c88167e1eb2a2cbc50
+- **Body digest:** sha256:16ace9dae372d7579f2ef61a21b31cbde603c435999264d5bb19ef1556ec825c
 - **Related:** [ADR 0001](adr-0001-native-first-ownership.md) · [ADR 0002](adr-0002-provider-compatibility-policy.md) · [Native local operation](native-local.md) · [Parity tests](parity-tests.md) · [Current status](../CURRENT-STATUS.md)
 
 This record was written on 2026-11-10 to capture a definition already in force.
@@ -72,11 +72,11 @@ Recorded so the decision is not mistaken for the plan.
 | Element | State | Evidence |
 |---|---|---|
 | Zero-configuration console | **In force.** `npm run dev` starts the console with no environment; Studio is outside that path | ADR 0001; `npm run check:clean-install`; CI `clean-install` |
-| Governed SMTP notification transport | **Implemented, not operationally proven.** Implicit TLS on 465, `AUTH PLAIN` only inside verified TLS; no STARTTLS, IMAP, attachments, inbound mail or plaintext downgrade | [native local operation](native-local.md); no live mailbox submission on record |
+| Governed SMTP notification transport | **Implemented, not operationally proven.** Implicit TLS on 465 and STARTTLS on 587, `AUTH PLAIN` only inside verified TLS, optional attachments, and no plaintext downgrade. Inbound IMAP polling and MIME/thread parsing are implemented too. No live mailbox send or poll is on record | [native local operation](native-local.md); `email.live-delivery` stays open for a real mailbox |
 | Quicksilver-owned default backend | **Not at parity.** A Strapi-compatible ontology/query scaffold exists; there is no Strapi host and the plugin is not loaded at runtime | [Current status](../CURRENT-STATUS.md) |
 | Console without a hosted CMS | **Not yet.** Without a Sanity credential the guarded web route handlers answer 401 or 503 — 42 of 46 importable handlers at `3f7261c`, and today 48 route files / 51 operations with 37 validated only against a mocked empty store | ADR 0001; P-118 notes |
-| Local identity | **Not implemented.** Stage 4 target: first-owner enrollment, local keys, rotation, recovery, revocation | [native local operation](native-local.md) |
-| Local inference | **Partial.** Local BYO-model planning produced dated evidence (P-017, 2026-10-18); automatic runtime provisioning and model installation are targets | [Parity tests](parity-tests.md); [native local operation](native-local.md) |
+| Local identity | **Implemented.** First-owner enrollment from local Ed25519 key material, native sessions, and a refusal of local sign-in while an OIDC issuer is configured. Rotation, recovery and revocation remain targets | `apps/web/lib/local-identity.ts`; [native local operation](native-local.md) |
+| Local inference | **Implemented for provisioning; planning evidence dated.** Local BYO-model planning produced P-017 evidence (2026-10-18); `packages/host/src/local-model-install.ts` pins the runtime and model, detects hardware, resumes a checksum-verified download and reports health. The runtime is not extracted or executed by the installer | [Parity tests](parity-tests.md); [native local operation](native-local.md) |
 
 ## Consequences
 

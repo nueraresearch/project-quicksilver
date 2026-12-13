@@ -49,34 +49,35 @@ test('the unchanged fixture passes while a row that changed status fails', () =>
   const clean = runDoc(doc)
   assert.equal(clean.status, 0, clean.stderr)
 
-  // The check exists for this: the matrix moved, the sentence did not.
+  // The check exists for this: the matrix moved, the sentence did not. The probe
+  // is a row the sentence lists as native, so the mismatch is the move itself.
   const moved = matrixWith((rows) => {
-    rows.find((row) => row.id === 'email.smtp-submission').native = 'native'
+    rows.find((row) => row.id === 'content.decisions').native = 'partial'
   })
   const result = runDoc(doc, moved)
   assert.equal(result.status, 1)
   assert.match(
     result.stderr,
-    /email\.smtp-submission is native in the matrix but the sentence lists "SMTP submission" under partial\./,
+    /content\.decisions is partial in the matrix but the sentence lists "the native decision store" under native\./,
   )
   assert.match(result.stderr, /This is not a pass\./)
 })
 
 test('a row that moved to absent is caught in the other direction', () => {
   const moved = matrixWith((rows) => {
-    rows.find((row) => row.id === 'email.smtp-submission').native = 'absent'
+    rows.find((row) => row.id === 'content.decisions').native = 'absent'
   })
   const result = runDoc(fixture(SENTENCE), moved)
   assert.equal(result.status, 1)
-  assert.match(result.stderr, /email\.smtp-submission is absent in the matrix but the sentence lists "SMTP submission" under partial\./)
+  assert.match(result.stderr, /content\.decisions is absent in the matrix but the sentence lists "the native decision store" under native\./)
 })
 
 test('a row the sentence stops naming fails even when the matrix agrees with the rest', () => {
   // The sentence wraps across lines, so remove the phrase wherever the break falls.
-  const doc = fixture(SENTENCE.replace(/SMTP\s+submission\s+/, ''))
+  const doc = fixture(SENTENCE.replace(/the\s+agent\s+catalog,\s*/, ''))
   const result = runDoc(doc)
   assert.equal(result.status, 1)
-  assert.match(result.stderr, /does not name email\.smtp-submission \("SMTP submission"\)/)
+  assert.match(result.stderr, /does not name content\.agent-catalog \("the agent catalog"\)/)
 })
 
 test('a new core row no phrase covers fails instead of passing unnoticed', () => {
