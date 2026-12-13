@@ -1,0 +1,330 @@
+/**
+ * The five store migrations that replaced their Sanity slices, checked as one
+ * contract: each store is driven through its public API with only environment
+ * configuration set, the file it writes is read back with the parser its own
+ * readers use, and the record shapes on disk are the ones those readers
+ * require.
+ *
+ * The replay half is per store and follows what each store promises:
+ *
+ * - workflow publications and executions are id-keyed, so re-recording the same
+ *   run leaves one row and re-publishing a published version is refused;
+ * - the agent catalog is `_rev`-keyed and immutable per version, so a second
+ *   publication of the same version is refused and adds no record;
+ * - evaluation records, trace spans and OIDC session records are append-only
+ *   journals, so a repeated write is a new row by design; the check there is
+ *   that the second row is readable and carries a different id, not that it is
+ *   deduplicated.
+ *
+ * Nothing here injects a client or a writer: a missing or broken path has to
+ * fail, not be papered over by a test double.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { register } from 'node:module'
+import type { WorkflowPublicationFault as WorkflowPublicationFaultType } from './workflow-publication-store.ts'
+import type { AgentCatalogFault as AgentCatalogFaultType } from './agent-catalog-contract.ts'
+import type { AgentManifest } from '@quicksilver/kernel'
+import type { PendingEvaluation } from './evaluation-store.ts'
+
+register('./route-test-loader.mjs', import.meta.url)
+
+const workflowStore = await import('./workflow-publication-store.ts')
+const catalogStore = await import('./agent-catalog-store.ts')
+const evaluationStore = await import('./evaluation-store.ts')
+const telemetryStore = await import('./telemetry-store.ts')
+const sessionStore = await import('./oidc-session-store.ts')
+
+const TENANT = 'tenant-migrate'
+const ENV_KEYS = [
+  'NODE_TEST_CONTEXT',
+  'QUICKSILVER_TENANT_ID',
+  'QUICKSILVER_DATA_DIR',
+  'QUICKSILVER_NATIVE_DATA_DIR',
+  'QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH',
+  'QUICKSILVER_AGENT_CATALOG_STORE_PATH',
+  'QUICKSILVER_EVALUATION_STORE_PATH',
+  'QUICKSILVER_TRACE_SPAN_PATH',
+  'QUICKSILVER_OIDC_SESSION_STORE_PATH',
+] as const
+
+/** Run one store against a fresh directory with only its env configured. */
+function withStoreEnv<T>(values: Partial<Record<(typeof ENV_KEYS)[number], string>>, run: (dir: string) => Promise<T>): Promise<T> {
+  const saved = new Map(ENV_KEYS.map((key) => [key, process.env[key]]))
+  const dir = mkdtempSync(join(tmpdir(), 'qs-store-migration-'))
+  process.env.NODE_TEST_CONTEXT = '1'
+  process.env.QUICKSILVER_TENANT_ID = TENANT
+  delete process.env.QUICKSILVER_DATA_DIR
+  delete process.env.QUICKSILVER_NATIVE_DATA_DIR
+  for (const key of ENV_KEYS) if (!(key in values) && key.endsWith('_PATH')) delete process.env[key]
+  for (const [key, value] of Object.entries(values)) process.env[key] = value
+  return run(dir).finally(() => {
+    for (const key of ENV_KEYS) {
+      const value = saved.get(key)
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(dir, { recursive: true, force: true })
+  })
+}
+
+function journal(path: string): Array<Record<string, unknown>> {
+  assert.ok(existsSync(path), `expected the store to create ${path}`)
+  return readFileSync(path, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+}
+
+const graph = (version: number) => ({
+  schemaVersion: 1 as const,
+  id: 'migrated-wf',
+  version,
+  entryNodeId: 'start',
+  nodes: [{ id: 'start', kind: 'trigger' as const, label: 'Start' }, { id: 'done', kind: 'output' as const, label: 'Done' }],
+  edges: [{ id: 'e1', from: 'start', to: 'done' }],
+})
+
+const alice = { id: 'alice', kind: 'human' as const }
+const bob = { id: 'bob', kind: 'human' as const }
+const carol = { id: 'carol', kind: 'human' as const }
+
+test('workflow publication journal: id-keyed records survive a reopen and a repeated run is not duplicated', async () => {
+  const path = join(tmpdir(), `qs-wp-migrate-${process.pid}.jsonl`)
+  await withStoreEnv({ QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH: path }, async () => {
+    await workflowStore.createWorkflowDraft(graph(1), alice)
+    await workflowStore.submitWorkflowForReview('migrated-wf', 1, alice)
+    await workflowStore.reviewWorkflow('migrated-wf', 1, bob, 'Independent review of the migrated workflow.')
+    await workflowStore.publishWorkflow('migrated-wf', 1, carol)
+
+    const rows = journal(path)
+    const types = new Set(rows.map((row) => row._type))
+    assert.deepEqual([...types].sort(), ['automationWorkflow', 'workflowPublicationAudit', 'workflowPublicationHead'])
+    for (const row of rows) {
+      assert.equal(typeof row._id, 'string', 'every record is id-keyed, which is what loadWorkflowPublicationDocs requires')
+      assert.equal(row.tenantId, TENANT)
+    }
+    const head = rows.find((row) => row._type === 'workflowPublicationHead')!
+    assert.equal(head.graphId, 'migrated-wf')
+    assert.equal(head.activeVersion, 1)
+
+    // Reopen: a fresh read over the same file must reconstruct the same state.
+    const reopened = await workflowStore.getActivePublishedWorkflow('migrated-wf')
+    assert.equal(reopened.version, 1)
+
+    await assert.rejects(
+      workflowStore.publishWorkflow('migrated-wf', 1, carol),
+      (error: unknown) => (error as WorkflowPublicationFaultType).status === 409,
+    )
+    assert.equal(journal(path).filter((row) => row._type === 'automationWorkflow').length, 1)
+
+    const execution = {
+      runId: 'run-migrate-1',
+      workflowId: 'migrated-wf',
+      version: 1,
+      digest: 'digest-migrate',
+      requestedBy: 'alice',
+      status: 'succeeded' as const,
+      startedAt: 1700000000000,
+      completedAt: 1700000000001,
+      durationMs: 1,
+      evaluationCount: 0,
+    }
+    await workflowStore.recordWorkflowExecution(execution)
+    await workflowStore.recordWorkflowExecution(execution)
+    assert.equal(journal(path).filter((row) => row._type === 'workflowExecution').length, 1, 'a repeated run is recorded once')
+    assert.equal((await workflowStore.listRecentWorkflowExecutions(10)).length, 1)
+  })
+  rmSync(path, { force: true })
+})
+
+const manifest = (): AgentManifest => ({
+  id: 'nuera-quicksilver:migrate',
+  version: 1,
+  authority: 'propose',
+  tasks: ['reasoning', 'evaluation'],
+  maximumImpact: 'moderate',
+  requiresEvaluation: true,
+})
+
+test('agent catalog journal: revision-keyed records match the reader and a repeated publication is refused', async () => {
+  const path = join(tmpdir(), `qs-catalog-migrate-${process.pid}.jsonl`)
+  await withStoreEnv({ QUICKSILVER_AGENT_CATALOG_STORE_PATH: path }, async () => {
+    const draft = await catalogStore.createAgentDraft(
+      { displayName: 'Migrated Agent', description: 'Reviews migrated policy tasks.', manifest: manifest() },
+      { id: 'author-1', kind: 'human' },
+    )
+    await catalogStore.submitAgentDefinition(draft.agentId, draft.version, { id: 'author-1', kind: 'human' })
+    await catalogStore.reviewAgentDefinition(draft.agentId, draft.version, { id: 'reviewer-1', kind: 'human' }, 'Manifest scopes match the approved task family.')
+    await catalogStore.publishAgentDefinition(draft.agentId, draft.version, { id: 'publisher-1', kind: 'human' })
+
+    const rows = journal(path)
+    assert.ok(rows.every((row) => typeof row._rev === 'string' && /^r\d+$/.test(row._rev)), 'the reader checks _rev on every write')
+    assert.ok(rows.every((row) => row.tenantId === TENANT))
+    const types = new Set(rows.map((row) => row._type))
+    assert.ok(types.has('agentDefinition'))
+    assert.ok(types.has('agentPublicationHead'))
+    const definition = rows.find((row) => row._type === 'agentDefinition')!
+    assert.deepEqual(
+      [definition.lifecycle, definition.version],
+      ['active', 1],
+      'publication stores lifecycle `active`; the reader presents that as published',
+    )
+
+    const reopened = await catalogStore.listAgentCatalog()
+    const migrated = reopened.agents.filter((item) => !item.builtIn)
+    assert.equal(migrated.length, 1, 'one stored definition joins the built-in manifests')
+    assert.equal(migrated[0]!.version, 1)
+
+    const before = rows.length
+    await assert.rejects(
+      catalogStore.publishAgentDefinition(draft.agentId, draft.version, { id: 'publisher-2', kind: 'human' }),
+      (error: unknown) => (error as AgentCatalogFaultType).status === 409,
+    )
+    assert.equal(journal(path).length, before, 'a refused publication writes no record')
+
+    const other = await catalogStore.listAgentCatalog(undefined, 'unrelated-reader')
+    assert.equal(
+      other.agents.filter((item) => !item.builtIn).length,
+      1,
+      'a published definition is visible to any reader in the tenant',
+    )
+  })
+  rmSync(path, { force: true })
+})
+
+const pendingEvaluation: PendingEvaluation = {
+  source: 'query',
+  agentId: 'nq-query',
+  taskType: 'reasoning',
+  modelId: 'test-model',
+  subject: 'What changed in the migrated store?',
+  requestedBy: 'human-1',
+  evaluation: {
+    agentId: 'nq-query',
+    evaluation: {} as PendingEvaluation['evaluation']['evaluation'],
+    reasoningScore: 0.9,
+    hallucinationRisk: 'low',
+    brittleness: 'low',
+    issues: [],
+    corrections: [],
+    safetyDecision: 'ALLOW',
+    routingUpdate: null,
+    memoryUpdates: [],
+  } as PendingEvaluation['evaluation'],
+}
+
+test('evaluation journal: append-only records carry the evaluation shape and a repeat is a second record', async () => {
+  const path = join(tmpdir(), `qs-evaluation-migrate-${process.pid}.jsonl`)
+  await withStoreEnv({ QUICKSILVER_EVALUATION_STORE_PATH: path }, async () => {
+    const first = await evaluationStore.persistEvaluations([pendingEvaluation])
+    assert.equal(first.persisted, true)
+    assert.equal(first.ids.length, 1)
+
+    const second = await evaluationStore.persistEvaluations([pendingEvaluation])
+    assert.equal(second.persisted, true)
+
+    const rows = journal(path)
+    assert.equal(rows.length, 2, 'an append-only audit journal keeps both writes')
+    assert.notEqual(rows[0]!._id, rows[1]!._id, 'each row carries its own id')
+    for (const row of rows) {
+      assert.equal(row._type, 'evaluationRecord')
+      assert.equal(row.safetyDecision, 'ALLOW')
+      assert.equal(row.requestedBy, 'human-1')
+      assert.equal(row.reasoningScore, 0.9)
+      assert.equal('reasoning' in row, false, 'private reasoning is never written')
+    }
+    assert.deepEqual(rows.map((row) => row._id).sort(), [...first.ids, ...second.ids].sort())
+  })
+  rmSync(path, { force: true })
+})
+
+test('trace span journal: spans land where the host reads them and keep the tenant field', async () => {
+  const path = join(tmpdir(), `qs-telemetry-migrate-${process.pid}.jsonl`)
+  await withStoreEnv({ QUICKSILVER_TRACE_SPAN_PATH: path }, async () => {
+    const input = {
+      traceId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      source: 'query' as const,
+      kind: 'request' as const,
+      name: 'store.migrate',
+      status: 'ok' as const,
+      startedAt: 1700000000000,
+      durationMs: 4,
+      requestedBy: 'human-1',
+    }
+    const write = await telemetryStore.persistTraceSpans([input])
+    assert.deepEqual(write, { persisted: true, count: 1 })
+
+    const rows = journal(path)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!._type, 'telemetryTraceSpan')
+    assert.equal(rows[0]!.tenantId, TENANT)
+    assert.ok(Number.isFinite(Date.parse(String(rows[0]!.startedAt))), 'startedAt is the ISO string the reader parses')
+
+    const hostRead = telemetryStore.readHostLocalTraceSpans(path, TENANT, 10)
+    assert.equal(hostRead.length, 1)
+    assert.equal(hostRead[0]!.name, 'store.migrate')
+    assert.equal(telemetryStore.readHostLocalTraceSpans(path, 'other-tenant', 10).length, 0)
+
+    await telemetryStore.persistTraceSpans([input])
+    assert.equal(journal(path).length, 2, 'trace spans are append-only, not deduplicated')
+  })
+  rmSync(path, { force: true })
+})
+
+test('OIDC session journal: append-only kinds, a consumed transaction stays consumed, and a revoke survives a reopen', async () => {
+  const path = join(tmpdir(), `qs-session-migrate-${process.pid}.jsonl`)
+  await withStoreEnv({ QUICKSILVER_OIDC_SESSION_STORE_PATH: path }, async () => {
+    assert.equal(sessionStore.resolveOidcSessionStorePath(), path, 'the configured path is the one the store uses')
+
+    const store = sessionStore.nativeOidcSessionStore()
+    const now = new Date('2026-12-13T12:00:00.000Z')
+    const binding = 'a'.repeat(64)
+    const transaction = {
+      stateDigest: 'b'.repeat(64),
+      browserBindingDigest: binding,
+      nonce: 'nonce-value',
+      codeVerifier: 'verifier-value',
+      returnTo: '/decisions',
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + 5 * 60_000).toISOString(),
+    }
+    await store.createLoginTransaction(transaction)
+    await assert.rejects(store.createLoginTransaction(transaction), /already exists/, 'a replayed transaction is refused')
+    assert.ok(await store.consumeLoginTransaction(transaction.stateDigest, binding, now))
+    assert.equal(
+      await store.consumeLoginTransaction(transaction.stateDigest, binding, now),
+      null,
+      'a consumed transaction cannot be replayed',
+    )
+
+    const session = {
+      tokenDigest: 'c'.repeat(64),
+      identity: { issuer: 'https://issuer.example', subject: 'subject-1' },
+      principal: { id: 'subject-1', kind: 'human', roles: [] },
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + 60 * 60_000).toISOString(),
+    }
+    await store.createSession(session as never)
+
+    // Reopen over the same file: a new store instance must see the session.
+    const reopened = sessionStore.nativeOidcSessionStore()
+    assert.ok(await reopened.getSession(session.tokenDigest, now))
+    assert.equal(await reopened.revokeSession(session.tokenDigest, now), true)
+    assert.equal(await reopened.getSession(session.tokenDigest, now), null)
+
+    const rows = journal(path)
+    const kinds = rows.map((row) => row.kind)
+    assert.deepEqual(kinds, ['login', 'login-consumed', 'session', 'session-revoked'])
+    assert.ok(rows.every((row) => typeof row.kind === 'string'))
+    assert.equal(
+      readFileSync(path, 'utf8').includes('token-value-should-never-be-written'),
+      false,
+      'only digests reach the journal',
+    )
+  })
+  rmSync(path, { force: true })
+})

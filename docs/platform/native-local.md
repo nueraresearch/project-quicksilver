@@ -137,6 +137,11 @@ the run.
 npm run native:rehearsal -- --root data/rehearsal
 ```
 
+Each of the five store journals also has a migration contract: the record
+kinds its readers require, its replay rule, and a test that drives the real file
+with environment configuration only. See
+[native store migrations](native-store-migrations.md).
+
 Recorded on an empty root (`core 19 native, 2 partial, 5 absent` matrix):
 
 | Domain | Records | Content digest (SHA-256) |
