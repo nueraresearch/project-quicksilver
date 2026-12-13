@@ -23,7 +23,7 @@ import { modelForRole } from '@quicksilver/agent/models'
 import { aiSdkDriver } from './ai-driver.ts'
 import { FileAuditSink } from './audit.ts'
 import { AutomationStore, automationPreamble, costSummary, nextRunTime, previewRuns, tickAutomations, type Automation, type AutomationRunOutcome, type Prices } from './automations.ts'
-import { adaptersFromEnv, PairingRegistry, type ChannelAdapter } from './channels/index.ts'
+import { buildOperatorAdapters, PairingRegistry, type ChannelAdapter } from './channels/index.ts'
 import { FileCheckpointStore } from './checkpoints.ts'
 import { denyAll, type Approver } from './gate.ts'
 import { LocalSandbox } from './sandbox/local.ts'
@@ -122,14 +122,14 @@ async function main() {
     case 'run': {
       const a = await store.get(rest[0] ?? '')
       if (!a) throw new Error(`No automation "${rest[0]}".`)
-      const { adapters } = adaptersFromEnv(env)
+      const { adapters } = await buildOperatorAdapters(env)
       const out = await automationRunner(envr(), async () => denyAll)(a)
       console.log(`${out.status.toUpperCase()} — ${out.summary}`)
       if (a.deliver !== 'log') console.log((await senderFor(adapters, pairing)(a, `${a.name}:\n${out.summary}`)) ? `Delivered on ${a.deliver}.` : `Could not deliver on ${a.deliver}.`)
       return
     }
     case 'serve': {
-      const { adapters } = adaptersFromEnv(env)
+      const { adapters } = await buildOperatorAdapters(env)
       const e = envr()
       const tick = () => tickAutomations({ store, execute: automationRunner(e, async () => denyAll), deliver: senderFor(adapters, pairing), log: (l) => console.log(l) }).catch((err) => console.error(err))
       console.log('Running due automations every 30 s (approvals are denied here; run the gateway for approvals in chat). Ctrl+C to stop.')

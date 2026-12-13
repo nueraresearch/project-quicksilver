@@ -74,7 +74,7 @@
     "aura:choices:cv": "node --experimental-strip-types --no-warnings packages/aura/src/choices-cv.ts",
     "aura:dims": "node --experimental-strip-types --no-warnings packages/aura/src/dims-cli.ts",
     "operator": "node --experimental-strip-types --no-warnings packages/operator/src/cli.ts",
-    "operator:test": "node --experimental-strip-types --no-warnings --test packages/operator/src/operator.test.ts packages/operator/src/operator-cli.test.ts packages/operator/src/channels.test.ts packages/operator/src/automations.test.ts packages/operator/src/setup.test.ts packages/operator/src/web-search.test.ts packages/operator/src/review.test.ts packages/operator/src/calendar.test.ts packages/operator/src/ical-adapter.test.ts packages/operator/src/routines.test.ts packages/operator/src/communications.test.ts",
+    "operator:test": "node --experimental-strip-types --no-warnings --test packages/operator/src/operator.test.ts packages/operator/src/operator-cli.test.ts packages/operator/src/channels.test.ts packages/operator/src/automations.test.ts packages/operator/src/setup.test.ts packages/operator/src/web-search.test.ts packages/operator/src/review.test.ts packages/operator/src/calendar.test.ts packages/operator/src/ical-adapter.test.ts packages/operator/src/routines.test.ts packages/operator/src/communications.test.ts packages/operator/src/channels/build.test.ts",
     "operator:gateway": "node --experimental-strip-types --no-warnings packages/operator/src/gateway-cli.ts",
     "operator:auto": "node --experimental-strip-types --no-warnings packages/operator/src/automations-cli.ts",
     "native:gate": "node scripts/native-capability-matrix.mjs",
