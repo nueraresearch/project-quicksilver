@@ -128,6 +128,18 @@ none is in a serving workspace's production tree.
 | `tar` | high | `apps/studio` via `sanity → @sanity/cli → skills → tar` | Accepted. Archive extraction in Studio CLI tooling only. Residual: a crafted archive could only affect a local Studio command, not a request. |
 | `ws` | high | `apps/studio` via `sanity → @sanity/cli → @sanity/workbench-cli → @module-federation/vite → @module-federation/dts-plugin → ws` | Accepted. WebSocket helper in Studio build tooling only. Residual: none in a request-serving path. |
 
+## Remaining advisories after the 2026-12-13 refresh
+
+Three advisories surfaced with `sanity@6.23.0`. All sit under `apps/studio`
+build tooling behind `@sanity/cli-build`; none is in a serving workspace's
+production tree.
+
+| Package | Severity | Class | Decision |
+|---|---|---|---|
+| `css-what` | moderate | `apps/studio` via `sanity → @sanity/cli → @sanity/cli-build → node-html-parser → css-select → css-what@6.2.2` | Accepted. Selector parsing while Studio build tooling rewrites HTML. Residual: a deeply nested selector overflows the parser stack, so it costs time in a Studio build, not in a request. Revisit with the next `@sanity/cli` bump. |
+| `css-select` | moderate | via `node-html-parser` | Accepted. The same `css-what` parsing path one level up. Residual: Studio build tooling only; the console and host do not load it. |
+| `node-html-parser` | moderate | `apps/studio` via `sanity → @sanity/cli → @sanity/cli-build` | Accepted. HTML parsing during Studio builds. Residual: a crafted HTML input could slow a Studio build; no request-serving path parses HTML with it. |
+
 ## Re-audit
 
 `npm run audit:deps` fails when any advisory lacks a row above, so this table
