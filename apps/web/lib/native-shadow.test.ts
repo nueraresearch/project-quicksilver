@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -85,6 +86,28 @@ test('a service caller is refused, and a Sanity-refused shadow request never fal
     assert.deepEqual((await shadowOverview(caller, { ...env, [legacySwitch]: 'sanity' })).records, [], 'the deleted legacy switch selects no fallback')
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('no shadow runtime module reaches Sanity, and the boundary ledger names none', () => {
+  const runtime = [
+    './native-shadow.ts',
+    './shadow-admin-http.ts',
+    '../app/api/shadow/route.ts',
+    '../app/api/shadow/[id]/route.ts',
+    '../app/shadow/page.tsx',
+    '../../../quicksilver/host/shadow-store.ts',
+    '../../../quicksilver/host/server.ts',
+  ]
+  for (const path of runtime) {
+    const source = readFileSync(new URL(path, import.meta.url), 'utf8')
+    for (const forbidden of ['@sanity/client', 'getSanityClient', 'sanity-client', 'client.fetch(', '*[_type']) {
+      assert.equal(source.includes(forbidden), false, `${path} holds no ${forbidden}`)
+    }
+  }
+  const allowlist = JSON.parse(readFileSync(new URL('./sanity-boundary.allowlist.json', import.meta.url), 'utf8')) as { entries: Array<{ path: string }> }
+  for (const entry of allowlist.entries) {
+    assert.doesNotMatch(entry.path, /shadow/, `${entry.path} is not a shadow module`)
   }
 })
 

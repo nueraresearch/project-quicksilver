@@ -1,8 +1,8 @@
 # Native store migrations
 
-The five journal stores, plus the decision, entity and operator domains that
-replaced their Sanity slices, what each writes, and how a replay is supposed to
-behave. `apps/web/lib/native-store-migrations.test.ts`
+The five journal stores, plus the decision, entity, operator and shadow domains
+that replaced their Sanity slices, what each writes, and how a replay is
+supposed to behave. `apps/web/lib/native-store-migrations.test.ts`
 checks this table against the real files; it is registered in `npm run
 seed:test`, so `npm run verify` runs it.
 
@@ -59,6 +59,29 @@ record kind and a `tenant_id` on every row.
 The read models are derived in code, not in a query language: the queue buckets (`operator-queue.ts`), calendar range, kind and status filtering and start order (`@quicksilver/operator`), review assembly, dashboard tallies (`business-dashboard.ts`) and the inbox attention list (`attention.ts`) all take native rows. Tenant identity comes from the call, never from a row or a request body.
 
 `QUICKSILVER_NATIVE_OPERATOR_STORE_DIR` sets the root, else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No operator module imports the Sanity client; `operator-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `native-operator-reads.test.ts` checks the six routes, the four pages, the libraries and the boundary ledger for a Sanity import, a `client.fetch` or a `*[_type` query.
+
+## Shadow domain
+
+The host shadow store is the C1 snapshot pattern too: `<root>/snapshot.json`, one
+`qs_shadow_recommendations` row per source recommendation and at most one
+`qs_shadow_overlays` row per recommendation, both carrying `tenant_id`.
+
+| Record | Table | Holds | Replay rule |
+|---|---|---|---|
+| Source recommendation | `qs_shadow_recommendations` | `intentId`, department, description, `proposedAt`, kernel verdict and risk, prediction and features, `source: 'human'`, `executed: false` | the id is the key; a create with an existing id is refused with `invalid-input` and writes nothing, and the source fields are never rewritten through this surface |
+| Owner overlay | `qs_shadow_overlays` | `recommendation_id`, `verdict`, `outcome`, `note`, `revision`, who and when | one row per recommendation; an update needs `expectedRevision`, so a stale revision refuses with `conflict` and a source field refuses with `invalid-input` |
+
+The list is a bounded page of 100, newest `proposedAt` first and id as the
+tiebreak. Another tenant reads nothing, and a cross-tenant id refuses with
+`tenant-mismatch` rather than reading as missing.
+
+The store root is `QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, else the operator root,
+else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No shadow module
+imports the Sanity client; `native-shadow.ts` refuses a Sanity-selected source
+with `sanity-shadow-not-native`, and `native-shadow.test.ts` checks the web
+client, the two routes, the page, the host store and the host server for a
+Sanity import, `client.fetch` or `*[_type`, and asserts the boundary ledger
+names no shadow file.
 
 ## What the contract test holds
 

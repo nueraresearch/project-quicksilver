@@ -42,6 +42,7 @@ const decisionStore = await import('./native-decision-store.ts')
 const entityStore = await import('./native-entity-store.ts')
 const operatorStore = await import('./native-operator-store.ts')
 const operatorSeam = await import('./operator-reads.ts')
+const shadowStoreModule = await import('@quicksilver/strapi-plugin-quicksilver/host/shadow-store.ts')
 
 const TENANT = 'tenant-migrate'
 const ENV_KEYS = [
@@ -714,6 +715,90 @@ test('operator domain: commitments, scheduled items, reviews and metrics are one
     assert.equal((await other.reads.calendar({})).count, 0)
     assert.equal((await other.reads.queue(Date.parse('2026-06-01T12:00:00.000Z'))).counts.total, 0)
     assert.equal((await other.reads.reviews())[0]?.id, 'preview-daily', 'no stored review, only the live preview')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+async function shadowRefuses(promise: Promise<unknown>, code: string): Promise<void> {
+  await assert.rejects(promise, (error: unknown) => error instanceof QuicksilverRefusal && error.code === code)
+}
+
+test('shadow domain: recommendations and owner overlays are one tenant snapshot with a bounded page', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qs-shadow-migrate-'))
+  const snapshotPath = join(dir, 'snapshot.json')
+  const actor = 'entity-shadow-reviewer'
+  const input = {
+    intentId: 'intent-shadow',
+    department: 'operations',
+    description: 'Move the maintenance window to Friday.',
+    proposedAt: '2026-06-01T10:00:00.000Z',
+    kernel: { recommendation: 'request-approval', riskLevel: 2 },
+  }
+  try {
+    const store = shadowStoreModule.createHostShadowStore(dir)
+    const created = await store.create(TENANT, input, actor, 'shadow-1')
+    assert.equal(created.id, 'shadow-1')
+    assert.equal(created.revision, 0)
+    assert.equal(created.executed, false)
+    assert.equal(created.sourceRevision, 1)
+    const judged = await store.updateOverlay(TENANT, 'shadow-1', { expectedRevision: 0, verdict: 'accepted', note: 'Proceed.' }, actor)
+    assert.equal(judged.revision, 1)
+    assert.equal(judged.description, input.description, 'the source record is not rewritten by an overlay')
+
+    // One snapshot, one source row and one overlay row the console maps.
+    const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8')) as { tables: Record<string, Array<Record<string, unknown>>> }
+    const source = snapshot.tables.qs_shadow_recommendations.find((row) => row.id === 'shadow-1')
+    assert.equal(source?.tenant_id, TENANT)
+    assert.equal(source?.department, 'operations')
+    assert.equal(source?.description, input.description)
+    assert.equal(source?.source, 'human')
+    assert.equal(source?.executed, false)
+    assert.deepEqual(source?.kernel, { recommendation: 'request-approval', riskLevel: 2 })
+    const overlays = snapshot.tables.qs_shadow_overlays.filter((row) => row.recommendation_id === 'shadow-1')
+    assert.equal(overlays.length, 1, 'an overlay is one row per recommendation')
+    assert.equal(overlays[0]?.tenant_id, TENANT)
+    assert.equal(overlays[0]?.verdict, 'accepted')
+    assert.equal(overlays[0]?.revision, 1)
+
+    // Reopen: a new store over the same directory serves the same overlay.
+    const reopened = shadowStoreModule.createHostShadowStore(dir)
+    assert.equal((await reopened.get(TENANT, 'shadow-1')).note, 'Proceed.')
+    assert.equal((await reopened.list(TENANT))[0]?.id, 'shadow-1')
+
+    // A replayed create is refused and writes nothing.
+    const before = readFileSync(snapshotPath, 'utf8')
+    await shadowRefuses(reopened.create(TENANT, input, actor, 'shadow-1'), 'invalid-input')
+    assert.equal(readFileSync(snapshotPath, 'utf8'), before)
+
+    // A stale revision, a source field on the overlay, an outcome before a
+    // verdict and an unknown id all refuse, each with its own code.
+    await shadowRefuses(reopened.updateOverlay(TENANT, 'shadow-1', { expectedRevision: 0, verdict: 'rejected' }, actor), 'conflict')
+    await shadowRefuses(reopened.updateOverlay(TENANT, 'shadow-1', { expectedRevision: 1, department: 'finance' }, actor), 'invalid-input')
+    await shadowRefuses(reopened.updateOverlay(TENANT, 'shadow-1', { expectedRevision: 1, verdict: null, outcome: 'good' }, actor), 'invalid-input')
+    await shadowRefuses(reopened.updateOverlay(TENANT, 'shadow-missing', { expectedRevision: 0, note: 'x' }, actor), 'unknown-record')
+    await shadowRefuses(reopened.get(TENANT, 'shadow-missing'), 'unknown-record')
+    assert.equal(readFileSync(snapshotPath, 'utf8'), before, 'a refused overlay writes nothing')
+
+    // The page is bounded at 100 rows, newest proposedAt first, id as tiebreak.
+    for (let index = 0; index < 101; index += 1) {
+      await reopened.create(
+        TENANT,
+        { ...input, proposedAt: new Date(Date.parse('2026-06-02T00:00:00.000Z') + index * 60_000).toISOString() },
+        actor,
+        `shadow-page-${index}`,
+      )
+    }
+    const page = await reopened.list(TENANT)
+    assert.equal(page.length, 100)
+    assert.equal(page[0]?.id, 'shadow-page-100')
+    assert.equal(page[99]?.id, 'shadow-page-1')
+    assert.equal(page.some((record) => record.id === 'shadow-1'), false, 'the oldest record falls off the bounded page')
+
+    // Another tenant sees nothing and cannot address the id.
+    assert.deepEqual(await reopened.list('tenant-other'), [])
+    await shadowRefuses(reopened.get('tenant-other', 'shadow-1'), 'tenant-mismatch')
+    await shadowRefuses(reopened.updateOverlay('tenant-other', 'shadow-1', { expectedRevision: 1, note: 'x' }, actor), 'tenant-mismatch')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
