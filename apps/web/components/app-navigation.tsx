@@ -19,6 +19,7 @@ const SHELL_ROUTE_GROUP: Record<string, (typeof SHELL_GROUP_ORDER)[number]> = {
   '/entities': 'Govern',
   '/content': 'Govern',
   '/shadow': 'Govern',
+  '/rehearsal': 'Govern',
   '/monitoring': 'Observe',
   '/monitoring/traces': 'Observe',
 }
@@ -33,6 +34,7 @@ const NAV_ICONS: Record<string, string> = {
   '/entities': '▦',
   '/content': '✎',
   '/shadow': '◐',
+  '/rehearsal': '⇄',
   '/agents': '✦',
 }
 
