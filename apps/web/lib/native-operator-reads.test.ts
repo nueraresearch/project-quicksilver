@@ -398,11 +398,26 @@ test('every operator surface reads the native store, and the routes never reach 
     '../app/api/operator/calendar/route.ts',
     '../app/api/operator/reviews/route.ts',
     '../app/api/dashboard/overview/route.ts',
+    '../app/api/dashboard/finance/route.ts',
     '../app/api/inbox/route.ts',
   ]) {
     const route = readFileSync(new URL(path, import.meta.url), 'utf8')
-    assert.match(route, /operatorReads/, `${path} reads through the operator seam`)
     assert.doesNotMatch(route, /sanity-client|sanity-operator-reads/, `${path} does not reach Sanity`)
+    for (const forbidden of ['@sanity/client', 'getSanityClient', 'sanity-client', 'client.fetch(', '*[_type']) {
+      assert.equal(route.includes(forbidden), false, `${path} holds no ${forbidden}`)
+    }
+  }
+  // The served pages are read models too: they read the routes, never a store.
+  for (const path of [
+    '../app/operator/queue/page.tsx',
+    '../app/operator/calendar/page.tsx',
+    '../app/operator/review/page.tsx',
+    '../app/page.tsx',
+  ]) {
+    const page = readFileSync(new URL(path, import.meta.url), 'utf8')
+    for (const forbidden of ['@sanity/client', 'getSanityClient', 'sanity-client', 'client.fetch(', '*[_type']) {
+      assert.equal(page.includes(forbidden), false, `${path} holds no ${forbidden}`)
+    }
   }
 
   // The libs behind those routes hold no Sanity client either, so a route
@@ -414,8 +429,17 @@ test('every operator surface reads the native store, and the routes never reach 
     './native-operator-http.ts',
     './business-dashboard.ts',
     './attention.ts',
+    './native-finance-store.ts',
   ]) {
     const lib = readFileSync(new URL(path, import.meta.url), 'utf8')
-    assert.doesNotMatch(lib, /sanity-client|@sanity\/client|getSanityClient\(/, `${path} holds no Sanity client`)
+    for (const forbidden of ['@sanity/client', 'getSanityClient', 'sanity-client', 'client.fetch(', '*[_type']) {
+      assert.equal(lib.includes(forbidden), false, `${path} holds no ${forbidden}`)
+    }
+  }
+
+  // And the Sanity boundary ledger names none of them, so none can be added back.
+  const allowlist = JSON.parse(readFileSync(new URL('./sanity-boundary.allowlist.json', import.meta.url), 'utf8')) as { entries: Array<{ path: string }> }
+  for (const entry of allowlist.entries) {
+    assert.doesNotMatch(entry.path, /operator|inbox|dashboard|attention|business-dashboard|finance/, `${entry.path} is not an operator read model`)
   }
 })

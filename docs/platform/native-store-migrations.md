@@ -1,7 +1,8 @@
 # Native store migrations
 
-The five journal stores, plus the decision and entity domains that replaced
-their Sanity slices, what each writes, and how a replay is supposed to behave. `apps/web/lib/native-store-migrations.test.ts`
+The five journal stores, plus the decision, entity and operator domains that
+replaced their Sanity slices, what each writes, and how a replay is supposed to
+behave. `apps/web/lib/native-store-migrations.test.ts`
 checks this table against the real files; it is registered in `npm run
 seed:test`, so `npm run verify` runs it.
 
@@ -41,6 +42,23 @@ strings by `native-plan.test.ts` and `clean-install-surfaces.test.ts`, and
 The store root is `QUICKSILVER_NATIVE_ENTITY_STORE_DIR`, else `QUICKSILVER_NATIVE_DECISION_STORE_DIR`, else `QUICKSILVER_NATIVE_DATA_DIR`. Decisions and entities share one tenant root on purpose: a decision references an entity the directory must see. The reader is `apps/web/lib/native-entity-store.ts` over `quicksilver/engine/entityDirectory.ts`.
 
 No entity module imports the Sanity client or carries a GROQ query. `company-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `company-data.test.ts` fails if the route, the store, the engine or the page grows a Sanity import, a `client.fetch`, a `*[_type` query or a `sanity` source label back.
+
+## Operator domain
+
+The operator read models are not journals: they are the C1 store catalog in
+`quicksilver/cms`, one `snapshot.json` per configured root, with one table per
+record kind and a `tenant_id` on every row.
+
+| Record | Table | Holds | Replay rule |
+|---|---|---|---|
+| Commitment | `qs_commitments` | title, direction (`i-owe` / `they-owe`), status, `dueAt`, `checkBackAt`, counterparty, linked decision | the id is the key; a create with an existing id is refused and the snapshot is unchanged |
+| Scheduled item | `qs_scheduled_items` | title, kind, `startsAt` / `endsAt`, `allDay`, recurrence, links, notes, status | created through `createNativeScheduledItem` with the caller's id, so a retry keeps one row |
+| Review | `qs_reviews` | cadence, period, summary, highlights, metrics, decisions and commitments, `generatedAt` / `generatedBy` | created through `createNativeReview`; a stored review wins over the live preview |
+| Metric, experiment | `qs_metrics`, `qs_experiment_records` | the dashboard's operating numbers | ordinary writes; the dashboard reads the newest first |
+
+The read models are derived in code, not in a query language: the queue buckets (`operator-queue.ts`), calendar range, kind and status filtering and start order (`@quicksilver/operator`), review assembly, dashboard tallies (`business-dashboard.ts`) and the inbox attention list (`attention.ts`) all take native rows. Tenant identity comes from the call, never from a row or a request body.
+
+`QUICKSILVER_NATIVE_OPERATOR_STORE_DIR` sets the root, else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No operator module imports the Sanity client; `operator-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `native-operator-reads.test.ts` checks the six routes, the four pages, the libraries and the boundary ledger for a Sanity import, a `client.fetch` or a `*[_type` query.
 
 ## What the contract test holds
 
