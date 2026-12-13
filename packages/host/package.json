@@ -11,7 +11,8 @@
     ".": "./src/index.ts",
     "./vault": "./src/vault.ts",
     "./log": "./src/log.ts",
-    "./metrics": "./src/metrics.ts"
+    "./metrics": "./src/metrics.ts",
+    "./operator-mail": "./src/operator-mail.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

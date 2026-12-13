@@ -22,11 +22,18 @@ export interface InboundMessage {
   direct: boolean
 }
 
+export interface SendOptions {
+  /** A drafted communication's subject; ignored by channels that have none. */
+  subject?: string
+  /** Stable per message, so a retried send can reuse its external id. */
+  idempotencyKey?: string
+}
+
 export interface ChannelAdapter {
   readonly id: string
   readonly kind: ChannelKind
   start(onMessage: (m: InboundMessage) => void): Promise<void>
-  send(replyTo: string, text: string): Promise<void>
+  send(replyTo: string, text: string, options?: SendOptions): Promise<void>
   stop(): Promise<void>
 }
 
