@@ -13,6 +13,13 @@
  *   Discord   DISCORD_BOT_TOKEN
  *   SMS       TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM
  *   Email     QUICKSILVER_EMAIL_FROM, QUICKSILVER_EMAIL_API_KEY, QUICKSILVER_EMAIL_INBOUND_SECRET
+ *   SMTP      QUICKSILVER_SMTP_HOST, QUICKSILVER_SMTP_USERNAME, QUICKSILVER_SMTP_PASSWORD,
+ *             QUICKSILVER_SMTP_FROM, QUICKSILVER_SMTP_RECIPIENTS (and optionally
+ *             QUICKSILVER_SMTP_PORT 465/587 and QUICKSILVER_SMTP_MODE)
+ *
+ * With SMTP configured, outbound mail goes through the host's native transport
+ * (`@quicksilver/host/operator-mail`) and the Resend adapter stays only for
+ * inbound verification. SMTP wins when both are set.
  * SMS and email receive webhooks on QUICKSILVER_GATEWAY_PORT (default 8788)
  * at /inbound/sms and /inbound/email; QUICKSILVER_GATEWAY_PUBLIC_URL is the
  * public address of that server (for Twilio's signature).
@@ -30,7 +37,7 @@ import { modelForRole } from '@quicksilver/agent/models'
 
 import { aiSdkDriver } from './ai-driver.ts'
 import { FileAuditSink } from './audit.ts'
-import { adaptersFromEnv, Gateway, historyAsContext, PairingRegistry } from './channels/index.ts'
+import { buildOperatorAdapters, Gateway, historyAsContext, PairingRegistry } from './channels/index.ts'
 import { FileCheckpointStore } from './checkpoints.ts'
 import { LocalSandbox } from './sandbox/local.ts'
 import { runForPerson } from './setup.ts'
@@ -75,7 +82,7 @@ if (cmd === 'unpair') {
   process.exit(0)
 }
 
-const { adapters, sms, email } = adaptersFromEnv(env)
+const { adapters, sms, email } = await buildOperatorAdapters(env)
 const publicUrl = env.QUICKSILVER_GATEWAY_PUBLIC_URL?.replace(/\/+$/, '')
 if (!adapters.length) { console.error('No channel is configured. See the list at the top of packages/operator/src/gateway-cli.ts.'); process.exit(1) }
 

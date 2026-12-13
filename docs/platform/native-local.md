@@ -467,6 +467,18 @@ adapts the same `sendSmtpMail` to the operator's channel shape, and
 SMTP and the Resend settings are present, SMTP wins; the operator never picks a
 provider the deployment did not choose.
 
+The gateway and automations CLIs (`gateway-cli.ts`, `automations-cli.ts`) build
+their adapters with `buildOperatorAdapters(env)`, so SMTP configuration alone is
+enough: no manual injection. The module is resolved at runtime by specifier
+(`@quicksilver/host/operator-mail` by default, override with
+`QUICKSILVER_SMTP_TRANSPORT`), which keeps the dependency one-way: the operator
+does not import the host package, and the host never imports operator internals.
+The keys are `QUICKSILVER_SMTP_HOST`, `QUICKSILVER_SMTP_USERNAME`,
+`QUICKSILVER_SMTP_PASSWORD`, `QUICKSILVER_SMTP_FROM`, `QUICKSILVER_SMTP_RECIPIENTS`,
+and optionally `QUICKSILVER_SMTP_PORT` (465 or 587) and `QUICKSILVER_SMTP_MODE`.
+A configured transport that cannot be loaded refuses with an actionable error;
+operator mail never falls back to a vendor silently.
+
 A drafted communication is sent only after a human approves it.
 `CommunicationsDispatcher` refuses an email whose status is not `approved`, an
 `approved` status with no `approval` record, an approval with no valid
@@ -477,7 +489,13 @@ is never called for a draft, is called once for an approved draft with its
 subject and id, and is never called for a recipient outside the allowlist;
 `operator-mail.test.ts` proves the channel writes through the same scripted SMTP
 conversation, refuses injection and an outside recipient before any connection,
-and reports a transport failure as a failure.
+and reports a transport failure as a failure. `channels/build.test.ts` drives the
+CLI-built path with SMTP environment only: the adapter set contains the SMTP
+channel, the default specifier resolves to the host module, a draft and an
+approved status with no approval record never reach the transport, and an
+approved one reaches it once with its subject and id. A live gateway process
+started with only those SMTP variables logged `listening on email-smtp (email)`
+and served the channel.
 
 ## Implemented: inbound mail
 
