@@ -40,6 +40,8 @@ const telemetryStore = await import('./telemetry-store.ts')
 const sessionStore = await import('./oidc-session-store.ts')
 const decisionStore = await import('./native-decision-store.ts')
 const entityStore = await import('./native-entity-store.ts')
+const operatorStore = await import('./native-operator-store.ts')
+const operatorSeam = await import('./operator-reads.ts')
 
 const TENANT = 'tenant-migrate'
 const ENV_KEYS = [
@@ -584,6 +586,134 @@ test('entity domain: identity, relations and audit are durable native records wi
       entityStore.updateNativeEntity(other, 'entity-ana', { name: 'Stolen', entityType: 'human' }),
       'unknown-record',
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('operator domain: commitments, scheduled items, reviews and metrics are one durable tenant snapshot', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qs-operator-migrate-'))
+  const env = {
+    ...process.env,
+    QUICKSILVER_NATIVE_OPERATOR_STORE_DIR: dir,
+    QUICKSILVER_NATIVE_DECISION_STORE_DIR: join(dir, 'ontology'),
+    QUICKSILVER_TENANT_ID: TENANT,
+    QUICKSILVER_READ_SOURCE: undefined,
+    NODE_TEST_CONTEXT: '1',
+  }
+  try {
+    const caller = { principalId: 'entity-operator', principalKind: 'human' as const }
+    const opened = operatorStore.openNativeOperatorStore(caller, env)
+    const write = { actorId: caller.principalId }
+
+    await opened.repositories.CommitmentRepository.create(
+      TENANT,
+      { title: 'Send the signed addendum', direction: 'i-owe', status: 'open', dueAt: '2026-06-02T09:00:00.000Z', checkBackAt: null, counterpartyName: 'Ana Silva', createdAt: '2026-06-01T09:00:00.000Z' },
+      { ...write, id: 'commitment-addendum' },
+    )
+    await opened.repositories.MetricRepository.create(
+      TENANT,
+      { name: 'Weekly active operators', value: 12, unit: 'people', direction: 'higher-better', updatedAt: '2026-06-01T10:00:00.000Z' },
+      { ...write, id: 'metric-operators' },
+    )
+    await operatorStore.createNativeScheduledItem(
+      caller,
+      {
+        id: 'scheduled-review',
+        title: 'Weekly review block',
+        kind: 'review-block',
+        startsAt: '2026-06-02T09:00:00.000Z',
+        endsAt: '2026-06-02T10:00:00.000Z',
+        allDay: false,
+        status: 'upcoming',
+        createdBy: caller.principalId,
+        createdAt: '2026-06-01T08:00:00.000Z',
+      },
+      env,
+    )
+    await operatorStore.createNativeScheduledItem(
+      caller,
+      { id: 'scheduled-offsite', title: 'Team offsite', kind: 'meeting', startsAt: '2026-06-10T09:00:00.000Z', status: 'upcoming' },
+      env,
+    )
+    await operatorStore.createNativeReview(
+      caller,
+      {
+        id: 'review-week-22',
+        title: 'Week 22 review',
+        cadence: 'weekly',
+        periodStart: '2026-05-25T00:00:00.000Z',
+        periodEnd: '2026-06-01T00:00:00.000Z',
+        summary: 'Two decisions moved.',
+        highlights: ['Addendum sent'],
+        metrics: { pendingDecisionsCount: 0, dueCommitmentsCount: 0, waitingOnOthersCount: 0, upcomingCount: 0, staleItemsCount: 0 },
+        decisions: [],
+        commitments: [],
+        generatedAt: '2026-06-01T18:00:00.000Z',
+        generatedBy: caller.principalId,
+      },
+      env,
+    )
+
+    // One native snapshot per store, row fields under the tenant the reader maps.
+    const snapshot = JSON.parse(readFileSync(join(dir, 'snapshot.json'), 'utf8')) as { tables: Record<string, Array<Record<string, unknown>>> }
+    const scheduledRow = snapshot.tables.qs_scheduled_items.find((row) => row.id === 'scheduled-review')
+    assert.equal(scheduledRow?.tenant_id, TENANT)
+    assert.equal(scheduledRow?.title, 'Weekly review block')
+    assert.equal(scheduledRow?.kind, 'review-block')
+    assert.equal(scheduledRow?.startsAt, '2026-06-02T09:00:00.000Z')
+    assert.equal(snapshot.tables.qs_commitments.find((row) => row.id === 'commitment-addendum')?.direction, 'i-owe')
+    assert.equal(snapshot.tables.qs_reviews.find((row) => row.id === 'review-week-22')?.cadence, 'weekly')
+    assert.equal(snapshot.tables.qs_metrics.find((row) => row.id === 'metric-operators')?.value, 12)
+
+    // Reopen through the seam the routes use: only the environment is configured.
+    const source = operatorSeam.operatorReads(caller, env)
+    assert.equal(source.ok, true)
+    if (!source.ok) return
+    assert.equal(source.reads.source, 'native')
+    assert.equal(source.reads.transport, 'local')
+
+    // Calendar bounds are inclusive on both ends, sorted by start, and filter by kind.
+    const inRange = await source.reads.calendar({ from: '2026-06-02T00:00:00.000Z', to: '2026-06-02T23:59:59.999Z' })
+    assert.deepEqual(inRange.items.map((item) => item.id), ['scheduled-review'])
+    const afterRange = await source.reads.calendar({ from: '2026-06-03T00:00:00.000Z' })
+    assert.deepEqual(afterRange.items.map((item) => item.id), ['scheduled-offsite'])
+    const meetings = await source.reads.calendar({ kind: 'meeting' })
+    assert.deepEqual(meetings.items.map((item) => item.id), ['scheduled-offsite'])
+    const everything = await source.reads.calendar({})
+    assert.deepEqual(everything.items.map((item) => item.id), ['scheduled-review', 'scheduled-offsite'], 'sorted by start')
+
+    const queue = await source.reads.queue(Date.parse('2026-06-01T12:00:00.000Z'))
+    assert.deepEqual(queue.buckets.needsAction.map((commitment) => commitment.id), ['commitment-addendum'])
+    assert.deepEqual(queue.buckets.upcoming.map((entry) => entry.id).sort(), ['commitment-addendum', 'scheduled-review'])
+
+    const reviews = await source.reads.reviews()
+    assert.deepEqual(reviews.map((review) => review.id), ['review-week-22'], 'a stored review wins over the preview')
+    const overview = await source.reads.overview()
+    assert.equal(overview.metrics[0]?.id, 'metric-operators')
+
+    // A replayed write with the same id is refused and the snapshot is byte-identical.
+    const before = readFileSync(join(dir, 'snapshot.json'), 'utf8')
+    await assert.rejects(
+      operatorStore.createNativeScheduledItem(
+        caller,
+        { id: 'scheduled-review', title: 'Weekly review block', kind: 'review-block', startsAt: '2026-06-02T09:00:00.000Z', status: 'upcoming' },
+        env,
+      ),
+      /already exists/,
+    )
+    assert.equal(readFileSync(join(dir, 'snapshot.json'), 'utf8'), before)
+
+    // The tenant is the row's tenant: another tenant reads an empty surface.
+    const other = operatorSeam.operatorReads(
+      { principalId: 'entity-other', principalKind: 'human' },
+      { ...env, QUICKSILVER_TENANT_ID: 'tenant-other' },
+    )
+    assert.equal(other.ok, true)
+    if (!other.ok) return
+    assert.equal((await other.reads.calendar({})).count, 0)
+    assert.equal((await other.reads.queue(Date.parse('2026-06-01T12:00:00.000Z'))).counts.total, 0)
+    assert.equal((await other.reads.reviews())[0]?.id, 'preview-daily', 'no stored review, only the live preview')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
