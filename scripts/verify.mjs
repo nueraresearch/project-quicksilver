@@ -22,8 +22,23 @@ const commands = [
   // persistence layer C1's in-memory fixture cannot: reopen, id continuity and
   // one commit per multi-table write.
   ['native:c2:test', 'Native CMS C2 durable store suite'],
+  // The corpus rehearsal audits every migrated store against its source and
+  // fails on a count or digest difference. It ran only by hand before, so a
+  // corpus regression could reach main on a green verify. It runs a command,
+  // not a test suite, so it proves itself with its own pass line below.
+  ['native:rehearsal:verify', 'Native migration rehearsal (counts and digests)'],
   ['typecheck', 'TypeScript checks'],
 ]
+
+// A stage that runs a command rather than a Node test suite cannot report
+// `pass N`. It proves itself by exiting 0 and, where it has one, printing its own
+// success line: a command that exits 0 without doing its work (an empty root, a
+// lost summary) is the same false pass as an emptied test file. `null` means the
+// exit status is the whole claim.
+const COMMAND_STAGES = new Map([
+  ['typecheck', null],
+  ['native:rehearsal:verify', 'NATIVE CORPUS REHEARSAL OK'],
+])
 
 let totalTests = 0
 let totalPassed = 0
@@ -63,11 +78,22 @@ for (const [script, label] of commands) {
     break
   }
 
+  if (COMMAND_STAGES.has(script)) {
+    const successLine = COMMAND_STAGES.get(script)
+    if (successLine !== null && !output.includes(successLine)) {
+      console.error(
+        `\nVERIFY FAILED: ${script} exited 0 but printed no "${successLine}" line, so it verified nothing`,
+      )
+      process.exit(1)
+    }
+    continue
+  }
+
   // A suite can exit 0 without running anything: an emptied test file, or one
   // whose tests are all skipped, reports `tests 0` and `pass 0`. Counting that
   // as a pass is the same false pass as a check that skips its own work, so a
   // test stage must report at least one passing test.
-  if (script !== 'typecheck' && stagePassed === 0) {
+  if (stagePassed === 0) {
     console.error(
       `\nVERIFY FAILED: ${script} reported ${stageTests} test(s) and ${stagePassed} pass(es), so it verified nothing`,
     )
