@@ -79,6 +79,13 @@ of the business content on both sides, marked `=` or `!=`:
 A count or digest that differs on either side fails the run (exit 1). A second
 run must print the same counts and digests and `0 writes`, or the run fails.
 
+That audit is part of `npm run verify`. `npm run native:rehearsal:verify` makes a
+fresh temporary root, runs the rehearsal there, prints its count and digest
+lines, and removes the root. The verify stage passes only when the rehearsal
+exits 0 and prints `NATIVE CORPUS REHEARSAL OK`, so a lost record, a changed
+field or a lost summary line fails verify instead of waiting for a manual run.
+The rehearsal's own test suite (`npm run parity:test`) stays the quick check.
+
 ## Seed corpus
 
 The seed is not a separate store: `npm run seed` writes the ontology records the
