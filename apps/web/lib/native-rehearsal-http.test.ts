@@ -138,9 +138,9 @@ test('each tenant lists only its own rehearsal report', async () => {
     const reports = listed.body.reports as Json[]
     assert.deepEqual(reports.map((row) => row.id), [reportIds[tenant]])
     assert.equal(reports[0]!.tenantId, tenant)
-    assert.equal(reports[0]!.domainCount, 14)
+    assert.equal(reports[0]!.domainCount, 19)
     assert.equal(reports[0]!.absentFieldCount, 0)
-    assert.equal((reports[0]!.total as Json).count, 58)
+    assert.equal((reports[0]!.total as Json).count, 61)
     assert.equal(JSON.stringify(listed.body).includes(reportIds[other]!), false)
   }
 })
@@ -154,12 +154,40 @@ test('the report carries every domain count and digest the rehearsal computed', 
   assert.deepEqual(domains.map((row) => row.domain), [
     'organization', 'capabilities', 'policies', 'entities', 'departments', 'objectives',
     'workflows', 'evidence', 'decisions',
+    'decision.policy-snapshots', 'decision.approvals', 'decision.audit', 'decision.rollbacks',
     'operator.commitments', 'operator.scheduled-items', 'operator.reviews', 'operator.metrics', 'operator.experiments',
+    'host.shadow',
   ])
   assert.deepEqual(report.absentFields, [])
   assert.equal((report.total as Json).count, domains.reduce((sum, row) => sum + Number(row.count), 0))
+  // Counts are exact, including the artifacts the seed decision does not carry
+  // yet: an empty store reports 0 on both sides rather than being left out.
+  const expectedCounts: Record<string, number> = {
+    organization: 1,
+    capabilities: 10,
+    policies: 6,
+    entities: 18,
+    departments: 6,
+    objectives: 3,
+    workflows: 2,
+    evidence: 6,
+    decisions: 1,
+    'decision.policy-snapshots': 2,
+    'decision.approvals': 0,
+    'decision.audit': 0,
+    'decision.rollbacks': 0,
+    'operator.commitments': 1,
+    'operator.scheduled-items': 1,
+    'operator.reviews': 1,
+    'operator.metrics': 1,
+    'operator.experiments': 1,
+    'host.shadow': 1,
+  }
+  for (const [domain, expected] of Object.entries(expectedCounts)) {
+    const row = domains.find((candidate) => candidate.domain === domain)
+    assert.equal(row?.count, expected, `${domain} count`)
+  }
   for (const row of domains) {
-    assert.ok(Number(row.count) > 0, `${row.domain} has records`)
     assert.equal(row.count, row.sourceCount)
     assert.match(String(row.digest), /^sha256:[0-9a-f]{64}$/)
     assert.equal(row.digest, row.sourceDigest)
