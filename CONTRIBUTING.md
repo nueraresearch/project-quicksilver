@@ -49,7 +49,6 @@ The web application can build without live credentials. The Studio build require
 | `npm run verify:mcp` | Check Sanity Context MCP | Context MCP credentials |
 | `npm run verify:llm` | Check configured model providers | Model credentials |
 | `npm run host:test` | Test the hosted runtime | No |
-| `npm run e2e:live` | Run the live Sanity end-to-end test | Sanity and model credentials |
 
 Run an individual package suite when iterating:
 

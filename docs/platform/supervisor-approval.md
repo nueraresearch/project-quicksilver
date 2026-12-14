@@ -139,9 +139,15 @@ How the token is stored:
 
 ## Live end-to-end run
 
-`npm run e2e:live` sends `QUICKSILVER_SUPERVISOR_TOKEN` (a human supervisor's
-token for the deployment under test) to the decision routes and exits with a
-message when it is unset. `/api/plan` gets `QUICKSILVER_E2E_REQUESTER_TOKEN`
+`npm run e2e:live` is retired. It drove a deployment by backing up, breaking and
+restoring the Decision Lifecycle in Sanity, and a native deployment's store is
+not remotely writable. The live checks that need no fixtures are `npm run
+smoke` (the seeded native store) and `npm run demo:preflight` (whoami, waiting
+decisions, the audit digest and chat against a deployed site).
+
+The retired script sent `QUICKSILVER_SUPERVISOR_TOKEN` (a human supervisor's
+token for the deployment under test) to the decision routes and exited with a
+message when it was unset. `/api/plan` gets `QUICKSILVER_E2E_REQUESTER_TOKEN`
 (a principal with `decision:propose`, a different person from the supervisor)
 or, when that is unset, the supervisor token; approvals then carry a
 sole-operator justification, which works only where that supervisor is

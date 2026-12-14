@@ -4,9 +4,8 @@
  *   npm run demo:reset              # dry run: shows what would be deleted
  *   npm run demo:reset -- --confirm # delete and re-seed
  *
- * Native is the default. Sanity is reachable only when
- * `QUICKSILVER_DECISION_SOURCE=sanity` names it, and then this script hands
- * off to `demo-reset-sanity.ts`.
+ * Native is the only store. Naming `QUICKSILVER_DECISION_SOURCE=sanity` refuses
+ * rather than handing off to a Sanity reset: the legacy script is deleted.
  *
  * The native guard is deliberately strict: demo mode must be on, the data
  * directory must be named explicitly (no repository default), and the tenant
@@ -28,8 +27,7 @@ function fail(message: string): never {
 
 async function main(): Promise<void> {
   if (source === 'sanity') {
-    await import('./demo-reset-sanity.ts')
-    return
+    fail('QUICKSILVER_DECISION_SOURCE=sanity is retired; the demo reset is native only.')
   }
   if (!demoModeOn(process.env)) fail('NEXT_PUBLIC_QUICKSILVER_DEMO_MODE=on is required; this resets a public demo tenant only.')
   const root = (process.env.QUICKSILVER_NATIVE_DATA_DIR ?? process.env.QUICKSILVER_DATA_DIR ?? '').trim()

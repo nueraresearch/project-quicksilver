@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 
 import { buildDecisionAudit } from '../../web/lib/decision-audit.ts'
-import { checkAudit, checkChat, checkDataset, checkDecisions, checkWhoami, hasFailure } from './demo-preflight.ts'
+import { checkAudit, checkChat, checkDecisions, checkWhoami, hasFailure } from './demo-preflight.ts'
 
 const judge = { label: 'Judge token', id: 'entity-sarah-chen', kind: 'human' as const, must: ['decision:read', 'decision:approve', 'audit:read'], mustNot: [] as string[] }
 const agent = { label: 'Agent token', id: 'entity-engineering-agent', kind: 'agent' as const, must: ['decision:propose'], mustNot: ['decision:approve', 'decision:execute'] }
@@ -63,17 +63,9 @@ test('chat: an answer with sources passes, one without warns, an error fails wit
   assert.match(failed[0]!.text, /MCPClientError/)
 })
 
-test('dataset: public with rows passes; private, missing and empty fail', () => {
-  assert.deepEqual(levels(checkDataset(200, { result: [{ name: 'a' }] })), ['pass'])
-  assert.match(checkDataset(401, {})[0]!.text, /private/)
-  assert.match(checkDataset(404, {})[0]!.text, /not found/)
-  assert.match(checkDataset(200, { result: [] })[0]!.text, /seeded/)
-})
-
 test('no answer at all is reported as unreachable, not as a refusal', () => {
   assert.match(checkWhoami(0, {}, judge)[0]!.text, /could not reach/)
   assert.match(checkDecisions(0, {}).findings[0]!.text, /could not reach/)
   assert.match(checkAudit(0, {})[0]!.text, /could not reach/)
   assert.match(checkChat(0, {})[0]!.text, /could not reach/)
-  assert.match(checkDataset(0, {})[0]!.text, /could not reach/)
 })
