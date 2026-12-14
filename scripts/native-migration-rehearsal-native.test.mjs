@@ -73,7 +73,7 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
     'operator.experiments',
     'host.shadow',
   ])
-  assert.equal(domains.reduce((sum, row) => sum + row.sourceCount, 0), 62)
+  assert.equal(domains.reduce((sum, row) => sum + row.sourceCount, 0), 73)
   for (const row of domains) {
     assert.match(row.digest, /^sha256:[0-9a-f]{64}$/)
     // Every source row landed: same count, same digest, no field absent.
@@ -82,20 +82,32 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
     assert.equal(row.relation, '=', `${row.domain} reports a match`)
   }
   assert.match(result.stdout, /^absent fields: none across 20 domains$/m)
-  assert.match(result.stdout, /corpus: 62 source records in 20 domains/)
-  assert.match(result.stdout, /^first import: 61 writes, 0 already matched, 0 drifted$/m)
-  assert.match(result.stdout, /second run: identical counts and digests \(idempotent, no duplicates\); 0 writes, 61 already matched, 0 drifted/)
+  assert.match(result.stdout, /corpus: 73 source records in 20 domains/)
+  assert.match(result.stdout, /^first import: 63 writes, 0 already matched, 0 drifted$/m)
+  assert.match(result.stdout, /second run: identical counts and digests \(idempotent, no duplicates\); 0 writes, 63 already matched, 0 drifted/)
   assert.match(result.stdout, /tenant isolation: second tenant matches under namespaced ids, primary unchanged; third tenant empty/)
   assert.match(result.stdout, /sanity: no Sanity client, GROQ or write token in the rehearsal or seed path/)
-  assert.match(result.stdout, /NATIVE CORPUS REHEARSAL OK: 20 domains, 62 records/)
+  assert.match(result.stdout, /NATIVE CORPUS REHEARSAL OK: 20 domains, 73 records/)
 
   // The derived decision artifacts and the shadow log are audited as stores.
   const shadows = domains.find((row) => row.domain === 'host.shadow')
   assert.equal(shadows.sourceCount, 1)
   assert.equal(shadows.digest, shadows.sourceDigest)
   const snapshots = domains.find((row) => row.domain === 'decision.policy-snapshots')
-  assert.equal(snapshots.sourceCount, 2, 'the seed decision carries two policy checks')
+  assert.equal(snapshots.sourceCount, 3, 'the seed decision carries two policy checks and the lifecycle fixture one snapshot')
   assert.equal(snapshots.digest, snapshots.sourceDigest)
+  // The deterministic lifecycle fixture gives these stores real rows: one
+  // approval, six audit entries (five on the parent, one on the rollback) and
+  // one rollback proposal.
+  const approvals = domains.find((row) => row.domain === 'decision.approvals')
+  assert.equal(approvals.sourceCount, 1)
+  assert.equal(approvals.digest, approvals.sourceDigest)
+  const audits = domains.find((row) => row.domain === 'decision.audit')
+  assert.equal(audits.sourceCount, 6)
+  assert.equal(audits.digest, audits.sourceDigest)
+  const rollbacks = domains.find((row) => row.domain === 'decision.rollbacks')
+  assert.equal(rollbacks.sourceCount, 1)
+  assert.equal(rollbacks.digest, rollbacks.sourceDigest)
   const process = domains.find((row) => row.domain === 'decision.process-definitions')
   assert.equal(process.sourceCount, 1, 'the decision lifecycle definition is one stored record')
   assert.equal(process.count, 1)
@@ -113,7 +125,7 @@ test('a second invocation over the same store reports the identical digest', () 
   const second = run('--root', store)
   assert.equal(second.status, 0, second.stderr)
   assert.equal(readFileSync(storedFile, 'utf8'), before, 'a replay rewrites no record')
-  assert.match(second.stdout, /0 writes, 61 already matched, 0 drifted/)
+  assert.match(second.stdout, /0 writes, 63 already matched, 0 drifted/)
   assert.deepEqual(totalDigest(second.stdout), totalDigest(first.stdout))
   assert.deepEqual(domainLines(second.stdout), domainLines(first.stdout))
 })
@@ -155,6 +167,25 @@ test('a changed process definition fails the audit and is not overwritten', () =
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).fields.name, 'Decision Lifecycle (edited outside the corpus)')
 })
 
+test('a changed lifecycle decision fails the audit and is not overwritten', () => {
+  const store = root()
+  const tenant = 'tenant-rehearsal'
+  assert.equal(run('--root', store, '--tenant', tenant).status, 0)
+  const file = path.join(store, tenant, 'decision', 'decision-rehearsal-lifecycle.json')
+  const stored = JSON.parse(readFileSync(file, 'utf8'))
+  stored.fields.title = 'Changed outside the corpus'
+  writeFileSync(file, JSON.stringify(stored))
+
+  const result = run('--root', store, '--tenant', tenant)
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^domain decisions: source 3, rehearsal 3, digest sha256:[0-9a-f]{64} != source sha256:[0-9a-f]{64}$/m)
+  assert.match(result.stdout, /first import: 0 writes, 62 already matched, 1 drifted/)
+  assert.match(result.stdout, /stored record\(s\) differ from the source corpus/)
+  assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
+  // Reported, never repaired: the edited decision is still on disk.
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).fields.title, 'Changed outside the corpus')
+})
+
 test('a rogue record in the tenant fails the count and digest audit', () => {
   const store = root()
   const tenant = 'tenant-rehearsal'
@@ -175,7 +206,7 @@ test('a rogue record in the tenant fails the count and digest audit', () => {
   )
   const result = run('--root', store, '--tenant', tenant)
   assert.equal(result.status, 1)
-  assert.match(result.stdout, /decisions: 2 rehearsal records for 1 source records/)
+  assert.match(result.stdout, /decisions: 4 rehearsal records for 3 source records/)
   assert.match(result.stdout, /NATIVE CORPUS REHEARSAL FAILED/)
   assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
 })

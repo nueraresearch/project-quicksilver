@@ -70,7 +70,8 @@ of the business content on both sides, marked `=` or `!=`:
   policies, entities, departments, objectives, workflows, evidence, decisions);
 - four derived decision artifacts counted where they live inside the decision
   record: `policyChecks`/`policySnapshot`, the approval record or `approvedBy`,
-  the `audit` entries, and the rollback record or `rollbackDecisionId`;
+  the `audit` entries, and a `kind: rollback` record (or a legacy
+  `rollback`/`rollbackDecisionId` field);
 - the decision process definition, written through the same `defineProcess`
   call the console uses and stored as one `decision-process` record in the
   `workflow` type, with its version, states and transitions;
@@ -81,12 +82,22 @@ of the business content on both sides, marked `=` or `!=`:
 
 A count or digest that differs on either side fails the run (exit 1). A second
 run must print the same counts and digests and `0 writes`, or the run fails. The
-process definition is the one decision store that is not a projection of the
-seed decision: it is written through `DecisionLifecycle.defineProcess`, so a
-replay proves its idempotency rather than reading it back. The seed decision is
-still `proposed`, so the approval, audit and rollback stores report 0 on both
-sides; their transitions, refusals and audit entries are covered by
-`apps/web/lib/native-decisions.test.ts` and `native-store-migrations.test.ts`.
+process definition is written through `DecisionLifecycle.defineProcess`, so a
+replay proves its idempotency rather than reading it back.
+
+The decision artifact stores are not zeros. A deterministic fixture,
+`decision-rehearsal-lifecycle`, is proposed, approved, executed, observed with a
+deviation and has a rollback proposed, all through the same `DecisionLifecycle`
+on a fixed clock. The rehearsal therefore writes and audits one approval, six
+audit entries and one rollback proposal, plus the fixture's policy snapshot and
+both decision records. The expected rows come from a reference run against the
+in-memory store; the rehearsal writes the same sequence through the file store
+and compares the read-back, so a changed record fails the digest. A second run
+finds both records and writes nothing. The seed decision itself stays
+`awaiting-approval`. Lifecycle transitions, refusals and different-human rules
+remain covered by `apps/web/lib/native-decisions.test.ts`,
+`quicksilver/engine/decisionLifecycle.test.ts` and
+`native-store-migrations.test.ts`.
 
 That audit is part of `npm run verify`. `npm run native:rehearsal:verify` makes a
 fresh temporary root, runs the rehearsal there, prints its count and digest

@@ -19,8 +19,11 @@
  * canonical business content (ids plus fields, excluding storage timestamps,
  * revisions and the tenant column), and compares it with the source corpus.
  * The stores are the ontology domains, the derived decision artifacts (policy
- * snapshots, approvals, audit entries, rollbacks), the operator collections and
- * the host shadow log. It then proves:
+ * snapshots, approvals, audit entries, rollbacks), the decision process
+ * definition, the operator collections and the host shadow log. The decision
+ * artifacts are not empty: a deterministic lifecycle fixture proposes a
+ * decision, has it approved and executed, observes a deviation and proposes a
+ * rollback, all through `DecisionLifecycle` on a fixed clock. It then proves:
  * - a second import produces identical counts and digests, writes nothing and
  *   creates no duplicates;
  * - a second tenant receives the same corpus and does not change the first;
@@ -51,8 +54,8 @@ import { NotFoundError } from '../quicksilver/cms/errors.ts'
 import { createRepositories, type RepositoryMap } from '../quicksilver/cms/repositories.ts'
 import { writeRehearsalReport } from '../quicksilver/host/rehearsal-report.ts'
 import { createHostShadowStore } from '../quicksilver/host/shadow-store.ts'
-import { FileStore, TenantRepository } from '../quicksilver/repository/index.ts'
-import type { OntologyType } from '../quicksilver/utils/types.ts'
+import { FileStore, MemoryStore, TenantRepository } from '../quicksilver/repository/index.ts'
+import type { NewOntologyRecord, OntologyRecord, OntologyType } from '../quicksilver/utils/types.ts'
 
 class RehearsalInputError extends Error {}
 
@@ -238,10 +241,32 @@ function decisionArtifacts(records: Array<{ id: string; fields: Record<string, u
       })
     }
 
-    const rollback = objectOf(fields.rollback)
-    if (rollback !== undefined) rollbacks.push({ id: record.id, content: { decisionId: record.id, ...rollback } })
-    else if (typeof fields.rollbackDecisionId === 'string') {
-      rollbacks.push({ id: record.id, content: { decisionId: record.id, rollbackDecisionId: fields.rollbackDecisionId } })
+    // The lifecycle stores a policy snapshot as one object, not a checks list.
+    const snapshot = objectOf(fields.policySnapshot)
+    if (!Array.isArray(fields.policyChecks) && !Array.isArray(fields.policySnapshot) && snapshot !== undefined) {
+      snapshots.push({ id: `${record.id}#policy`, content: { decisionId: record.id, ...snapshot } })
+    }
+
+    // A rollback is its own decision record, created by the lifecycle with
+    // `kind: rollback` and `rollbackOf`. Imported records may instead point at
+    // the rollback from the parent; both shapes describe one rollback store row.
+    if (fields.kind === 'rollback' && typeof fields.rollbackOf === 'string') {
+      rollbacks.push({
+        id: record.id,
+        content: {
+          decisionId: record.id,
+          rollbackOf: fields.rollbackOf,
+          status: fields.status,
+          description: fields.description,
+          deviation: fields.deviation,
+        },
+      })
+    } else {
+      const rollback = objectOf(fields.rollback)
+      if (rollback !== undefined) rollbacks.push({ id: record.id, content: { decisionId: record.id, ...rollback } })
+      else if (typeof fields.rollbackDecisionId === 'string') {
+        rollbacks.push({ id: record.id, content: { decisionId: record.id, rollbackDecisionId: fields.rollbackDecisionId } })
+      }
     }
   }
 
@@ -308,6 +333,151 @@ async function readDecisionProcess(root: string, tenantId: string): Promise<Doma
     .filter((record) => record.fields.kind === 'decision-process')
     .map((record) => ({ id: record.id, content: record.fields }))
   return { domain: PROCESS_DOMAIN, count: rows.length, digest: domainDigest(rows), fields: fieldNames(rows) }
+}
+
+/**
+ * A deterministic decision that really goes through the lifecycle.
+ *
+ * The seed decision is `awaiting-approval`, so the approval, audit and rollback
+ * stores would otherwise be empty on both sides. This fixture drives one
+ * decision through propose, approve, execute, observe a deviation and propose a
+ * rollback through `DecisionLifecycle`, with a fixed clock so every timestamp,
+ * id and digest is the same on every run and on every machine. The expected
+ * rows come from a reference run against the in-memory store; the rehearsal
+ * writes the same sequence through the file store and compares the read-back.
+ * A second run finds both records and writes nothing.
+ */
+const LIFECYCLE_FIXTURE_AT = '2026-06-01T09:00:00.000Z'
+const LIFECYCLE_FIXTURE_DECISION_ID = 'decision-rehearsal-lifecycle'
+const LIFECYCLE_FIXTURE_APPROVER = 'entity-marcus-webb'
+const LIFECYCLE_FIXTURE_REQUESTER = 'entity-diego-ruiz'
+const LIFECYCLE_FIXTURE_EXECUTOR = 'entity-lisa-park'
+const LIFECYCLE_FIXTURE_OBSERVER = 'entity-tom-bradley'
+const LIFECYCLE_REFERENCE_TENANT = 'tenant-rehearsal-reference'
+
+/** One instant for every lifecycle write, so the fixture never depends on wall time. */
+function lifecycleClock(): () => Date {
+  return () => new Date(LIFECYCLE_FIXTURE_AT)
+}
+
+/** The entities and capability the fixture resolves against, for the in-memory reference run. */
+function lifecyclePrerequisites(): NewOntologyRecord[] {
+  return [
+    { id: 'entity-engineering-agent', type: 'entity', fields: { name: 'Engineering Agent', kind: 'agent' } },
+    { id: 'cap-process-param', type: 'capability', fields: { name: 'Process parameter change' } },
+    { id: LIFECYCLE_FIXTURE_APPROVER, type: 'entity', fields: { name: 'Marcus Webb', kind: 'human' } },
+    { id: LIFECYCLE_FIXTURE_REQUESTER, type: 'entity', fields: { name: 'Diego Ruiz', kind: 'human' } },
+    { id: LIFECYCLE_FIXTURE_EXECUTOR, type: 'entity', fields: { name: 'Lisa Park', kind: 'human' } },
+    { id: LIFECYCLE_FIXTURE_OBSERVER, type: 'entity', fields: { name: 'Tom Bradley', kind: 'human' } },
+  ]
+}
+
+type FixtureRow = { id: string; fields: Record<string, unknown> }
+
+/**
+ * Run the one fixture sequence and read both decision records back. The
+ * authorization port says the kernel would request a human approval; the
+ * approval itself is the human step the lifecycle requires.
+ */
+async function runLifecycleFixture(repository: TenantRepository, tenantId: string): Promise<FixtureRow[]> {
+  const scope = { tenantId, principalId: REHEARSAL_ACTOR }
+  for (const record of lifecyclePrerequisites()) {
+    if ((await repository.get(scope, record.type, record.id)) === undefined) {
+      await repository.put(scope, record)
+    }
+  }
+  const lifecycle = new DecisionLifecycle({
+    repository,
+    authorize: () => ({ authorized: true, recommendation: 'request-approval' }),
+  })
+  await lifecycle.defineProcess(scope, DECISION_LIFECYCLE_PROCESS)
+  const proposed = await lifecycle.propose(scope, {
+    id: LIFECYCLE_FIXTURE_DECISION_ID,
+    title: 'Rehearsal: raise the CNC 2 feed rate by 3%',
+    description: 'A deterministic decision approved, executed, observed with a deviation and proposed for rollback.',
+    selectedAction: 'Raise the CNC 2 feed rate by 3%',
+    actorId: 'entity-engineering-agent',
+    capabilityId: 'cap-process-param',
+    riskLevel: 3,
+    requiredApproval: true,
+    processDefinitionId: DECISION_LIFECYCLE_PROCESS.id,
+  })
+  await lifecycle.approve(scope, proposed.id, {
+    approvedBy: LIFECYCLE_FIXTURE_APPROVER,
+    human: true,
+    justification: 'The change is reversible and the risk is bounded.',
+  })
+  await lifecycle.execute(scope, proposed.id, {
+    executedBy: LIFECYCLE_FIXTURE_EXECUTOR,
+    human: true,
+    outcome: 'succeeded',
+  })
+  await lifecycle.observe(scope, proposed.id, {
+    observedBy: LIFECYCLE_FIXTURE_OBSERVER,
+    human: true,
+    note: 'Surface finish moved outside tolerance after the change.',
+    deviation: true,
+  })
+  const rollback = await lifecycle.rollback(scope, proposed.id, {
+    requestedBy: LIFECYCLE_FIXTURE_REQUESTER,
+    human: true,
+    reason: 'The deviation put the batch outside tolerance; return to the last known-good parameter.',
+    deviation: { detected: true },
+  })
+  const rows: FixtureRow[] = []
+  for (const id of [proposed.id, rollback.id]) {
+    const record = await repository.get(scope, 'decision', id)
+    if (record === undefined) fail(`the lifecycle fixture did not store decision ${id}`)
+    rows.push({ id: record.id, fields: record.fields })
+  }
+  return rows
+}
+
+/** The expected fixture rows, from a reference run against the in-memory store. */
+async function referenceLifecycleRecords(): Promise<FixtureRow[]> {
+  return runLifecycleFixture(new TenantRepository(new MemoryStore(), { now: lifecycleClock() }), LIFECYCLE_REFERENCE_TENANT)
+}
+
+/** Write the fixture through the file store once; a replay compares it and writes nothing. */
+async function importDecisionLifecycleFixture(root: string, tenantId: string, expected: FixtureRow[]): Promise<WriteRun> {
+  const repository = new TenantRepository(new FileStore(root), { now: lifecycleClock() })
+  const scope = { tenantId, principalId: REHEARSAL_ACTOR }
+  const stored: Array<OntologyRecord | undefined> = []
+  for (const row of expected) stored.push(await repository.get(scope, 'decision', row.id))
+  if (stored.every((record) => record === undefined)) {
+    await runLifecycleFixture(repository, tenantId)
+    return { written: expected.length, unchanged: 0, drifted: 0 }
+  }
+  const run: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
+  expected.forEach((row, index) => {
+    const record = stored[index]
+    if (record !== undefined && digest(record.fields) === digest(row.fields)) run.unchanged += 1
+    else run.drifted += 1
+  })
+  return run
+}
+
+/**
+ * Copy the expected fixture rows into the second tenant. The isolation pass
+ * proves tenant separation, not the lifecycle again, so it imports the records
+ * the reference run produced.
+ */
+async function importDecisionLifecycleFixtureCopy(root: string, tenantId: string, expected: FixtureRow[]): Promise<WriteRun> {
+  const repository = new TenantRepository(new FileStore(root), { now: lifecycleClock() })
+  const scope = { tenantId, principalId: REHEARSAL_ACTOR }
+  const run: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
+  for (const row of expected) {
+    const record = await repository.get(scope, 'decision', row.id)
+    if (record === undefined) {
+      await repository.put(scope, { id: row.id, type: 'decision', fields: row.fields })
+      run.written += 1
+    } else if (digest(record.fields) === digest(row.fields)) {
+      run.unchanged += 1
+    } else {
+      run.drifted += 1
+    }
+  }
+  return run
 }
 
 function repositoriesAt(root: string): RepositoryMap {
@@ -551,9 +721,23 @@ async function main(): Promise<number> {
   const options = parseOptions(process.argv.slice(2))
   if (!existsSync(options.root)) mkdirSync(options.root, { recursive: true, mode: 0o700 })
 
+  // The expected lifecycle rows come from a reference run with the same fixed
+  // clock. They are part of the decision source corpus, together with the seed
+  // decision, so the artifact stores are audited with real records, not zeros.
+  const lifecycleFixture = await referenceLifecycleRecords()
+  const decisionSource: FixtureRow[] = [
+    ...ontologyCorpus().find((group) => group.type === 'decision')!.records,
+    ...lifecycleFixture,
+  ]
   const ontologySource = ontologyCorpus().flatMap((group) => {
+    if (group.type === 'decision') {
+      return [
+        { domain: group.domain, rows: decisionSource.map((record) => ({ id: record.id, content: record.fields })) },
+        ...decisionArtifacts(decisionSource),
+      ]
+    }
     const rows = group.records.map((record) => ({ id: record.id, content: record.fields }))
-    return group.type === 'decision' ? [{ domain: group.domain, rows }, ...decisionArtifacts(group.records)] : [{ domain: group.domain, rows }]
+    return [{ domain: group.domain, rows }]
   })
   const source = [
     ...ontologySource,
@@ -581,6 +765,7 @@ async function main(): Promise<number> {
   }
   addRun(await importOntology(options.root, options.tenant))
   addRun(await importDecisionProcess(options.root, options.tenant))
+  addRun(await importDecisionLifecycleFixture(options.root, options.tenant, lifecycleFixture))
   addRun(await importOperators(options.root, options.tenant))
   addRun(await importShadow(options.root, options.tenant))
   console.log(`first import: ${firstWrite.written} writes, ${firstWrite.unchanged} already matched, ${firstWrite.drifted} drifted`)
@@ -625,6 +810,7 @@ async function main(): Promise<number> {
   }
   addSecond(await importOntology(options.root, options.tenant))
   addSecond(await importDecisionProcess(options.root, options.tenant))
+  addSecond(await importDecisionLifecycleFixture(options.root, options.tenant, lifecycleFixture))
   addSecond(await importOperators(options.root, options.tenant))
   addSecond(await importShadow(options.root, options.tenant))
   const second = await report(options.root, options.tenant)
@@ -643,6 +829,7 @@ async function main(): Promise<number> {
   const isolationSuffix = '-isolation'
   await importOntology(options.root, options.otherTenant, isolationSuffix)
   await importDecisionProcess(options.root, options.otherTenant)
+  await importDecisionLifecycleFixtureCopy(options.root, options.otherTenant, lifecycleFixture)
   await importOperators(options.root, options.otherTenant, isolationSuffix)
   await importShadow(options.root, options.otherTenant, isolationSuffix)
   const other = await report(options.root, options.otherTenant, isolationSuffix)

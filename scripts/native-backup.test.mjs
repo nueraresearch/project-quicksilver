@@ -49,12 +49,12 @@ test('a backup prints per-domain counts and digests that verify', () => {
   assert.equal(backup.status, 0, `${backup.stdout}${backup.stderr}`)
   assert.match(backup.stdout, /^domains: 68$/m)
   assert.match(backup.stdout, /^domain entity: 18 records, digest sha256:[0-9a-f]{64}$/m)
-  assert.match(backup.stdout, /^domain decision: 1 records, digest sha256:[0-9a-f]{64}$/m)
+  assert.match(backup.stdout, /^domain decision: 3 records, digest sha256:[0-9a-f]{64}$/m)
   // Audit and revision rows are part of the backup, not skipped.
   assert.match(backup.stdout, /^domain qs_content_revisions: 5 records, digest sha256:[0-9a-f]{64}$/m)
   assert.match(backup.stdout, /^empty domains: 53 with 0 records each$/m)
-  assert.equal(total(backup.stdout).count, 64)
-  assert.match(backup.stdout, /NATIVE CMS BACKUP OK: 68 domains, 64 records/)
+  assert.equal(total(backup.stdout).count, 66)
+  assert.match(backup.stdout, /NATIVE CMS BACKUP OK: 68 domains, 66 records/)
 
   // Every C1 table is listed in the file, including the ones that hold no rows.
   const file = JSON.parse(readFileSync(out, 'utf8'))
@@ -89,12 +89,12 @@ test('restore lands every row in a fresh store and is idempotent', () => {
   const target = path.join(dir, 'restored')
   const first = node(backupScript, ['restore', '--root', target, '--backup', out])
   assert.equal(first.status, 0, `${first.stdout}${first.stderr}`)
-  assert.match(first.stdout, /^written: 64 record\(s\); already present: 0$/m)
+  assert.match(first.stdout, /^written: 66 record\(s\); already present: 0$/m)
   assert.deepEqual(total(first.stdout), total(backup.stdout))
 
   const again = node(backupScript, ['restore', '--root', target, '--backup', out])
   assert.equal(again.status, 0, `${again.stdout}${again.stderr}`)
-  assert.match(again.stdout, /^written: 0 record\(s\); already present: 64$/m)
+  assert.match(again.stdout, /^written: 0 record\(s\); already present: 66$/m)
   assert.deepEqual(total(again.stdout), total(backup.stdout))
 
   // A backup of the restored store equals the original backup.

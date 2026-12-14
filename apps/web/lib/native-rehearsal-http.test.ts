@@ -140,7 +140,7 @@ test('each tenant lists only its own rehearsal report', async () => {
     assert.equal(reports[0]!.tenantId, tenant)
     assert.equal(reports[0]!.domainCount, 20)
     assert.equal(reports[0]!.absentFieldCount, 0)
-    assert.equal((reports[0]!.total as Json).count, 62)
+    assert.equal((reports[0]!.total as Json).count, 73)
     assert.equal(JSON.stringify(listed.body).includes(reportIds[other]!), false)
   }
 })
@@ -161,8 +161,9 @@ test('the report carries every domain count and digest the rehearsal computed', 
   ])
   assert.deepEqual(report.absentFields, [])
   assert.equal((report.total as Json).count, domains.reduce((sum, row) => sum + Number(row.count), 0))
-  // Counts are exact, including the artifacts the seed decision does not carry
-  // yet: an empty store reports 0 on both sides rather than being left out.
+  // Counts are exact. The deterministic lifecycle fixture gives the approval,
+  // audit and rollback stores real rows; a store with no rows still reports 0
+  // on both sides rather than being left out.
   const expectedCounts: Record<string, number> = {
     organization: 1,
     capabilities: 10,
@@ -172,11 +173,11 @@ test('the report carries every domain count and digest the rehearsal computed', 
     objectives: 3,
     workflows: 2,
     evidence: 6,
-    decisions: 1,
-    'decision.policy-snapshots': 2,
-    'decision.approvals': 0,
-    'decision.audit': 0,
-    'decision.rollbacks': 0,
+    decisions: 3,
+    'decision.policy-snapshots': 3,
+    'decision.approvals': 1,
+    'decision.audit': 6,
+    'decision.rollbacks': 1,
     'decision.process-definitions': 1,
     'operator.commitments': 1,
     'operator.scheduled-items': 1,
