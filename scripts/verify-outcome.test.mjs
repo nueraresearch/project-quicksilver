@@ -40,7 +40,7 @@ function fixture() {
       "if (script === 'typecheck') process.exit(0)",
       "if (script === 'native:rehearsal:verify') {",
       "  if (process.env.QS_VERIFY_REHEARSAL !== 'silent') {",
-      "    console.log('NATIVE CORPUS REHEARSAL OK: 19 domains, 61 records, digest sha256:' + '0'.repeat(64) + ', absent fields: 0.')",
+      "    console.log('NATIVE CORPUS REHEARSAL OK: 20 domains, 62 records, digest sha256:' + '0'.repeat(64) + ', absent fields: 0.')",
       '  }',
       '  process.exit(0)',
       '}',

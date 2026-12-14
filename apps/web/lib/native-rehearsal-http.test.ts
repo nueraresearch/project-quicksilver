@@ -138,9 +138,9 @@ test('each tenant lists only its own rehearsal report', async () => {
     const reports = listed.body.reports as Json[]
     assert.deepEqual(reports.map((row) => row.id), [reportIds[tenant]])
     assert.equal(reports[0]!.tenantId, tenant)
-    assert.equal(reports[0]!.domainCount, 19)
+    assert.equal(reports[0]!.domainCount, 20)
     assert.equal(reports[0]!.absentFieldCount, 0)
-    assert.equal((reports[0]!.total as Json).count, 61)
+    assert.equal((reports[0]!.total as Json).count, 62)
     assert.equal(JSON.stringify(listed.body).includes(reportIds[other]!), false)
   }
 })
@@ -155,6 +155,7 @@ test('the report carries every domain count and digest the rehearsal computed', 
     'organization', 'capabilities', 'policies', 'entities', 'departments', 'objectives',
     'workflows', 'evidence', 'decisions',
     'decision.policy-snapshots', 'decision.approvals', 'decision.audit', 'decision.rollbacks',
+    'decision.process-definitions',
     'operator.commitments', 'operator.scheduled-items', 'operator.reviews', 'operator.metrics', 'operator.experiments',
     'host.shadow',
   ])
@@ -176,6 +177,7 @@ test('the report carries every domain count and digest the rehearsal computed', 
     'decision.approvals': 0,
     'decision.audit': 0,
     'decision.rollbacks': 0,
+    'decision.process-definitions': 1,
     'operator.commitments': 1,
     'operator.scheduled-items': 1,
     'operator.reviews': 1,

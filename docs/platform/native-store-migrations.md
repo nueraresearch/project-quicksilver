@@ -62,7 +62,7 @@ The read models are derived in code, not in a query language: the queue buckets 
 
 ## Rehearsal stores
 
-`npm run native:rehearsal -- --root <dir>` audits 19 stores on a clean root and
+`npm run native:rehearsal -- --root <dir>` audits 20 stores on a clean root and
 prints, for each one, the source count, the rehearsal count and a SHA-256 digest
 of the business content on both sides, marked `=` or `!=`:
 
@@ -71,13 +71,22 @@ of the business content on both sides, marked `=` or `!=`:
 - four derived decision artifacts counted where they live inside the decision
   record: `policyChecks`/`policySnapshot`, the approval record or `approvedBy`,
   the `audit` entries, and the rollback record or `rollbackDecisionId`;
+- the decision process definition, written through the same `defineProcess`
+  call the console uses and stored as one `decision-process` record in the
+  `workflow` type, with its version, states and transitions;
 - the five C1 operator collections (commitments, scheduled items, reviews,
   metrics, experiments);
 - the host shadow log (`host-shadow/` under the same root), written through
   `createHostShadowStore` with one recommendation and one overlay.
 
 A count or digest that differs on either side fails the run (exit 1). A second
-run must print the same counts and digests and `0 writes`, or the run fails.
+run must print the same counts and digests and `0 writes`, or the run fails. The
+process definition is the one decision store that is not a projection of the
+seed decision: it is written through `DecisionLifecycle.defineProcess`, so a
+replay proves its idempotency rather than reading it back. The seed decision is
+still `proposed`, so the approval, audit and rollback stores report 0 on both
+sides; their transitions, refusals and audit entries are covered by
+`apps/web/lib/native-decisions.test.ts` and `native-store-migrations.test.ts`.
 
 That audit is part of `npm run verify`. `npm run native:rehearsal:verify` makes a
 fresh temporary root, runs the rehearsal there, prints its count and digest

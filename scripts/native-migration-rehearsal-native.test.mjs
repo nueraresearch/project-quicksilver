@@ -50,7 +50,7 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
   const result = run('--root', store)
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`)
   const domains = domainLines(result.stdout)
-  assert.equal(domains.length, 19, 'expected every ontology, artifact, operator and shadow store')
+  assert.equal(domains.length, 20, 'expected every ontology, artifact, process, operator and shadow store')
   assert.deepEqual(domains.map((row) => row.domain), [
     'organization',
     'capabilities',
@@ -65,6 +65,7 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
     'decision.approvals',
     'decision.audit',
     'decision.rollbacks',
+    'decision.process-definitions',
     'operator.commitments',
     'operator.scheduled-items',
     'operator.reviews',
@@ -72,7 +73,7 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
     'operator.experiments',
     'host.shadow',
   ])
-  assert.equal(domains.reduce((sum, row) => sum + row.sourceCount, 0), 61)
+  assert.equal(domains.reduce((sum, row) => sum + row.sourceCount, 0), 62)
   for (const row of domains) {
     assert.match(row.digest, /^sha256:[0-9a-f]{64}$/)
     // Every source row landed: same count, same digest, no field absent.
@@ -80,13 +81,13 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
     assert.equal(row.digest, row.sourceDigest, `${row.domain} rehearsal digest equals the source digest`)
     assert.equal(row.relation, '=', `${row.domain} reports a match`)
   }
-  assert.match(result.stdout, /^absent fields: none across 19 domains$/m)
-  assert.match(result.stdout, /corpus: 61 source records in 19 domains/)
-  assert.match(result.stdout, /^first import: 60 writes, 0 already matched, 0 drifted$/m)
-  assert.match(result.stdout, /second run: identical counts and digests \(idempotent, no duplicates\); 0 writes, 60 already matched, 0 drifted/)
+  assert.match(result.stdout, /^absent fields: none across 20 domains$/m)
+  assert.match(result.stdout, /corpus: 62 source records in 20 domains/)
+  assert.match(result.stdout, /^first import: 61 writes, 0 already matched, 0 drifted$/m)
+  assert.match(result.stdout, /second run: identical counts and digests \(idempotent, no duplicates\); 0 writes, 61 already matched, 0 drifted/)
   assert.match(result.stdout, /tenant isolation: second tenant matches under namespaced ids, primary unchanged; third tenant empty/)
   assert.match(result.stdout, /sanity: no Sanity client, GROQ or write token in the rehearsal or seed path/)
-  assert.match(result.stdout, /NATIVE CORPUS REHEARSAL OK: 19 domains, 61 records/)
+  assert.match(result.stdout, /NATIVE CORPUS REHEARSAL OK: 20 domains, 62 records/)
 
   // The derived decision artifacts and the shadow log are audited as stores.
   const shadows = domains.find((row) => row.domain === 'host.shadow')
@@ -95,6 +96,11 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
   const snapshots = domains.find((row) => row.domain === 'decision.policy-snapshots')
   assert.equal(snapshots.sourceCount, 2, 'the seed decision carries two policy checks')
   assert.equal(snapshots.digest, snapshots.sourceDigest)
+  const process = domains.find((row) => row.domain === 'decision.process-definitions')
+  assert.equal(process.sourceCount, 1, 'the decision lifecycle definition is one stored record')
+  assert.equal(process.count, 1)
+  assert.equal(process.digest, process.sourceDigest)
+  assert.equal(process.relation, '=')
 })
 
 test('a second invocation over the same store reports the identical digest', () => {
@@ -107,7 +113,7 @@ test('a second invocation over the same store reports the identical digest', () 
   const second = run('--root', store)
   assert.equal(second.status, 0, second.stderr)
   assert.equal(readFileSync(storedFile, 'utf8'), before, 'a replay rewrites no record')
-  assert.match(second.stdout, /0 writes, 60 already matched, 0 drifted/)
+  assert.match(second.stdout, /0 writes, 61 already matched, 0 drifted/)
   assert.deepEqual(totalDigest(second.stdout), totalDigest(first.stdout))
   assert.deepEqual(domainLines(second.stdout), domainLines(first.stdout))
 })
@@ -129,6 +135,24 @@ test('a changed field with the same count fails the digest audit and is not over
   assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
   // The rehearsal reports the drift; it does not quietly repair it.
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).fields.name, 'CNC 2 (edited outside the corpus)')
+})
+
+test('a changed process definition fails the audit and is not overwritten', () => {
+  const store = root()
+  const tenant = 'tenant-rehearsal'
+  assert.equal(run('--root', store, '--tenant', tenant).status, 0)
+  const file = path.join(store, tenant, 'workflow', 'process-decision-lifecycle.json')
+  const stored = JSON.parse(readFileSync(file, 'utf8'))
+  stored.fields.name = 'Decision Lifecycle (edited outside the corpus)'
+  writeFileSync(file, JSON.stringify(stored))
+
+  const result = run('--root', store, '--tenant', tenant)
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^domain decision.process-definitions: source 1, rehearsal 1, digest sha256:[0-9a-f]{64} != source sha256:[0-9a-f]{64}$/m)
+  assert.match(result.stdout, /stored record\(s\) differ from the source corpus/)
+  assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
+  // Reported, never repaired: the edited definition is still on disk.
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).fields.name, 'Decision Lifecycle (edited outside the corpus)')
 })
 
 test('a rogue record in the tenant fails the count and digest audit', () => {
@@ -173,7 +197,7 @@ test('the passing audit writes a deterministic report for every tracked domain',
   assert.equal(artifact.version, 1)
   assert.equal(artifact.tenantId, 'tenant-rehearsal')
   assert.deepEqual(artifact.domains.map((row) => row.domain), domainLines(first.stdout).map((row) => row.domain))
-  assert.equal(artifact.domains.length, 19, 'every tracked domain is in the report')
+  assert.equal(artifact.domains.length, 20, 'every tracked domain is in the report')
   assert.deepEqual(artifact.absentFields, [])
   const [totalCount, totalDigestValue] = totalDigest(first.stdout)
   assert.equal(artifact.total.count, Number(totalCount))

@@ -10,9 +10,9 @@
  * and a host action write the same records under the same tenant.
  */
 import {
+  DECISION_LIFECYCLE_PROCESS,
   DecisionLifecycle,
   recordedDeviation,
-  type DecisionProcessDefinition,
 } from '@quicksilver/strapi-plugin-quicksilver/engine/decisionLifecycle.ts'
 import { createKernelAuthorizer } from '@quicksilver/strapi-plugin-quicksilver/host/kernel-authorize.ts'
 import { FileStore, TenantRepository, type OntologyRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
@@ -30,23 +30,8 @@ import type { NativeCaller } from './native-host.ts'
 
 export const NATIVE_DECISION_STORE_ENV = 'QUICKSILVER_NATIVE_DECISION_STORE_DIR'
 
-/** The decision lifecycle states the native store accepts, in lifecycle order. */
-export const DECISION_LIFECYCLE_PROCESS: DecisionProcessDefinition = {
-  id: 'decision-lifecycle',
-  name: 'Decision Lifecycle',
-  version: 1,
-  states: ['proposed', 'approved', 'executed', 'failed', 'rejected', 'rollback-proposed', 'rolled-back'],
-  transitions: [
-    { id: 'approve', from: 'proposed', to: 'approved', actor: 'human' },
-    { id: 'reject', from: 'proposed', to: 'rejected', actor: 'human' },
-    { id: 'execute', from: 'approved', to: 'executed', actor: 'human' },
-    { id: 'fail', from: 'approved', to: 'failed', actor: 'human' },
-    { id: 'rollback', from: 'approved', to: 'rollback-proposed', actor: 'human' },
-    { id: 'rollback-executed', from: 'executed', to: 'rollback-proposed', actor: 'human' },
-    { id: 'resume', from: 'rollback-proposed', to: 'approved', actor: 'human' },
-    { id: 'execute-rollback', from: 'rollback-proposed', to: 'rolled-back', actor: 'human' },
-  ],
-}
+/** The canonical lifecycle definition, re-exported so decision callers keep one import. */
+export { DECISION_LIFECYCLE_PROCESS }
 
 /** Where the native decision records live. Tests get an isolated directory. */
 export function nativeDecisionStoreDir(env: Readonly<Record<string, string | undefined>> = process.env): string {

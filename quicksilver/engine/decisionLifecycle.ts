@@ -126,6 +126,30 @@ export interface DecisionProcessDefinition {
   transitions: Array<{ id: string; from: string; to: string; actor: 'human' | 'system' }>
 }
 
+/**
+ * The canonical decision lifecycle the native stores use.
+ *
+ * It lives here, beside the type and the validator, so the console and the
+ * migration rehearsal write the same definition. `defineProcess` stores it in
+ * the tenant's `workflow` store as a `decision-process` record.
+ */
+export const DECISION_LIFECYCLE_PROCESS: DecisionProcessDefinition = {
+  id: 'decision-lifecycle',
+  name: 'Decision Lifecycle',
+  version: 1,
+  states: ['proposed', 'approved', 'executed', 'failed', 'rejected', 'rollback-proposed', 'rolled-back'],
+  transitions: [
+    { id: 'approve', from: 'proposed', to: 'approved', actor: 'human' },
+    { id: 'reject', from: 'proposed', to: 'rejected', actor: 'human' },
+    { id: 'execute', from: 'approved', to: 'executed', actor: 'human' },
+    { id: 'fail', from: 'approved', to: 'failed', actor: 'human' },
+    { id: 'rollback', from: 'approved', to: 'rollback-proposed', actor: 'human' },
+    { id: 'rollback-executed', from: 'executed', to: 'rollback-proposed', actor: 'human' },
+    { id: 'resume', from: 'rollback-proposed', to: 'approved', actor: 'human' },
+    { id: 'execute-rollback', from: 'rollback-proposed', to: 'rolled-back', actor: 'human' },
+  ],
+}
+
 export interface DecisionActionFingerprintInput {
   decisionId: string
   selectedAction: string

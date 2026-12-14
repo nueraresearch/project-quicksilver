@@ -45,6 +45,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { seedOntologyRecords } from '../apps/studio/seed/native.ts'
+import { DECISION_LIFECYCLE_PROCESS, DecisionLifecycle } from '../quicksilver/engine/decisionLifecycle.ts'
 import { FileStore as CmsFileStore } from '../quicksilver/cms/file-store.ts'
 import { NotFoundError } from '../quicksilver/cms/errors.ts'
 import { createRepositories, type RepositoryMap } from '../quicksilver/cms/repositories.ts'
@@ -252,6 +253,63 @@ function decisionArtifacts(records: Array<{ id: string; fields: Record<string, u
   ]
 }
 
+/**
+ * The decision process definition is a migrated store of its own: the
+ * lifecycle keeps it as a `decision-process` record in the tenant's
+ * `workflow` type, not as a field on a decision. The rehearsal writes it
+ * through the same `defineProcess` call the console uses, so the record, its
+ * version and its structured transitions are audited like every other store.
+ */
+const PROCESS_DOMAIN = 'decision.process-definitions'
+const PROCESS_RECORD_ID = `process-${DECISION_LIFECYCLE_PROCESS.id}`
+
+function processDefinitionContent(): Record<string, unknown> {
+  return {
+    kind: 'decision-process',
+    name: DECISION_LIFECYCLE_PROCESS.name,
+    version: DECISION_LIFECYCLE_PROCESS.version,
+    states: [...DECISION_LIFECYCLE_PROCESS.states],
+    transitions: DECISION_LIFECYCLE_PROCESS.transitions.map((transition) => ({ ...transition })),
+  }
+}
+
+function processDefinitionRows(): Array<{ id: string; content: unknown }> {
+  return [{ id: PROCESS_RECORD_ID, content: processDefinitionContent() }]
+}
+
+/** Write the process definition once; a stored definition is compared, not rewritten. */
+async function importDecisionProcess(root: string, tenantId: string): Promise<WriteRun> {
+  const repository = new TenantRepository(new FileStore(root))
+  const scope = { tenantId, principalId: REHEARSAL_ACTOR }
+  const lifecycle = new DecisionLifecycle({
+    repository,
+    // `defineProcess` never authorizes; a decision transition reaching this
+    // stub would be a rehearsal bug, so it throws rather than allowing one.
+    authorize: () => {
+      throw new Error('the rehearsal writes the process definition only')
+    },
+  })
+  const run: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
+  const existing = await repository.get(scope, 'workflow', PROCESS_RECORD_ID)
+  if (existing === undefined) {
+    await lifecycle.defineProcess(scope, DECISION_LIFECYCLE_PROCESS)
+    run.written += 1
+    return run
+  }
+  if (digest(existing.fields) === digest(processDefinitionContent())) run.unchanged += 1
+  else run.drifted += 1
+  return run
+}
+
+async function readDecisionProcess(root: string, tenantId: string): Promise<DomainResult> {
+  const repository = new TenantRepository(new FileStore(root))
+  const scope = { tenantId, principalId: REHEARSAL_ACTOR }
+  const rows = (await repository.list(scope, 'workflow'))
+    .filter((record) => record.fields.kind === 'decision-process')
+    .map((record) => ({ id: record.id, content: record.fields }))
+  return { domain: PROCESS_DOMAIN, count: rows.length, digest: domainDigest(rows), fields: fieldNames(rows) }
+}
+
 function repositoriesAt(root: string): RepositoryMap {
   return createRepositories(new CmsFileStore({ root }))
 }
@@ -390,7 +448,11 @@ async function readOntology(root: string, tenantId: string, idSuffix = ''): Prom
   const scope = { tenantId, principalId: REHEARSAL_ACTOR }
   const results: DomainResult[] = []
   for (const group of ontologyCorpus()) {
-    const records = await repository.list(scope, group.type)
+    const records = (await repository.list(scope, group.type)).filter(
+      // The decision process definition lives in the same `workflow` type; it is
+      // audited as `decision.process-definitions`, never as a seed workflow.
+      (record) => group.type !== 'workflow' || record.fields.kind !== 'decision-process',
+    )
     const rows = records.map((record) => ({ id: unscopedId(record.id, idSuffix), content: record.fields }))
     results.push({ domain: group.domain, count: rows.length, digest: domainDigest(rows), fields: fieldNames(rows) })
     if (group.type === 'decision') {
@@ -419,6 +481,7 @@ async function readOperators(root: string, tenantId: string, idSuffix = ''): Pro
 async function report(root: string, tenantId: string, idSuffix = ''): Promise<DomainResult[]> {
   return [
     ...(await readOntology(root, tenantId, idSuffix)),
+    await readDecisionProcess(root, tenantId),
     ...(await readOperators(root, tenantId, idSuffix)),
     await readShadow(root, tenantId, idSuffix),
   ]
@@ -494,6 +557,7 @@ async function main(): Promise<number> {
   })
   const source = [
     ...ontologySource,
+    ...processDefinitionRows().map((row) => ({ domain: PROCESS_DOMAIN, rows: [row] })),
     ...operatorCorpus().map((group) => ({
       domain: group.domain,
       rows: group.records.map((record) => ({ id: String(record.id), content: businessContent(record) })),
@@ -516,6 +580,7 @@ async function main(): Promise<number> {
     firstWrite.drifted += run.drifted
   }
   addRun(await importOntology(options.root, options.tenant))
+  addRun(await importDecisionProcess(options.root, options.tenant))
   addRun(await importOperators(options.root, options.tenant))
   addRun(await importShadow(options.root, options.tenant))
   console.log(`first import: ${firstWrite.written} writes, ${firstWrite.unchanged} already matched, ${firstWrite.drifted} drifted`)
@@ -559,6 +624,7 @@ async function main(): Promise<number> {
     secondWrite.drifted += run.drifted
   }
   addSecond(await importOntology(options.root, options.tenant))
+  addSecond(await importDecisionProcess(options.root, options.tenant))
   addSecond(await importOperators(options.root, options.tenant))
   addSecond(await importShadow(options.root, options.tenant))
   const second = await report(options.root, options.tenant)
@@ -576,6 +642,7 @@ async function main(): Promise<number> {
   // tenant is untouched and a third is empty.
   const isolationSuffix = '-isolation'
   await importOntology(options.root, options.otherTenant, isolationSuffix)
+  await importDecisionProcess(options.root, options.otherTenant)
   await importOperators(options.root, options.otherTenant, isolationSuffix)
   await importShadow(options.root, options.otherTenant, isolationSuffix)
   const other = await report(options.root, options.otherTenant, isolationSuffix)
