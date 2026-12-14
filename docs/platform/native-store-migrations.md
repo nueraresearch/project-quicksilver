@@ -60,6 +60,25 @@ The read models are derived in code, not in a query language: the queue buckets 
 
 `QUICKSILVER_NATIVE_OPERATOR_STORE_DIR` sets the root, else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No operator module imports the Sanity client; `operator-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `native-operator-reads.test.ts` checks the six routes, the four pages, the libraries and the boundary ledger for a Sanity import, a `client.fetch` or a `*[_type` query.
 
+## Rehearsal stores
+
+`npm run native:rehearsal -- --root <dir>` audits 19 stores on a clean root and
+prints, for each one, the source count, the rehearsal count and a SHA-256 digest
+of the business content on both sides, marked `=` or `!=`:
+
+- the nine ontology domains written by the seed (organization, capabilities,
+  policies, entities, departments, objectives, workflows, evidence, decisions);
+- four derived decision artifacts counted where they live inside the decision
+  record: `policyChecks`/`policySnapshot`, the approval record or `approvedBy`,
+  the `audit` entries, and the rollback record or `rollbackDecisionId`;
+- the five C1 operator collections (commitments, scheduled items, reviews,
+  metrics, experiments);
+- the host shadow log (`host-shadow/` under the same root), written through
+  `createHostShadowStore` with one recommendation and one overlay.
+
+A count or digest that differs on either side fails the run (exit 1). A second
+run must print the same counts and digests and `0 writes`, or the run fails.
+
 ## Seed corpus
 
 The seed is not a separate store: `npm run seed` writes the ontology records the
