@@ -15,10 +15,14 @@
  *   the Sanity-era seed had no operator rows but the native operator
  *   collections are a migrated domain.
  *
- * For every domain it reports the record count and a SHA-256 digest of the
+ * For every store it reports the record count and a SHA-256 digest of the
  * canonical business content (ids plus fields, excluding storage timestamps,
- * revisions and the tenant column). It then proves:
- * - a second import produces identical counts and digests with no duplicates;
+ * revisions and the tenant column), and compares it with the source corpus.
+ * The stores are the ontology domains, the derived decision artifacts (policy
+ * snapshots, approvals, audit entries, rollbacks), the operator collections and
+ * the host shadow log. It then proves:
+ * - a second import produces identical counts and digests, writes nothing and
+ *   creates no duplicates;
  * - a second tenant receives the same corpus and does not change the first;
  * - a third tenant stays empty;
  * - the rehearsal and seed sources contain no Sanity client or GROQ.
@@ -45,6 +49,7 @@ import { FileStore as CmsFileStore } from '../quicksilver/cms/file-store.ts'
 import { NotFoundError } from '../quicksilver/cms/errors.ts'
 import { createRepositories, type RepositoryMap } from '../quicksilver/cms/repositories.ts'
 import { writeRehearsalReport } from '../quicksilver/host/rehearsal-report.ts'
+import { createHostShadowStore } from '../quicksilver/host/shadow-store.ts'
 import { FileStore, TenantRepository } from '../quicksilver/repository/index.ts'
 import type { OntologyType } from '../quicksilver/utils/types.ts'
 
@@ -188,8 +193,137 @@ function ontologyCorpus(): Array<{ domain: string; type: OntologyType; records: 
   }))
 }
 
+interface WriteRun {
+  written: number
+  unchanged: number
+  /** Records already present with different content: reported, never overwritten. */
+  drifted: number
+}
+
+/**
+ * The decision artifacts that live inside each decision record. They are not a
+ * separate table, so the rehearsal projects them out and audits them as their
+ * own stores: a migrated policy snapshot, approval, audit entry or rollback is
+ * counted and digested where it actually lives.
+ */
+function decisionArtifacts(records: Array<{ id: string; fields: Record<string, unknown> }>): Array<{ domain: string; rows: Array<{ id: string; content: unknown }> }> {
+  const snapshots: Array<{ id: string; content: unknown }> = []
+  const approvals: Array<{ id: string; content: unknown }> = []
+  const audit: Array<{ id: string; content: unknown }> = []
+  const rollbacks: Array<{ id: string; content: unknown }> = []
+  const objectOf = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+
+  for (const record of records) {
+    const fields = record.fields
+    const checks = Array.isArray(fields.policyChecks)
+      ? fields.policyChecks
+      : Array.isArray(fields.policySnapshot)
+        ? fields.policySnapshot
+        : []
+    checks.forEach((check, index) => {
+      snapshots.push({ id: `${record.id}#policy-${index}`, content: { decisionId: record.id, ...(objectOf(check) ?? { value: check }) } })
+    })
+
+    const approval = objectOf(fields.approvalRecord)
+    if (approval !== undefined) approvals.push({ id: record.id, content: { decisionId: record.id, ...approval } })
+    else if (typeof fields.approvedBy === 'string') {
+      approvals.push({ id: record.id, content: { decisionId: record.id, approvedBy: fields.approvedBy, approvedAt: fields.approvedAt ?? null } })
+    }
+
+    if (Array.isArray(fields.audit)) {
+      fields.audit.forEach((entry, index) => {
+        audit.push({ id: `${record.id}#audit-${index}`, content: { decisionId: record.id, ...(objectOf(entry) ?? { value: entry }) } })
+      })
+    }
+
+    const rollback = objectOf(fields.rollback)
+    if (rollback !== undefined) rollbacks.push({ id: record.id, content: { decisionId: record.id, ...rollback } })
+    else if (typeof fields.rollbackDecisionId === 'string') {
+      rollbacks.push({ id: record.id, content: { decisionId: record.id, rollbackDecisionId: fields.rollbackDecisionId } })
+    }
+  }
+
+  return [
+    { domain: 'decision.policy-snapshots', rows: snapshots },
+    { domain: 'decision.approvals', rows: approvals },
+    { domain: 'decision.audit', rows: audit },
+    { domain: 'decision.rollbacks', rows: rollbacks },
+  ]
+}
+
 function repositoriesAt(root: string): RepositoryMap {
   return createRepositories(new CmsFileStore({ root }))
+}
+
+/** The host shadow log's own directory, so it never shares a file with the ontology store. */
+function shadowRoot(root: string): string {
+  return path.join(root, 'host-shadow')
+}
+
+const SHADOW_ID = 'shadow-rehearsal-parameter-change'
+const SHADOW_SOURCE: Record<string, unknown> = {
+  intentId: 'manual',
+  department: 'operations',
+  description: 'Rehearsal: would approve the CNC 2 parameter change.',
+  proposedAt: '2026-06-01T09:00:00.000Z',
+  kernel: { recommendation: 'request-approval', riskLevel: 5 },
+  prediction: { accept: 0.42, observations: 12, model: 'rehearsal-model' },
+  features: { riskLevel: 5 },
+}
+const SHADOW_OVERLAY = { verdict: 'accepted', outcome: 'good', note: 'Rehearsal overlay.' }
+
+/** Project only the authored shadow content, so storage columns never enter the digest. */
+function shadowContent(record: Record<string, unknown>): Record<string, unknown> {
+  const projection: Record<string, unknown> = {
+    intentId: record.intentId,
+    department: record.department,
+    description: record.description,
+    proposedAt: record.proposedAt,
+    kernel: record.kernel,
+    source: record.source,
+    executed: record.executed,
+    verdict: record.verdict ?? null,
+    outcome: record.outcome ?? null,
+    note: record.note ?? null,
+  }
+  if (record.prediction !== undefined) projection.prediction = record.prediction
+  if (record.features !== undefined) projection.features = record.features
+  return projection
+}
+
+function shadowSourceRows(): Array<{ id: string; content: unknown }> {
+  return [{ id: SHADOW_ID, content: shadowContent({ ...SHADOW_SOURCE, source: 'human', executed: false, ...SHADOW_OVERLAY }) }]
+}
+
+async function importShadow(root: string, tenantId: string, idSuffix = ''): Promise<WriteRun> {
+  const store = createHostShadowStore(shadowRoot(root))
+  const id = scopedId(SHADOW_ID, idSuffix)
+  const run: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
+  const before = (await store.list(tenantId)).find((row) => row.id === id)
+  if (before === undefined) {
+    await store.create(tenantId, SHADOW_SOURCE, REHEARSAL_ACTOR, id)
+    run.written += 1
+  } else {
+    run.unchanged += 1
+  }
+  const row = (await store.list(tenantId)).find((candidate) => candidate.id === id)
+  if (row !== undefined && row.verdict === null) {
+    await store.updateOverlay(tenantId, id, { expectedRevision: row.revision, ...SHADOW_OVERLAY }, REHEARSAL_ACTOR)
+    run.written += 1
+  } else if (row !== undefined) {
+    run.unchanged += 1
+  }
+  return run
+}
+
+async function readShadow(root: string, tenantId: string, idSuffix = ''): Promise<DomainResult> {
+  const store = createHostShadowStore(shadowRoot(root))
+  const rows = (await store.list(tenantId)).map((row) => ({
+    id: unscopedId(String(row.id), idSuffix),
+    content: shadowContent(row as Record<string, unknown>),
+  }))
+  return { domain: 'host.shadow', count: rows.length, digest: domainDigest(rows), fields: fieldNames(rows) }
 }
 
 /** C1 ids are unique across tenants, so a second tenant's corpus is namespaced. */
@@ -201,18 +335,36 @@ function unscopedId(id: string, suffix: string): string {
   return suffix !== '' && id.endsWith(suffix) ? id.slice(0, -suffix.length) : id
 }
 
-async function importOntology(root: string, tenantId: string, idSuffix = ''): Promise<void> {
+/**
+ * Write the ontology corpus. A record whose fields already match the stored
+ * record is not written again, so a second rehearsal leaves every file and
+ * timestamp alone (the same rule the seed follows). A stored record that differs
+ * from the source is reported as drift and left untouched: a rehearsal must not
+ * repair the very divergence it is supposed to prove.
+ */
+async function importOntology(root: string, tenantId: string, idSuffix = ''): Promise<WriteRun> {
   const repository = new TenantRepository(new FileStore(root))
   const scope = { tenantId, principalId: REHEARSAL_ACTOR }
+  const run: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
   for (const group of seedOntologyRecords()) {
     for (const record of group.records) {
-      await repository.put(scope, { ...record, id: scopedId(record.id, idSuffix) })
+      const id = scopedId(record.id, idSuffix)
+      const existing = await repository.get(scope, record.type, id)
+      if (existing !== undefined) {
+        if (JSON.stringify(existing.fields) === JSON.stringify(record.fields)) run.unchanged += 1
+        else run.drifted += 1
+        continue
+      }
+      await repository.put(scope, { ...record, id })
+      run.written += 1
     }
   }
+  return run
 }
 
-async function importOperators(root: string, tenantId: string, idSuffix = ''): Promise<void> {
+async function importOperators(root: string, tenantId: string, idSuffix = ''): Promise<WriteRun> {
   const repositories = repositoriesAt(root)
+  const run: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
   for (const group of operatorCorpus()) {
     const repository = repositories[group.repository]
     if (repository === undefined) fail(`the C1 catalog has no ${group.repository}`)
@@ -221,13 +373,16 @@ async function importOperators(root: string, tenantId: string, idSuffix = ''): P
       const storedId = scopedId(String(id), idSuffix)
       try {
         await repository.get(tenantId, storedId)
+        run.unchanged += 1
         continue
       } catch (error) {
         if (!(error instanceof NotFoundError)) throw error
       }
       repository.createSync(tenantId, input, { actorId: REHEARSAL_ACTOR, id: storedId })
+      run.written += 1
     }
   }
+  return run
 }
 
 async function readOntology(root: string, tenantId: string, idSuffix = ''): Promise<DomainResult[]> {
@@ -238,6 +393,12 @@ async function readOntology(root: string, tenantId: string, idSuffix = ''): Prom
     const records = await repository.list(scope, group.type)
     const rows = records.map((record) => ({ id: unscopedId(record.id, idSuffix), content: record.fields }))
     results.push({ domain: group.domain, count: rows.length, digest: domainDigest(rows), fields: fieldNames(rows) })
+    if (group.type === 'decision') {
+      const fieldsByDecision = records.map((record) => ({ id: unscopedId(record.id, idSuffix), fields: record.fields }))
+      for (const artifact of decisionArtifacts(fieldsByDecision)) {
+        results.push({ domain: artifact.domain, count: artifact.rows.length, digest: domainDigest(artifact.rows), fields: fieldNames(artifact.rows) })
+      }
+    }
   }
   return results
 }
@@ -256,7 +417,11 @@ async function readOperators(root: string, tenantId: string, idSuffix = ''): Pro
 }
 
 async function report(root: string, tenantId: string, idSuffix = ''): Promise<DomainResult[]> {
-  return [...(await readOntology(root, tenantId, idSuffix)), ...(await readOperators(root, tenantId, idSuffix))]
+  return [
+    ...(await readOntology(root, tenantId, idSuffix)),
+    ...(await readOperators(root, tenantId, idSuffix)),
+    await readShadow(root, tenantId, idSuffix),
+  ]
 }
 
 function same(a: DomainResult[], b: DomainResult[]): boolean {
@@ -323,15 +488,17 @@ async function main(): Promise<number> {
   const options = parseOptions(process.argv.slice(2))
   if (!existsSync(options.root)) mkdirSync(options.root, { recursive: true, mode: 0o700 })
 
+  const ontologySource = ontologyCorpus().flatMap((group) => {
+    const rows = group.records.map((record) => ({ id: record.id, content: record.fields }))
+    return group.type === 'decision' ? [{ domain: group.domain, rows }, ...decisionArtifacts(group.records)] : [{ domain: group.domain, rows }]
+  })
   const source = [
-    ...ontologyCorpus().map((group) => ({
-      domain: group.domain,
-      rows: group.records.map((record) => ({ id: record.id, content: record.fields })),
-    })),
+    ...ontologySource,
     ...operatorCorpus().map((group) => ({
       domain: group.domain,
       rows: group.records.map((record) => ({ id: String(record.id), content: businessContent(record) })),
     })),
+    { domain: 'host.shadow', rows: shadowSourceRows() },
   ].map((group) => ({ ...group, fields: fieldNames(group.rows) }))
 
   const problems: string[] = []
@@ -342,8 +509,17 @@ async function main(): Promise<number> {
   console.log(`tenant: ${options.tenant}`)
   console.log(`corpus: ${source.reduce((sum, group) => sum + group.rows.length, 0)} source records in ${source.length} domains`)
 
-  await importOntology(options.root, options.tenant)
-  await importOperators(options.root, options.tenant)
+  const firstWrite: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
+  const addRun = (run: WriteRun): void => {
+    firstWrite.written += run.written
+    firstWrite.unchanged += run.unchanged
+    firstWrite.drifted += run.drifted
+  }
+  addRun(await importOntology(options.root, options.tenant))
+  addRun(await importOperators(options.root, options.tenant))
+  addRun(await importShadow(options.root, options.tenant))
+  console.log(`first import: ${firstWrite.written} writes, ${firstWrite.unchanged} already matched, ${firstWrite.drifted} drifted`)
+  if (firstWrite.drifted !== 0) problems.push(`${firstWrite.drifted} stored record(s) differ from the source corpus; the rehearsal does not overwrite them`)
   const first = await report(options.root, options.tenant)
 
   for (const result of first) {
@@ -374,9 +550,17 @@ async function main(): Promise<number> {
       : `absent fields: ${absentFields.length} field(s) absent from the rehearsal: ${absentFields.join(', ')}`,
   )
 
-  // Second run: same corpus, same store. Counts, digests and row counts must not move.
-  await importOntology(options.root, options.tenant)
-  await importOperators(options.root, options.tenant)
+  // Second run: same corpus, same store. Counts, digests and row counts must not
+  // move, and nothing may be written again.
+  const secondWrite: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
+  const addSecond = (run: WriteRun): void => {
+    secondWrite.written += run.written
+    secondWrite.unchanged += run.unchanged
+    secondWrite.drifted += run.drifted
+  }
+  addSecond(await importOntology(options.root, options.tenant))
+  addSecond(await importOperators(options.root, options.tenant))
+  addSecond(await importShadow(options.root, options.tenant))
   const second = await report(options.root, options.tenant)
   for (const row of second) {
     const before = first.find((candidate) => candidate.domain === row.domain)
@@ -384,13 +568,16 @@ async function main(): Promise<number> {
       problems.push(`${row.domain} changed on the second run: ${before?.count ?? 'missing'} -> ${row.count}, ${before?.digest ?? 'missing'} -> ${row.digest}`)
     }
   }
-  console.log(`second run: ${same(first, second) ? 'identical counts and digests (idempotent, no duplicates)' : 'CHANGED'}`)
+  console.log(`second run: ${same(first, second) ? 'identical counts and digests (idempotent, no duplicates)' : 'CHANGED'}; ${secondWrite.written} writes, ${secondWrite.unchanged} already matched, ${secondWrite.drifted} drifted`)
+  if (secondWrite.written !== 0) problems.push(`the second run wrote ${secondWrite.written} record(s); a replay must write nothing`)
+  if (secondWrite.drifted !== 0) problems.push(`the second run found ${secondWrite.drifted} drifted record(s)`)
 
   // A second tenant receives the same corpus under namespaced ids; the first
   // tenant is untouched and a third is empty.
   const isolationSuffix = '-isolation'
   await importOntology(options.root, options.otherTenant, isolationSuffix)
   await importOperators(options.root, options.otherTenant, isolationSuffix)
+  await importShadow(options.root, options.otherTenant, isolationSuffix)
   const other = await report(options.root, options.otherTenant, isolationSuffix)
   if (!same(first, other)) problems.push('the second tenant did not receive an identical corpus')
   const primaryAfter = await report(options.root, options.tenant)
