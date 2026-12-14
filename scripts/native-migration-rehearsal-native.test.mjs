@@ -115,6 +115,76 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
   assert.equal(process.relation, '=')
 })
 
+test('the lifecycle fixture really approves, executes, observes the deviation and proposes the rollback', () => {
+  const store = root()
+  const tenant = 'tenant-rehearsal'
+  const result = run('--root', store, '--tenant', tenant)
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`)
+
+  const parent = JSON.parse(
+    readFileSync(path.join(store, tenant, 'decision', 'decision-rehearsal-lifecycle.json'), 'utf8'),
+  )
+  const rollback = JSON.parse(
+    readFileSync(path.join(store, tenant, 'decision', 'rollback-decision-rehearsal-lifecycle.json'), 'utf8'),
+  )
+  const fields = parent.fields
+  const rollbackFields = rollback.fields
+
+  // Final states: the parent waits on the rollback and the rollback is proposed.
+  // A digest match alone cannot prove the lifecycle reached these states.
+  assert.equal(fields.status, 'rollback-proposed')
+  assert.equal(rollbackFields.status, 'proposed')
+
+  // A human approved it, and the approval is bound to the reviewed fingerprint.
+  assert.equal(fields.approvedBy, 'entity-marcus-webb')
+  assert.equal(fields.approval.approvedBy, 'entity-marcus-webb')
+  assert.equal(fields.approvalRecord.supervisorId, 'entity-marcus-webb')
+  assert.match(fields.approvalRecord.actionFingerprint, /^sha256:[0-9a-f]{64}$/)
+
+  // A human executed it, and the execution audit records the outcome.
+  assert.equal(fields.executedBy, 'entity-lisa-park')
+  assert.equal(fields.executionAudit.executorId, 'entity-lisa-park')
+  assert.equal(fields.executionAudit.outcome, 'succeeded')
+  assert.equal(fields.executionAudit.completedAt, fields.executedAt)
+
+  // A human observed the deviation after execution.
+  assert.ok(Array.isArray(fields.observations), 'observations must be a list')
+  assert.equal(fields.observations.length, 1)
+  assert.equal(fields.observations[0].observedBy, 'entity-tom-bradley')
+  assert.equal(fields.observations[0].deviation, true)
+
+  // A different human proposed the rollback against the deviation.
+  assert.equal(rollbackFields.kind, 'rollback')
+  assert.equal(rollbackFields.rollbackOf, parent.id)
+  assert.equal(rollbackFields.proposedBy, 'entity-diego-ruiz')
+  assert.equal(rollbackFields.deviation.detected, true)
+  assert.match(rollbackFields.description, /deviation/i)
+
+  // The audit trail names every step, in order. A skipped approval, execution,
+  // observation or rollback changes this list even when both digests agree.
+  assert.deepEqual(fields.audit.map((entry) => entry.event), [
+    'proposed',
+    'approved',
+    'executed',
+    'deviation-observed',
+    'rollback-proposed',
+  ])
+  assert.equal(fields.audit.find((entry) => entry.event === 'approved').actorId, 'entity-marcus-webb')
+  assert.equal(fields.audit.find((entry) => entry.event === 'executed').actorId, 'entity-lisa-park')
+  assert.equal(fields.audit.find((entry) => entry.event === 'deviation-observed').actorId, 'entity-tom-bradley')
+  const proposedRollback = fields.audit.find((entry) => entry.event === 'rollback-proposed')
+  assert.equal(proposedRollback.actorId, 'entity-diego-ruiz')
+  assert.equal(proposedRollback.detail, rollback.id)
+
+  assert.deepEqual(rollbackFields.audit.map((entry) => entry.event), ['rollback-proposed'])
+  assert.equal(rollbackFields.audit[0].actorId, 'entity-diego-ruiz')
+
+  // Every entry comes from the fixed clock, so the fixture cannot depend on wall time.
+  for (const entry of [...fields.audit, ...rollbackFields.audit]) {
+    assert.equal(entry.at, '2026-06-01T09:00:00.000Z')
+  }
+})
+
 test('a second invocation over the same store reports the identical digest', () => {
   const store = root()
   const first = run('--root', store)
