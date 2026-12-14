@@ -22,7 +22,6 @@
     "demo:post-check": "tsx scripts/demo-post-check.ts"
   },
   "dependencies": {
-    "@sanity/client": "^8.13.0",
     "@sanity/vision": "^6.21.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
