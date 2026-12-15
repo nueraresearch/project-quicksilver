@@ -10,6 +10,10 @@ import { readSource } from './native-host.ts'
 import { ensureDecisionProcess, openNativeDecisionDomain } from './native-decision-store.ts'
 import { nativeOidcSessionStore, resolveOidcSessionStorePath } from './oidc-session-store.ts'
 import { startOidcLogin } from './oidc-browser-auth.ts'
+import { createNativeHost } from '../../../quicksilver/host/server.ts'
+import { digestToken, parseNativeHostConfig } from '../../../quicksilver/host/config.ts'
+import { legacySanitySelection } from '../../../quicksilver/engine/entityDirectory.ts'
+import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
 
 /**
  * A clean install is the install with no third-party credential: no Sanity
@@ -21,7 +25,7 @@ import { startOidcLogin } from './oidc-browser-auth.ts'
  *   - a capability that truly needs a credential refuses at the point of use
  *     with an explicit answer, rather than failing the boot or pretending.
  */
-const CREDENTIAL = /SANITY|OIDC|SMTP|RESEND|OPENAI|ANTHROPIC|MODEL_API|CONTEXT_TOKEN|GOOGLE/i
+const CREDENTIAL = /SANITY|OIDC|SMTP|RESEND|OPENAI|ANTHROPIC|MODEL_API|CONTEXT_TOKEN|GOOGLE|QUICKSILVER_/i
 
 /** Run with every third-party credential removed, as on a clean install. */
 async function withoutCredentials<T>(run: () => T | Promise<T>): Promise<T> {
@@ -115,6 +119,32 @@ test('the session store is native: it saves, reads and revokes a session without
     assert.equal(await store.getSession(session.tokenDigest, now), null)
     assert.equal(await store.revokeSession(session.tokenDigest, now), false)
     assert.equal(statSync(path).mode & 0o777, 0o600, 'the session file is owner-only')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the native host starts on native file storage with no provider credential or legacy Sanity selector', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qs-credential-free-host-'))
+  try {
+    await withoutCredentials(async () => {
+      assert.equal(legacySanitySelection(process.env), null)
+      const config = parseNativeHostConfig({
+        dataDir: join(dir, 'data'),
+        host: '127.0.0.1',
+        port: 0,
+        tokens: [{ digest: digestToken('clean-install-native-host-token'), tenantId: 'default', principalId: 'owner-local', human: true }],
+      })
+      const repository = new TenantRepository(new FileStore(config.dataDir))
+      const host = createNativeHost({ config, repository })
+      const { url } = await host.listen(0)
+      try {
+        assert.equal((await fetch(`${url}/healthz`)).status, 200)
+        assert.equal((await fetch(`${url}/readyz`)).status, 200)
+      } finally {
+        await host.close()
+      }
+    })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

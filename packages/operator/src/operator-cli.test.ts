@@ -72,6 +72,24 @@ test('Operator CLI exports, restores, and records reviewer feedback without over
   }
 })
 
+test('Operator CLI runs queue, review and calendar from a scrubbed environment with no Sanity configuration', async () => {
+  const clean = {
+    PATH: process.env.PATH ?? '',
+    HOME: process.env.HOME ?? '',
+    NEXT_TELEMETRY_DISABLED: '1',
+    QUICKSILVER_API_URL: 'http://127.0.0.1:1',
+  }
+  const checks: Array<[string[], RegExp]> = [
+    [['--queue'], /Quicksilver Operator Queue/],
+    [['--review', 'daily'], /Daily Attention Review/],
+    [['--calendar'], /Quicksilver Calendar/],
+  ]
+  for (const [args, expected] of checks) {
+    const result = await exec(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, ...args], { cwd: repo, env: clean })
+    assert.match(result.stdout, expected, `${args[0]} works without configuration`)
+  }
+})
+
 test('Operator CLI --queue displays operator attention queue', async () => {
   const runWith = (runEnv: NodeJS.ProcessEnv, ...args: string[]) => exec(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, ...args], { cwd: repo, env: runEnv })
   const res = await runWith(process.env, '--queue')
