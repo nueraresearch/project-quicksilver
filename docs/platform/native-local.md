@@ -286,14 +286,18 @@ source. Naming `QUICKSILVER_READ_SOURCE=sanity` is refused with
 
 Entities are validated in one place, `quicksilver/engine/entityDirectory.ts`, and
 written through the same tenant repository as decisions. `POST /api/entity`
-takes `{ id, fields }` and `PUT /api/entity/:id` takes `{ fields }`; both require
-a verified human. An unknown kind or field, a duplicate id on create, a missing
-id on update, a self-reports-to relation and a dangling capability, department
-or reports-to relation are refused before anything is persisted. Each write
-appends an `entity-created` or `entity-updated` audit event. The directory is
-bounded at 500 entities and says when it truncated. The console's local mode
-reads the same repository, so the directory, the decision detail adapters and
-the planner's actor read see one entity store.
+takes `{ fields, id? }` (an omitted id gets a native `entity-<uuid>` id) and
+`PUT /api/entity/:id` takes `{ fields }`; both require a verified human. An
+unknown kind or field, a duplicate id on create, a missing id on update, a
+self-reports-to relation and a dangling capability, department or reports-to
+relation are refused before anything is persisted. Each write appends an
+`entity-created` or `entity-updated` audit event. The directory is bounded at
+500 entities, sorted by name then id and says when it truncated. The console's
+local mode reads the same repository, so the directory, the decision detail
+adapters and the planner's actor read see one entity store. A legacy Sanity
+selection (`QUICKSILVER_READ_SOURCE=sanity`, `QUICKSILVER_ENTITY_SOURCE=sanity`,
+`QUICKSILVER_ENTITY_STORE=sanity` or `QUICKSILVER_DECISION_SOURCE=sanity`) fails
+closed before the store opens.
 
 ## Implemented: decision writes
 
@@ -374,11 +378,11 @@ refuses until an observation has recorded a deviation. Resume re-runs the
 kernel on the stored proposal and moves the decision to `approved` only when the
 kernel returns `execute-autonomously`; any other answer refuses and leaves it
 `proposed`. The host route of the same name keeps its other meaning: withdrawing
-a proposed rollback. Sanity is reachable only when
-`QUICKSILVER_DECISION_SOURCE=sanity` (or the Sanity-mock harness) is selected,
-and it has no observe or resume adapter. Still Sanity-only, and labelled as such
-in the UI: measured evidence titles, the audit export, the kernel's stored
-explanation on Sanity documents, and Studio record editing.
+a proposed rollback. The Sanity decision path is retired: naming
+`QUICKSILVER_DECISION_SOURCE=sanity` or the old Sanity-mock harness does not
+select an adapter, and the entity seam fails closed on that selection. Still
+labelled as not served natively in the UI: measured evidence titles, the audit
+export, the kernel's stored explanation, and Studio record editing.
 
 The operator read models have their own seam (`apps/web/lib/operator-reads.ts`).
 The queue, calendar, reviews and business dashboard read native decisions,
@@ -386,8 +390,9 @@ commitments, scheduled items, reviews, metrics and experiments from the tenant
 store, and calendar items and review snapshots are written natively. The
 inbox's decision cards come from the same native decisions with the exact
 approval fingerprint the action route checks, and staleness compares the stored
-policy snapshot with the live policy records. Sanity is the explicit adapter
-(`QUICKSILVER_READ_SOURCE=sanity`).
+policy snapshot with the live policy records. Sanity is no longer an adapter:
+`QUICKSILVER_READ_SOURCE=sanity` refuses with `sanity-read-retired` rather than
+falling back to another backend.
 
 The host now serves those operator collections from the tenant's C1 store:
 `/api/operator/{commitments,scheduled-items,reviews,metrics,experiments}` reads
@@ -412,10 +417,10 @@ and the owner sign-off that changes the default backend. Seeding, demo/history r
 demo decision seeding now come from the CMS module (`apps/studio/seed/native.ts`,
 `apps/studio/lib/native-demo-reset.ts`, `apps/web/lib/native-plan.ts`,
 `quicksilver/cms/catalog-sections.ts`), so no seed or reset script imports a
-Sanity client by default; `QUICKSILVER_DECISION_SOURCE=sanity` is the explicit
-legacy path. Sanity is still required for the content rows that have not
-migrated (the finance ledger and agent context), and the matrix gate exits
-non-zero until those rows and the remaining core capabilities pass.
+Sanity client, and a `QUICKSILVER_DECISION_SOURCE=sanity` selection is refused.
+Sanity remains only for optional Studio schema deployment and Context MCP
+content reads; the matrix gate exits non-zero until every content capability
+passes.
 
 ## Implemented First Increment: SMTP
 

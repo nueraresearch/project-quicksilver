@@ -11,19 +11,19 @@ project.
 
 After the dataset and token are configured:
 
-1. Set `NEXT_PUBLIC_SANITY_PROJECT_ID`, `NEXT_PUBLIC_SANITY_DATASET`,
-   `SANITY_READ_TOKEN` (a Viewer token) and `SANITY_WRITE_TOKEN` (an Editor
-   token) in the repo-root `.env` for the app and seed scripts. The old
-   combined `SANITY_AUTH_TOKEN` still works as a fallback, with a warning,
-   until both are set (see [hosted runtime](hosted-runtime.md#sanity-tokens-read-and-write)).
+1. Runtime entity, decision and operator access is native. Neither the host,
+   the web app, the operator CLI nor the seed/reset scripts need a Sanity
+   project id, dataset or content token; do not set `SANITY_READ_TOKEN`,
+   `SANITY_WRITE_TOKEN` or the retired `SANITY_AUTH_TOKEN` for them.
 2. Set `SANITY_STUDIO_PROJECT_ID` and `SANITY_STUDIO_DATASET` in the Studio's
-   environment (`apps/studio/.env` for local CLI use).
+   environment (`apps/studio/.env` for local CLI use) for optional schema
+   deployment.
 3. Create Context MCP endpoints scoped to the new project's dataset and update
    `SANITY_CONTEXT_MCP_URL`, `SANITY_CONTEXT_TOKEN`, and optional KB endpoint
    variables in the root `.env`.
 4. Deploy the Studio schema with a credential that has Sanity's
-   `deployStudio` and `deploySchema` grants. The app's content token
-   (`SANITY_WRITE_TOKEN`, Editor) should not get those grants. Either:
+   `deployStudio` and `deploySchema` grants. Keep deploy grants separate from
+   any remaining Studio content editing. Either:
    - create a **Deploy Studio** token for `f87t11g1`, put it in the root
      `.env` as `SANITY_DEPLOY_TOKEN`, and run `npm run schema:deploy`; or
    - run `npx sanity login` and then `npm run schema:deploy -- --login`,

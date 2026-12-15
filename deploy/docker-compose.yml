@@ -1,6 +1,6 @@
 # Single-tenant Nuera Quicksilver deployment: Postgres run store + host.
 # The web console (apps/web) deploys separately (for example on Vercel) and
-# shares the same Sanity project and principals.
+# authenticates to this host with the same native principals and assertion key.
 #
 #   cp deploy/quicksilver.host.example.json deploy/quicksilver.host.json   # edit
 #   cp .env.example .env                                                    # fill in

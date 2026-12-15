@@ -36,12 +36,12 @@ strings by `native-plan.test.ts` and `clean-install-surfaces.test.ts`, and
 
 | Record | Type directory | Holds | Replay rule |
 |---|---|---|---|
-| Entity | `entity/` | `name`, `kind`, capabilities, departments, `reportsTo`, permissions, constraints, availability, risk and cost profiles, and an append-only `audit` of `entity-created` / `entity-updated` with the acting principal | the id is the key: a second create is a 409 and leaves the file unchanged, an update rewrites one record and appends one audit entry |
+| Entity | `entity/` | `name`, `kind`, capabilities, departments, `reportsTo`, permissions, constraints, availability, risk and cost profiles, and an append-only `audit` of `entity-created` / `entity-updated` with the acting principal | the id is the key: an omitted create id gets a fresh native `entity-<uuid>`, a second create is a 409 and leaves the file unchanged, an update rewrites one record and appends one audit entry |
 | Capability, department, policy | `capability/`, `department/`, `policy/` | the names and relations the directory resolves for a row and the planner resolves for an actor | ordinary record writes; a malformed or dangling relation is refused before anything is stored |
 
 The store root is `QUICKSILVER_NATIVE_ENTITY_STORE_DIR`, else `QUICKSILVER_NATIVE_DECISION_STORE_DIR`, else `QUICKSILVER_NATIVE_DATA_DIR`. Decisions and entities share one tenant root on purpose: a decision references an entity the directory must see. The reader is `apps/web/lib/native-entity-store.ts` over `quicksilver/engine/entityDirectory.ts`.
 
-No entity module imports the Sanity client or carries a GROQ query. `company-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `company-data.test.ts` fails if the route, the store, the engine or the page grows a Sanity import, a `client.fetch`, a `*[_type` query or a `sanity` source label back.
+No entity module imports the Sanity client or carries a GROQ query. `company-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `assertNativeEntitySelection` fails closed on a legacy entity/decision/read Sanity selection before the host or web store opens. `company-data.test.ts` fails if the route, the store, the engine or the page grows a Sanity import, a `client.fetch`, a `*[_type` query or a `sanity` source label back. The host serves entities sorted by name then id, like the directory, and the web host path applies the same sort and 500-row cap.
 
 ## Operator domain
 
@@ -188,6 +188,6 @@ cross-tenant id is refused instead of silently reading as missing.
 - Multi-process writers. The id-keyed stores rewrite the whole file under a
   rename, which is crash-safe but assumes one writer, as the matrix rows for
   those stores already say.
-- Studio smoke and MCP verification tooling still sample Sanity entity
-  documents. That is the Studio/seeding block, not the served directory; the
-  entity runtime is native and `company-data.test.ts` keeps it so.
+- Studio remains optional schema/deploy tooling and Context MCP verification
+  samples content, not entity documents. The host, CLI and web entity runtime
+  are native, and `company-data.test.ts` keeps them so.

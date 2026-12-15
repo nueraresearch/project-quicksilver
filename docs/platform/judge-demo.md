@@ -84,13 +84,15 @@ project's variables. Set, on **Production** for the demo project:
 | Variable | Value |
 |---|---|
 | `NEXT_PUBLIC_QUICKSILVER_DEMO_MODE` | `on` |
-| `NEXT_PUBLIC_SANITY_PROJECT_ID` | the project id |
-| `NEXT_PUBLIC_SANITY_DATASET` | `demo` |
-| `SANITY_DATASET_PUBLIC` | `on` |
+| `NEXT_PUBLIC_SANITY_DATASET` | `demo` (demo-mode safety guard only; data is native) |
+| `SANITY_DATASET_PUBLIC` | `on` (demo-mode safety guard only) |
 | `QUICKSILVER_TENANT_ID` | `nuera` (the seed company's tenant; must match the seed) |
-| `SANITY_WRITE_TOKEN` | Editor token (decisions and evaluations are written here) |
 | `SANITY_CONTEXT_MCP_URL` / `SANITY_CONTEXT_KB_MCP_URL` / `SANITY_CONTEXT_TOKEN` | the demo endpoints and a Context Viewer token |
 | `AZURE_API_KEY`, `AZURE_RESOURCE_NAME` | the demo model deployment |
+
+Do not set `SANITY_WRITE_TOKEN`, `SANITY_READ_TOKEN` or `SANITY_AUTH_TOKEN`: the
+demo's decisions, evaluations and entities are written to native storage, and
+the old Sanity write path is retired.
 
 Leave every variable in the "none of these" list above unset. After deploying, open `/sign-in`: you should
 see "Try it as a judge". If instead routes answer 503, the response names what demo mode refused.
