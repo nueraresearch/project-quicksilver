@@ -313,8 +313,10 @@ entry with the acting principal and returns the updated record.
 - **Reject** works on a proposed decision (or a proposed rollback) and records
 the reason. Rejecting a rollback proposal returns the original decision to
 `approved` instead of leaving it stranded.
-- **Execute** works only on an approved decision. Executing a rollback closes
-the decision it names as `rolled-back`.
+- **Execute** works only on an approved decision. Executing an approved rollback
+closes the decision it names: a parent in `rollback-proposed` becomes
+`rolled-back` and the rollback decision becomes `executed`. A rollback cannot
+close a parent in any other state.
 - **Observe** appends a note (and an optional deviation) to an approved,
 executed or rolled-back decision without changing its status; a deviation is its
 own audit event.

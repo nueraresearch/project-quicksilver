@@ -164,6 +164,89 @@ test('rollback is proposed only after a detected deviation, by a different human
   assert.equal(audit[2].detail, rollback.id)
 })
 
+test('an approved rollback executes: the parent ends rolled-back and the rollback decision ends executed', async () => {
+  const { lifecycle, repository, scope } = await approvedDecision()
+  const rollbackId = `rollback-${proposal.id}`
+  await lifecycle.execute(scope, proposal.id, { executedBy: IDS.operationsLead, human: true })
+  await lifecycle.observe(scope, proposal.id, {
+    observedBy: IDS.operationsLead,
+    human: true,
+    note: 'Downtime rose after the change.',
+    deviation: true,
+  })
+  await lifecycle.rollback(scope, proposal.id, {
+    requestedBy: IDS.qualityLead,
+    human: true,
+    reason: 'Downtime rose after the change',
+    deviation: { detected: true, evidenceId: IDS.otherMeasurement },
+  })
+
+  // The parent is now rollback-proposed; the rollback still needs its own approval.
+  assert.equal((await repository.get(scope, 'decision', proposal.id))?.fields.status, 'rollback-proposed')
+  const approved = await lifecycle.approve(scope, rollbackId, { approvedBy: IDS.operationsLead, human: true })
+  assert.equal(approved.fields.status, 'approved')
+
+  const rollback = await lifecycle.execute(scope, rollbackId, { executedBy: IDS.operationsLead, human: true })
+  assert.equal(rollback.fields.status, 'executed')
+  assert.equal(rollback.fields.executedBy, IDS.operationsLead)
+  const rollbackAudit = rollback.fields.audit as Array<Record<string, unknown>>
+  assert.equal(rollbackAudit.at(-1)?.event, 'executed')
+  assert.equal((rollback.fields.executionAudit as Record<string, unknown>).outcome, 'succeeded')
+
+  const parent = await repository.get(scope, 'decision', proposal.id)
+  assert.equal(parent?.fields.status, 'rolled-back')
+  assert.equal(parent?.fields.rolledBackAt, at.toISOString())
+  const parentAudit = parent?.fields.audit as Array<Record<string, unknown>>
+  assert.deepEqual(parentAudit.at(-1), {
+    at: at.toISOString(),
+    event: 'rolled-back',
+    actorId: IDS.operationsLead,
+    status: 'rolled-back',
+    detail: rollbackId,
+  })
+
+  // A rollback closes its parent once.
+  await refuses(lifecycle.execute(scope, rollbackId, { executedBy: IDS.operationsLead, human: true }), 'conflict')
+})
+
+test('an approved rollback refuses to close a parent that is not in a rollback state', async () => {
+  const { lifecycle, repository, scope } = await setup()
+  await lifecycle.propose(scope, proposal)
+  await lifecycle.reject(scope, proposal.id, { rejectedBy: IDS.qualityLead, human: true, reason: 'Not needed.' })
+
+  // A rollback record written outside the lifecycle, to reach a parent state the
+  // rollback path itself would never produce. The approval must still not let it
+  // close a rejected decision.
+  const rollbackId = `rollback-${proposal.id}`
+  await repository.put(scope, {
+    id: rollbackId,
+    type: 'decision',
+    fields: {
+      title: 'Rollback: rejected proposal',
+      description: 'Reaches a parent state the rollback path refuses to create.',
+      status: 'proposed',
+      kind: 'rollback',
+      rollbackOf: proposal.id,
+      proposal: {
+        actorId: IDS.engineeringAgent,
+        capabilityId: IDS.capability,
+        policyIds: [IDS.denyPolicy],
+        evidenceIds: [IDS.measurement],
+      },
+      proposedBy: IDS.engineeringAgent,
+      submittedBy: scope.principalId,
+      policyIds: [IDS.denyPolicy],
+      evidenceIds: [IDS.measurement],
+      audit: [],
+    },
+  })
+  await lifecycle.approve(scope, rollbackId, { approvedBy: IDS.operationsLead, human: true })
+
+  await refuses(lifecycle.execute(scope, rollbackId, { executedBy: IDS.operationsLead, human: true }), 'conflict')
+  assert.equal((await repository.get(scope, 'decision', proposal.id))?.fields.status, 'rejected')
+  assert.equal((await repository.get(scope, 'decision', rollbackId))?.fields.status, 'approved')
+})
+
 test('rollback refusals: no deviation, the approver asking, a non-human, a proposed decision, a second rollback', async () => {
   const { lifecycle, scope } = await approvedDecision()
   const request = { requestedBy: IDS.qualityLead, human: true, reason: 'Deviation observed', deviation: { detected: false } }

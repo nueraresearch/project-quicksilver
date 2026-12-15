@@ -672,7 +672,16 @@ export class DecisionLifecycle {
       const parent = await this.repository.get(scope, 'decision', parentId)
       if (parent === undefined) refuse('unknown-record', `Decision ${parentId} is not in tenant ${scope.tenantId}.`)
       const parentStatus = stringField(parent, 'status') ?? 'unknown'
-      if (parentStatus !== 'approved' && parentStatus !== 'executed') {
+      // A proposed rollback leaves the parent in `rollback-proposed`, so that is
+      // the normal state an approved rollback closes. Any other state moves the
+      // parent only when it was still approved or executed when the rollback was
+      // proposed.
+      if (parentStatus === 'rollback-proposed') {
+        const pending = auditTrail(parent).some((entry) => entry.event === 'rollback-proposed' && entry.detail === decision.id)
+        if (!pending) {
+          refuse('conflict', `Decision ${parentId} has a different rollback pending; ${decision.id} cannot close it.`)
+        }
+      } else if (parentStatus !== 'approved' && parentStatus !== 'executed') {
         refuse('conflict', `Decision ${parentId} is ${parentStatus} and cannot be rolled back.`)
       }
       await this.repository.put(scope, {
