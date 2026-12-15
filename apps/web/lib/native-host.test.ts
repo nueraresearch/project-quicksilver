@@ -18,7 +18,9 @@ function fetching(body: unknown, status = 200): { fetch: typeof fetch; calls: Ar
 
 test('read source: unset reads the native store, fully set reads the native host, half set refuses', () => {
   assert.equal(readSource({}).kind, 'native-local')
-  assert.equal(readSource({ QUICKSILVER_READ_SOURCE: 'sanity' }).kind, 'sanity')
+  const retired = readSource({ QUICKSILVER_READ_SOURCE: 'sanity' })
+  assert.equal(retired.kind, 'invalid')
+  assert.match(retired.kind === 'invalid' ? retired.error : '', /QUICKSILVER_READ_SOURCE=sanity is retired/)
   // The mock harness no longer selects the retired company-model Sanity adapter.
   assert.equal(readSource({ QS_SANITY_MOCK: '1' }).kind, 'native-local')
 

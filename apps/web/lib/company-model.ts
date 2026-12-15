@@ -9,7 +9,7 @@
 /** The directory is bounded: the first 500 entities by name are served. */
 export const ENTITY_DIRECTORY_LIMIT = 500
 
-export type ReadSourceName = 'native' | 'sanity'
+export type ReadSourceName = 'native'
 
 export interface Viewer {
   id: string
@@ -80,7 +80,7 @@ export interface DecisionDetail {
   policyChanged?: boolean
   viewer: Viewer
   source: ReadSourceName
-  /** Source-specific fields the console already renders (for example a Sanity document's extras). */
+  /** Store-specific fields the console already renders without changing the neutral shape above. */
   [field: string]: unknown
 }
 

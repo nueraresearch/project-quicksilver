@@ -18,6 +18,7 @@
  *
  * Server-only: `QUICKSILVER_NATIVE_ASSERTION_KEY` must never reach the browser.
  */
+import { legacySanitySelection } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
 import { ASSERTION_MIN_KEY_LENGTH, mintAssertion } from '@quicksilver/strapi-plugin-quicksilver/host/assertion.ts'
 
 const NATIVE_HOST_URL_ENV = 'QUICKSILVER_NATIVE_API_URL'
@@ -58,7 +59,6 @@ export interface NativeHostConfig {
 export type ReadSource =
   | { kind: 'native'; config: NativeHostConfig }
   | { kind: 'native-local' }
-  | { kind: 'sanity' }
   | { kind: 'invalid'; error: string }
 
 /** Which read source the console uses, from the environment. */
@@ -67,11 +67,11 @@ export function readSource(env: Readonly<Record<string, string | undefined>> = p
   const assertionKey = env[NATIVE_HOST_ASSERTION_KEY_ENV]?.trim() ?? ''
   const legacyToken = env.QUICKSILVER_NATIVE_API_TOKEN?.trim() ?? ''
 
-  // Sanity is never a fallback, and the retired company-model adapter is no
-  // longer selected by the mock harness: only naming it selects it, and the
-  // read seam then refuses. QS_SANITY_MOCK still stubs other legacy clients.
-  if (env.QUICKSILVER_READ_SOURCE?.trim().toLowerCase() === 'sanity') {
-    return { kind: 'sanity' }
+  // A legacy Sanity selection is refused by the shared guard before any
+  // native source is opened; QS_SANITY_MOCK no longer selects anything.
+  const retired = legacySanitySelection(env)
+  if (retired !== null) {
+    return { kind: 'invalid', error: `${retired}=sanity is retired; the console reads native storage only.` }
   }
 
   if (url === '' && assertionKey === '' && legacyToken === '') return { kind: 'native-local' }

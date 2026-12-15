@@ -35,9 +35,7 @@ export function companyModelReads(
       ok: false,
       status: 503,
       body: {
-        error: retired === 'QUICKSILVER_READ_SOURCE'
-          ? 'The Sanity company-model read adapter has been retired; the decision list and entity directory are served by the native store.'
-          : `${retired}=sanity is retired; the decision list and entity directory are served by the native store.`,
+        error: `${retired}=sanity is retired; the decision list and entity directory are served by the native store.`,
         code: 'sanity-read-retired',
       },
     }
@@ -49,17 +47,7 @@ export function companyModelReads(
   if (source.kind === 'native') {
     return { ok: true, reads: nativeCompanyReads(nativeHostFor(source, caller)) }
   }
-  if (source.kind === 'native-local') {
-    return { ok: true, reads: nativeLocalCompanyReads(caller, env) }
-  }
-  return {
-    ok: false,
-    status: 503,
-    body: {
-      error: 'The Sanity company-model read adapter has been retired; the decision list and entity directory are served by the native store.',
-      code: 'sanity-read-retired',
-    },
-  }
+  return { ok: true, reads: nativeLocalCompanyReads(caller, env) }
 }
 
 /** A read failure as the console's refusal shape, without leaking a credential. */

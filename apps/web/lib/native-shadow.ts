@@ -59,13 +59,6 @@ function hostSettings(caller: NativeCaller, env: Env) {
   }
   const source = readSource(env)
   if (source.kind === 'native') return nativeHostFor(source, caller)
-  if (source.kind === 'sanity') {
-    throw new ShadowAdminRefusal(
-      503,
-      'sanity-shadow-not-native',
-      'The native host shadow store is not available while Sanity is the selected read source.',
-    )
-  }
   if (source.kind === 'invalid') throw new ShadowAdminRefusal(503, 'misconfigured', source.error)
   return null
 }

@@ -281,9 +281,7 @@ export function operatorReads(
       ok: false,
       status: 503,
       body: {
-        error: retired === 'QUICKSILVER_READ_SOURCE'
-          ? 'The Sanity operator read adapter has been retired; the queue, calendar, reviews, dashboard and inbox are served by the native store.'
-          : `${retired}=sanity is retired; the queue, calendar, reviews, dashboard and inbox are served by the native store.`,
+        error: `${retired}=sanity is retired; the queue, calendar, reviews, dashboard and inbox are served by the native store.`,
         code: 'sanity-read-retired',
       },
     }
@@ -291,16 +289,6 @@ export function operatorReads(
   const source = readSource(env)
   if (source.kind === 'invalid') {
     return { ok: false, status: 503, body: { error: source.error, code: 'misconfigured' } }
-  }
-  if (source.kind === 'sanity') {
-    return {
-      ok: false,
-      status: 503,
-      body: {
-        error: 'The Sanity operator read adapter has been retired; the queue, calendar, reviews, dashboard and inbox are served by the native store.',
-        code: 'sanity-read-retired',
-      },
-    }
   }
   if (source.kind === 'native') return { ok: true, reads: nativeHostOperatorReads(source, caller, fetcher) }
   return { ok: true, reads: nativeOperatorReads(caller, env) }

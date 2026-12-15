@@ -67,13 +67,6 @@ function hostSettings(caller: NativeCaller, env: Env) {
   }
   const source = readSource(env)
   if (source.kind === 'native') return nativeHostFor(source, caller)
-  if (source.kind === 'sanity') {
-    throw new ContentAdminRefusal(
-      503,
-      'sanity-admin-not-native',
-      'The native content administration surface is not available while Sanity is the selected read source.',
-    )
-  }
   if (source.kind === 'invalid') throw new ContentAdminRefusal(503, 'misconfigured', source.error)
   return null
 }

@@ -37,9 +37,8 @@ export async function appendAuthorizationDecision(record: AuthorizationAuditReco
   if (!client && configuredAppender) return configuredAppender(record)
   if (!client) {
     const source = readSource()
-    if (source.kind === 'native' || source.kind === 'native-local') return appendLocalAuthorizationAudit(record)
     if (source.kind === 'invalid') throw new Error(source.error)
-    throw new Error('Authorization audit storage is unavailable: the Sanity audit sink has been retired.')
+    return appendLocalAuthorizationAudit(record)
   }
   const id = `authorizationDecisionAudit-${randomUUID()}`
   await client.create({ _id: id, _type: 'authorizationDecisionAudit', ...record, permissions: [...record.permissions] })
