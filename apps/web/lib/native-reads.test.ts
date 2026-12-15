@@ -159,8 +159,32 @@ test('the company directory joins entities and capabilities from the host', asyn
     { id: 'cap-read-only-diagnostics', name: 'Read-only diagnostics' },
   ])
   assert.deepEqual(company.capabilities.map((capability) => capability.name), ['Process parameter change', 'Read-only diagnostics'])
+  assert.deepEqual(company.entities.map((entity) => entity.name), ['Engineering Agent', 'Founder'])
   assert.equal(company.capabilities[0]!.riskLevel, 3)
   assert.equal(company.capabilities[0]!.authorizedEntities, 2)
+})
+
+test('the host entity directory sorts by name then id before applying the cap', async () => {
+  const records = Array.from({ length: ENTITY_DIRECTORY_LIMIT + 1 }, (_, index) => ({
+    id: `entity-${String(index).padStart(4, '0')}`,
+    type: 'entity',
+    fields: {
+      name: index === ENTITY_DIRECTORY_LIMIT ? 'Zeta' : `Entity ${String(index).padStart(4, '0')}`,
+      kind: 'human',
+    },
+  }))
+  const fake = fetching({
+    '/api/entity': { type: 'entity', records },
+    '/api/capability': { type: 'capability', records: [] },
+    '/api/department': { type: 'department', records: [] },
+  })
+
+  const company = await loadNativeCompany(HOST, fake.fetch)
+  assert.equal(company.total, ENTITY_DIRECTORY_LIMIT + 1)
+  assert.equal(company.entities.length, ENTITY_DIRECTORY_LIMIT)
+  assert.equal(company.truncated, true)
+  assert.equal(company.entities[0]?.name, 'Entity 0000')
+  assert.equal(company.entities.at(-1)?.name, `Entity ${String(ENTITY_DIRECTORY_LIMIT - 1).padStart(4, '0')}`)
 })
 
 test('the console read routes go through one seam and never name a backend', () => {

@@ -236,6 +236,8 @@ export async function loadNativeCompany(host: NativeHostSettings, fetcher: Fetch
     })
     .sort((left, right) => left.name.localeCompare(right.name))
 
+  // Match the directory contract: name first, id as the tie-breaker, then cap.
+  entities.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
   const { rows, truncated } = capRows(entities, ENTITY_DIRECTORY_LIMIT)
   return { total: entities.length, entities: rows, truncated, capabilities, source: NATIVE_SOURCE }
 }

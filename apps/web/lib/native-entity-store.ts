@@ -7,9 +7,11 @@
  * or malformed entity is refused before anything is persisted.
  */
 import {
+  assertNativeEntitySelection,
+  createEntity,
   getEntityRow,
   listEntityDirectory,
-  writeEntity,
+  updateEntity,
   type EntityDirectoryEntry,
 } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
 import { FileStore, TenantRepository, type OntologyRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
@@ -47,6 +49,7 @@ export function openNativeEntityDomain(
   caller: NativeCaller,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): NativeEntityDomain {
+  assertNativeEntitySelection(env)
   const tenantId = resolveCallerTenant(caller, env)
   return {
     repository: new TenantRepository(new FileStore(nativeEntityStoreDir(env))),
@@ -101,14 +104,25 @@ export async function getNativeEntity(
   return getEntityRow(domain.repository, domain.scope, id)
 }
 
-/** Create one entity. An existing id, a malformed body or a dangling relation refuses. */
-export async function createNativeEntity(domain: NativeEntityDomain, id: string, input: unknown): Promise<OntologyRecord> {
-  return writeEntity(domain.repository, domain.scope, id, input, 'create')
+/**
+ * Create one entity. An explicit id is preserved for callers that own one; omit
+ * it to use a fresh native id. A duplicate id, malformed body or dangling
+ * relation refuses.
+ */
+export async function createNativeEntity(domain: NativeEntityDomain, input: unknown): Promise<OntologyRecord>
+export async function createNativeEntity(domain: NativeEntityDomain, id: string, input: unknown): Promise<OntologyRecord>
+export async function createNativeEntity(
+  domain: NativeEntityDomain,
+  idOrInput: string | unknown,
+  maybeInput?: unknown,
+): Promise<OntologyRecord> {
+  if (typeof idOrInput === 'string') return createEntity(domain.repository, domain.scope, maybeInput, idOrInput)
+  return createEntity(domain.repository, domain.scope, idOrInput)
 }
 
 /** Update one entity. A missing id, a malformed body or a dangling relation refuses. */
 export async function updateNativeEntity(domain: NativeEntityDomain, id: string, input: unknown): Promise<OntologyRecord> {
-  return writeEntity(domain.repository, domain.scope, id, input, 'update')
+  return updateEntity(domain.repository, domain.scope, id, input)
 }
 
 /**

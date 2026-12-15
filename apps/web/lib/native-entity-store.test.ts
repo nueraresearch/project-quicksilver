@@ -153,6 +153,24 @@ test('an entity is tenant-scoped and a named Sanity source is refused', async ()
   }
 })
 
+test('a native create generates an id when omitted and a direct legacy Sanity selection refuses', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qs-entity-generated-'))
+  roots.push(dir)
+  const env = envFor(dir)
+  const domain = openNativeEntityDomain({ principalId: ADMIN, principalKind: 'human' }, env)
+  const created = await createNativeEntity(domain, { name: 'Generated Service', entityType: 'service' })
+  assert.match(created.id, /^entity-[0-9a-f-]{36}$/)
+  assert.equal((await getNativeEntity(domain, created.id))?.name, 'Generated Service')
+
+  for (const name of ['QUICKSILVER_READ_SOURCE', 'QUICKSILVER_ENTITY_SOURCE', 'QUICKSILVER_ENTITY_STORE', 'QUICKSILVER_DECISION_SOURCE']) {
+    assert.throws(
+      () => openNativeEntityDomain({ principalId: ADMIN, principalKind: 'human' }, envFor(dir, { [name]: 'sanity' })),
+      /sanity is retired/,
+      name,
+    )
+  }
+})
+
 test('the native directory and decisions share one store root and one tenant', async () => {
   // The decision store and the entity store must not create two datasets.
   const dir = mkdtempSync(join(tmpdir(), 'qs-entity-shared-'))
