@@ -86,25 +86,23 @@ Every acceptance item must identify: exact requirement ID, implementation locati
 
 **Exit:** a clean checkout can reproduce the baseline with no credentials and CI is green.
 
-## 5. Phase 2 — dedicated Sanity environment (P-015 dependency)
+## 5. Phase 2 — native storage and optional Studio environment (P-015 dependency)
 
-### Project, tokens, and access
+### Runtime storage and retired tokens
 
-1. Confirm dedicated project `f87t11g1`, intended private dataset, and dedicated Context MCP endpoints.
-2. Create Viewer `SANITY_READ_TOKEN`, Editor `SANITY_WRITE_TOKEN`, and the reviewed schema-deploy credential.
-3. Configure read paths to use Viewer and write paths to use Editor; retain the legacy combined token only during a documented migration window, with a one-time warning.
-4. Remove the combined token from local, Vercel, Render, and CI settings; unset `SANITY_AUTH_TOKEN`.
-5. Review Studio users with Editor or higher; Studio read-only schemas do not provide access control.
-6. Confirm Viewer cannot mutate, writes cannot accidentally use read credentials, and every component refuses the legacy challenge project.
-7. Add the missing web `getDedicatedSanityProjectId` test.
+1. Runtime decisions, entities, operator reads, evaluations, intents, ledger entries, shadow recommendations, Aura learner data, money entries, experiments, reviews and audits use native storage.
+2. Do not create or configure Viewer, Editor or combined runtime Sanity content tokens; the host, web app, CLI and seeding refuse legacy Sanity selections.
+3. Keep Sanity project `f87t11g1` and its private dataset isolated from the legacy challenge project, which every component still refuses.
+4. Review Studio or Context tooling users with write access; Studio read-only schemas do not provide access control.
+5. Confirm no runtime deployment declares Sanity content tokens and that legacy selections fail closed.
 
-### Schema and seed
+### Optional Studio schema and Context MCP
 
-1. Deploy schemas to the dedicated project.
-2. Verify evaluation records, intents, ledger entries, shadow recommendations, Aura learner data, money entries, experiments, reviews, and audit records.
-3. Seed only the dedicated dataset and run smoke tests.
-4. Confirm policy conflict, evidence contradiction, optimistic locking, private-dataset behavior, and legacy-project refusal.
-5. Record schema revision, dataset, seed commit, document counts, and environment hash.
+1. Deploy schemas to the dedicated project only as optional tooling, using `SANITY_DEPLOY_TOKEN` or an owner login.
+2. Configure `SANITY_STUDIO_PROJECT_ID` and `SANITY_STUDIO_DATASET` only for Studio tooling.
+3. Seed and verify the native corpus with `npm run seed`, `npm run seed:processes` and `npm run smoke`.
+4. Confirm policy conflict, evidence contradiction, optimistic locking, legacy-project refusal and native tenant isolation.
+5. Record native schema revision, seed commit and counts; record optional Context MCP endpoint configuration separately.
 
 **Exit:** P-015 is covered and the dedicated environment is private, seeded, and independently verified.
 
@@ -230,7 +228,7 @@ Measure P-064 parsing, P-065 choice agreement, and P-066 question quality during
 
 1. Define versioned manifests for research, offer, content, outreach, sales, fulfillment, finance, memory, evaluator, router, and supervisor roles required by scope.
 2. Give each manifest task/data/tool/capability/impact/budget permissions; agents cannot approve, execute, grant autonomy, alter policy, or change human values.
-3. ~~Implement spawn/fund/shrink/retire department proposals and unit economics (P-071).~~ Kernel and Operate CLI proposal/decision foundation plus a founder-only, atomic Sanity department status/budget executor are covered by `department-economics.test.ts`, `operate.test.ts`, and `department-executor.test.ts`. P-071 still needs attributable period evidence and a live ledger/pilot; P-095 still needs general workflow/tool executors and operational evidence.
+3. ~~Implement spawn/fund/shrink/retire department proposals and unit economics (P-071).~~ Kernel and Operate CLI proposal/decision foundation plus a founder-only, atomic native C1 department status/budget executor are covered by `department-economics.test.ts`, `operate.test.ts`, and `department-executor.test.ts`. P-071 still needs attributable period evidence and a live ledger/pilot; P-095 still needs general workflow/tool executors and operational evidence.
 4. Implement required business agent family (P-072) and bounded loops (P-073).
 
 ### Executor
@@ -406,7 +404,7 @@ This redundant index is machine-checkable and intentionally lists all 121 IDs:
 
 1. Gate 0 scope and owners.
 2. Evidence artifacts, CI, clean baseline, release/change policy.
-3. Dedicated Sanity project, token separation, schema, seed.
+3. Native storage schema and seed; optional Studio schema deployment and Context MCP configuration.
 4. P0 security, data policy, dependency cleanup, minimal image.
 5. SSO/sessions, tenant isolation, durable access audit.
 6. Approval signatures, money lineage, redaction, input limits, web evaluation persistence.

@@ -41,8 +41,8 @@ export interface DecisionDetailBody {
   approvalFingerprint: string | null
   policyChanged: boolean
   viewer: { id: string; soleOperator: boolean }
-  /** Which read source served this record. `native` records lack the Sanity-only fields below. */
-  source?: 'sanity' | 'native'
+  /** Which read source served this record. Only the native store serves records. */
+  source?: 'native'
 }
 
 const MIN_REASON = 20
@@ -125,15 +125,15 @@ export function DecisionDetail({ id, access, onChanged }: { id: string; access: 
   if (error && !detail) return <p className={styles.error} role="alert">{error}</p>
   if (!detail) return null
 
-  // A native record has no approval action on this path: the console's action
-  // routes still write Sanity, so offering them would act on the wrong store.
+  // This component currently offers no approval action on the native read path;
+  // the decision workspace owns native actions and their confirmations.
   const native = detail.source === 'native'
   const options = native ? [] : decisionActionOptions({
     id: detail.id, status: detail.status, safetyDecision: detail.safetyDecision, approvalFingerprint: detail.approvalFingerprint, policyChanged: detail.policyChanged,
     requestedBy: detail.requestedBy, proposedBy: detail.proposedBy, actorId: detail.actorId, riskBand: detail.why?.risk.band ?? null, kind: detail.kind,
   }, detail.viewer.id, access.whoami?.permissions ?? [], detail.viewer.soleOperator)
   const stepping = options.find((option) => option.id === step)
-  // The audit export reads Sanity directly, so it is not offered for a native record.
+  // The audit export is not offered on this native read path yet.
   const canExport = !native && (access.whoami?.permissions ?? []).includes('audit:read')
 
   /** The file comes from the server with its digest; the button only saves it. */
@@ -168,7 +168,7 @@ export function DecisionDetail({ id, access, onChanged }: { id: string; access: 
           <button type="button" className={styles.btn} disabled={!canExport} aria-describedby="audit-why" onClick={() => void downloadAudit()}>Download audit trail</button>
           <span id="audit-why" className={styles.why}>
             {native
-              ? ' Audit export still reads Sanity, so it is not available for a record served by the native host.'
+              ? ' Audit export is not available on this native read path yet.'
               : canExport ? ' A JSON file with the full record and a digest, for a reviewer.' : ' Needs the audit:read permission, which your account does not have.'}
           </span>
         </p>
@@ -177,7 +177,7 @@ export function DecisionDetail({ id, access, onChanged }: { id: string; access: 
 
       {native && (
         <p className={styles.notice} role="status">
-          Served by the native Quicksilver host. Still Sanity-only for this record: approve, reject, execute and rollback actions; the policy snapshot and action fingerprint; the kernel&apos;s risk arithmetic and explanation; measured evidence titles; and the audit export. They are missing here rather than filled from another source.
+          Served by the native Quicksilver host. Missing fields are left blank rather than filled from another source.
         </p>
       )}
 

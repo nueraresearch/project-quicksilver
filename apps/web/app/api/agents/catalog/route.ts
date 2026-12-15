@@ -6,6 +6,6 @@ import { publicationFailure, publicationRefusal } from '@/lib/workflow-publicati
 export async function GET(request: Request) {
   const caller = await guardWebRoute(request, 'agents/catalog')
   if (!caller.ok) return publicationRefusal(caller)
-  try { return NextResponse.json(await listAgentCatalog(undefined, caller.principalId)) }
+  try { return NextResponse.json(await listAgentCatalog(caller.principalId)) }
   catch (error) { return publicationFailure(error, 'Could not load the agent catalog.') }
 }

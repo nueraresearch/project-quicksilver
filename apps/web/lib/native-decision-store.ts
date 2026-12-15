@@ -14,6 +14,7 @@ import {
   DecisionLifecycle,
   recordedDeviation,
 } from '@quicksilver/strapi-plugin-quicksilver/engine/decisionLifecycle.ts'
+import { assertNativeEntitySelection } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
 import { createKernelAuthorizer } from '@quicksilver/strapi-plugin-quicksilver/host/kernel-authorize.ts'
 import { FileStore, TenantRepository, type OntologyRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
 import { isPlainObject, QuicksilverRefusal, refuse } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
@@ -55,6 +56,7 @@ export function openNativeDecisionDomain(
   caller: NativeCaller,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): NativeDecisionDomain {
+  assertNativeEntitySelection(env)
   const tenant = tenantId(caller, env)
   const repository = new TenantRepository(new FileStore(nativeDecisionStoreDir(env)))
   const scope: TenantScope = { tenantId: tenant, principalId: caller.principalId }

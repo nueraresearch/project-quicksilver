@@ -139,6 +139,9 @@ before(async () => {
     }, { actorId: PRINCIPAL, id: `metric-${tenant}` })
   }
 
+  handlers.queue = await load('operator/queue/route.ts', 'GET')
+  handlers.calendar = await load('operator/calendar/route.ts', 'GET')
+  handlers.reviews = await load('operator/reviews/route.ts', 'GET')
   handlers.overview = await load('dashboard/overview/route.ts', 'GET')
   handlers.inbox = await load('inbox/route.ts', 'GET')
   handlers.decision = await load('decisions/[id]/route.ts', 'GET')
@@ -169,6 +172,46 @@ test('the inbox decision source is the caller tenant, not the environment defaul
     const body = JSON.stringify(response.body)
     assert.equal(body.includes(`decision-${tenant}`), true, 'the tenant decision should be in the inbox')
     assert.equal(body.includes(`decision-${other}`), false, 'the other tenant decision must not appear')
+  }
+})
+
+test('legacy Sanity selectors refuse operator and dashboard routes and mark inbox decisions unavailable', async () => {
+  const cookie = deployAs(ALPHA)
+  const routes: Array<[string, Handler]> = [
+    ['operator/queue', handlers.queue!],
+    ['operator/calendar', handlers.calendar!],
+    ['operator/reviews', handlers.reviews!],
+    ['dashboard/overview', handlers.overview!],
+  ]
+  for (const selector of ['QUICKSILVER_READ_SOURCE', 'QUICKSILVER_DECISION_SOURCE', 'QUICKSILVER_OPERATOR_SOURCE', 'QUICKSILVER_OPERATOR_STORE']) {
+    const previous = process.env[selector]
+    process.env[selector] = 'sanity'
+    try {
+      for (const [path, handler] of routes) {
+        const response = await call(path, handler, cookie)
+        assert.equal(response.status, 503, `${selector}: ${path}`)
+        assert.equal(response.body.code, 'sanity-read-retired', `${selector}: ${path}`)
+        assert.match(String(response.body.error), /sanity is retired|adapter has been retired/i, `${selector}: ${path}`)
+      }
+      const overview = await call('dashboard/overview', handlers.overview!, cookie)
+      assert.equal(overview.status, 503)
+      assert.equal(overview.body.code, 'sanity-read-retired')
+
+      const detail = await call('decisions/[id]', handlers.decision!, cookie, { id: `decision-${ALPHA}` })
+      assert.equal(detail.status, 503, `${selector}: decisions/[id]`)
+      assert.equal(detail.body.code, 'sanity-read-retired', `${selector}: decisions/[id]`)
+
+      const inbox = await call('inbox', handlers.inbox!, cookie)
+      assert.equal(inbox.status, 200)
+      const sources = inbox.body.sources as Array<{ id: string; status: string; reason?: string }>
+      const decisions = sources.find((source) => source.id === 'decisions')
+      assert.equal(decisions?.status, 'unavailable', `${selector}: inbox decisions`)
+      assert.match(decisions?.reason ?? '', /sanity is retired|adapter has been retired/i, `${selector}: inbox decisions`)
+      assert.equal((inbox.body.counts as Json).complete, false)
+    } finally {
+      if (previous === undefined) delete process.env[selector]
+      else process.env[selector] = previous
+    }
   }
 })
 

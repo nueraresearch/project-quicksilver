@@ -4,9 +4,9 @@
  * GET: Lists scheduled items for the operator. Filterable by `from`, `to`, `kind`, `status`.
  * POST: Proposes / records a new scheduled item. Validates kind, startsAt/endsAt, and recurrence cron.
  *
- * Both read and write go through the operator read seam: native by default,
- * Sanity only when it is named explicitly. The record is tenant-scoped and
- * attributed to the signed-in principal.
+ * Both read and write go through the native operator read seam; legacy Sanity
+ * selections fail closed. The record is tenant-scoped and attributed to the
+ * signed-in principal.
  *
  * All operations fail closed without authentication.
  * Uses decision:read for GET, memory:write for POST.

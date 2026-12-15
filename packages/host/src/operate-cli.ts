@@ -66,8 +66,7 @@ import { decideDepartmentPortfolio, proposeDepartmentPortfolio, type DepartmentE
 
 import { loadHostConfig } from './config.ts'
 import { departmentStatus, OperateStore } from './operate-store.ts'
-import { createSanityStoreClient } from './sanity-client.ts'
-import { SanityDepartmentExecutor } from './department-executor.ts'
+import { NativeDepartmentExecutor } from './department-executor.ts'
 import { SecretsVault } from './vault.ts'
 import { CLI_VALUE_FLAGS, parseCommandArgs } from './cli-args.ts'
 
@@ -246,9 +245,8 @@ switch (cmd) {
       const available = Math.max(0, latestPlan.plan.reinvestUsd - latestPlan.plan.experimentPoolUsd - departmentCapitalReserved(records, latestPlan, stored.portfolio.proposalId))
       const approvedCapital = stored.portfolio.proposals.filter((proposal) => approval.approvedActionIds.includes(proposal.proposalId)).reduce((sum, proposal) => sum + proposal.additionalCapitalUsd, 0)
       if (approvedCapital > available) fail(`The selected actions need ${usd(approvedCapital)}, but only ${usd(available)} remains in this plan's department capital allocation.`)
-      const sanity = await createSanityStoreClient()
-      if (!sanity) fail('No dedicated Nuera Sanity write client is configured. Set the Nuera project ID and SANITY_WRITE_TOKEN; department changes were not applied.')
-      const result = await new SanityDepartmentExecutor(sanity, companyId, config.runId).apply(stored.portfolio, approval, actor, now)
+      const nativeRoot = resolve(root, process.env.QUICKSILVER_NATIVE_DATA_DIR?.trim() || process.env.QUICKSILVER_DATA_DIR?.trim() || 'data/native')
+      const result = await new NativeDepartmentExecutor(nativeRoot, companyId, config.runId).apply(stored.portfolio, approval, actor, now)
       console.log(`Department proposal ${value}: ${result.status}; ${result.changed} department record(s) changed; ${result.auditIds.length} audit record(s) ${result.status === 'already-applied' ? 'verified' : 'written'}.`)
       console.log('This applies internal department status/budget metadata only. No funds move and no external tools are dispatched.')
     } else {

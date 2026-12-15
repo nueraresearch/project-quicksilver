@@ -119,13 +119,12 @@ that was edited outside Aura (`LedgerIntegrityError`).
 |---|---|---|
 | `MemoryLedgerStore` | In process | Tests and short runs |
 | `FileLedgerStore` | `<dir>/<company>.intent-ledger.jsonl` | The local host; the file is created readable by its owner only |
-| `SanityLedgerStore` | `intentLedgerEntry` documents | Ids `intent-ledger.<company>.<seq>` contain a dot, so they stay out of unauthenticated reads. Writes use `createIfNotExists`, so a racing second writer gets `LedgerConflictError` |
 
 - `recordChange(store, companyId, actor, change)` loads the ledger, applies
   the provider rules, and stores the new entry.
-- `toSanityIntentGraph` and `fromSanityIntentGraph` map graphs to the
-  `intentGraph` document type (id `intent-graph.<id>`).
-- Both Studio schemas are read-only in Studio: Aura is the only writer.
+- `MemoryIntentGraphStore` and `FileIntentGraphStore` hold intent graphs; no
+  Sanity adapter, client or GROQ query remains in Aura persistence.
+- The legacy Studio schemas are optional schema tooling only.
 
 ## Intent profile (calibration)
 

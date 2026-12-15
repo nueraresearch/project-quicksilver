@@ -959,6 +959,11 @@ export class DepartmentAuditRepository extends AppendOnlyRepository {
   }
 
   async append(tenantId: TenantId, entry: Record<string, unknown>, options: WriteOptions): Promise<Record<string, unknown>> {
+    return this.appendSync(tenantId, entry, options)
+  }
+
+  /** Synchronous append for callers that commit this audit with other writes in one transaction. */
+  appendSync(tenantId: TenantId, entry: Record<string, unknown>, options: WriteOptions): Record<string, unknown> {
     const tenant = requireTenant(tenantId)
     if (!options || typeof options.actorId !== 'string' || !options.actorId.trim()) {
       throw new MalformedQueryError('actorId is required')

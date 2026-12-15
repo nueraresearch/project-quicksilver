@@ -26,6 +26,27 @@ const run = (...args) => spawnSync(
   { encoding: 'utf8', cwd: process.cwd() },
 )
 
+const runWith = (env, ...args) => spawnSync(
+  process.execPath,
+  ['--experimental-strip-types', '--no-warnings', script, ...args],
+  { encoding: 'utf8', cwd: process.cwd(), env: { ...process.env, ...env } },
+)
+
+function tree(dir) {
+  if (!existsSync(dir)) return null
+  const files = {}
+  const walk = (current, relative = '') => {
+    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const next = path.join(current, entry.name)
+      const key = relative === '' ? entry.name : `${relative}/${entry.name}`
+      if (entry.isDirectory()) walk(next, key)
+      else files[key] = readFileSync(next, 'utf8')
+    }
+  }
+  walk(dir)
+  return files
+}
+
 function domainLines(output) {
   return [
     ...output.matchAll(
@@ -83,8 +104,8 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
   }
   assert.match(result.stdout, /^absent fields: none across 20 domains$/m)
   assert.match(result.stdout, /corpus: 77 source records in 20 domains/)
-  assert.match(result.stdout, /^first import: 63 writes, 0 already matched, 0 drifted$/m)
-  assert.match(result.stdout, /second run: identical counts and digests \(idempotent, no duplicates\); 0 writes, 63 already matched, 0 drifted/)
+  assert.match(result.stdout, /^first import: 62 writes, 0 already matched, 0 drifted$/m)
+  assert.match(result.stdout, /second run: identical counts and digests \(idempotent, no duplicates\); 0 writes, 62 already matched, 0 drifted/)
   assert.match(result.stdout, /tenant isolation: second tenant matches under namespaced ids, primary unchanged; third tenant empty/)
   assert.match(result.stdout, /sanity: no Sanity client, GROQ or write token in the rehearsal or seed path/)
   assert.match(result.stdout, /NATIVE CORPUS REHEARSAL OK: 20 domains, 77 records/)
@@ -217,7 +238,7 @@ test('a second invocation over the same store reports the identical digest', () 
   const second = run('--root', store)
   assert.equal(second.status, 0, second.stderr)
   assert.equal(readFileSync(storedFile, 'utf8'), before, 'a replay rewrites no record')
-  assert.match(second.stdout, /0 writes, 63 already matched, 0 drifted/)
+  assert.match(second.stdout, /0 writes, 62 already matched, 0 drifted/)
   assert.deepEqual(totalDigest(second.stdout), totalDigest(first.stdout))
   assert.deepEqual(domainLines(second.stdout), domainLines(first.stdout))
 })
@@ -271,11 +292,37 @@ test('a changed lifecycle decision fails the audit and is not overwritten', () =
   const result = run('--root', store, '--tenant', tenant)
   assert.equal(result.status, 1)
   assert.match(result.stdout, /^domain decisions: source 3, rehearsal 3, digest sha256:[0-9a-f]{64} != source sha256:[0-9a-f]{64}$/m)
-  assert.match(result.stdout, /first import: 0 writes, 62 already matched, 1 drifted/)
+  assert.match(result.stdout, /first import: 0 writes, 61 already matched, 1 drifted/)
   assert.match(result.stdout, /stored record\(s\) differ from the source corpus/)
   assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
   // Reported, never repaired: the edited decision is still on disk.
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).fields.title, 'Changed outside the corpus')
+})
+
+test('changed shadow source or overlay content fails the audit and is not overwritten', () => {
+  const tenant = 'tenant-rehearsal'
+  const cases = [
+    ['source', (snapshot) => { snapshot.tables.qs_shadow_recommendations[0].description = 'Changed outside the corpus' }, 'description'],
+    ['overlay', (snapshot) => { snapshot.tables.qs_shadow_overlays[0].note = 'Changed outside the corpus' }, 'note'],
+  ]
+  for (const [label, mutate, field] of cases) {
+    const store = root()
+    assert.equal(run('--root', store, '--tenant', tenant).status, 0)
+    const file = path.join(store, 'host-shadow', 'snapshot.json')
+    const snapshot = JSON.parse(readFileSync(file, 'utf8'))
+    mutate(snapshot)
+    writeFileSync(file, JSON.stringify(snapshot))
+
+    const result = run('--root', store, '--tenant', tenant)
+    assert.equal(result.status, 1, `${label}: ${result.stdout}${result.stderr}`)
+    assert.match(result.stdout, /^domain host\.shadow: source 1, rehearsal 1, digest sha256:[0-9a-f]{64} != source sha256:[0-9a-f]{64}$/m)
+    assert.match(result.stdout, /first import: 0 writes, 61 already matched, 1 drifted/)
+    assert.match(result.stdout, /stored record\(s\) differ from the source corpus/)
+    assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
+    const after = JSON.parse(readFileSync(file, 'utf8'))
+    const rows = label === 'source' ? after.tables.qs_shadow_recommendations : after.tables.qs_shadow_overlays
+    assert.equal(rows[0][field], 'Changed outside the corpus', `${label}: drift is reported, never repaired`)
+  }
 })
 
 test('a rogue record in the tenant fails the count and digest audit', () => {
@@ -355,6 +402,84 @@ test('a failing audit writes no report', () => {
   assert.equal(existsSync(path.join(reports, 'rehearsal-reports')), false, 'a failed audit publishes nothing')
 })
 
+test('a read-only audit of populated storage reports identical counts and digests without changing a byte', () => {
+  const store = root()
+  const tenant = 'tenant-rehearsal'
+  assert.equal(run('--root', store, '--tenant', tenant).status, 0)
+  const before = tree(store)
+
+  for (const flag of ['--read-only', '--dry-run']) {
+    const result = run('--root', store, '--tenant', tenant, flag)
+    assert.equal(result.status, 0, `${flag}: ${result.stdout}${result.stderr}`)
+    assert.match(result.stdout, /^mode: read-only \(no writes, no directory creation\)$/m)
+    assert.match(result.stdout, /^read-only repeat: identical counts and digests \(stable, 0 writes\); 0 writes, written storage untouched$/m)
+    assert.match(result.stdout, /NATIVE CORPUS REHEARSAL OK: 20 domains, 77 records/)
+    const domains = domainLines(result.stdout)
+    assert.equal(domains.length, 20)
+    for (const row of domains) {
+      assert.equal(row.count, row.sourceCount)
+      assert.equal(row.digest, row.sourceDigest)
+      assert.equal(row.relation, '=')
+    }
+    assert.deepEqual(tree(store), before, `${flag} must not create, remove or rewrite any record`)
+  }
+})
+
+test('a read-only audit of an absent root reports empty counts and never creates the directory', () => {
+  const missing = path.join(temp, 'read-only-missing-store')
+  const result = run('--root', missing, '--read-only')
+  assert.equal(result.status, 1)
+  assert.equal(existsSync(missing), false, 'read-only must not create its store root')
+  assert.match(result.stdout, /^mode: read-only \(no writes, no directory creation\)$/m)
+  assert.match(result.stdout, /read-only audit: store root does not exist/)
+  assert.match(result.stdout, /^domain organization: source 1, rehearsal 0, digest sha256:[0-9a-f]{64} != source /m)
+  assert.match(result.stdout, /^total: 0 records, digest sha256:[0-9a-f]{64}$/m)
+  assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
+  assert.match(result.stdout, /This is not a pass/)
+})
+
+test('read-only refuses --report before creating a store or a report directory', () => {
+  const store = path.join(temp, 'read-only-report-store')
+  const reports = path.join(temp, 'read-only-report-out')
+  const result = run('--root', store, '--read-only', '--report', reports)
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /--report writes a file, so it cannot be used with --read-only/)
+  assert.equal(existsSync(store), false)
+  assert.equal(existsSync(reports), false)
+})
+
+test('legacy Sanity selectors are refused before touching storage or writing a report', () => {
+  const selectors = [
+    'QUICKSILVER_ENTITY_SOURCE',
+    'QUICKSILVER_DECISION_SOURCE',
+    'QUICKSILVER_OPERATOR_STORE',
+    ['QUICKSILVER', 'SHADOW', 'STORE'].join('_'),
+    'QUICKSILVER_SEED_SOURCE',
+    'QUICKSILVER_CONTENT_SOURCE',
+    'QUICKSILVER_CMS_STORE',
+  ]
+  for (const name of selectors) {
+    const store = path.join(temp, `refused-${name}`)
+    const reports = path.join(temp, `refused-report-${name}`)
+    const result = runWith({ [name]: 'sanity' }, '--root', store, '--report', reports)
+    assert.equal(result.status, 2, `${name}: ${result.stdout}${result.stderr}`)
+    assert.match(result.stderr, new RegExp(`${name}=sanity is retired`))
+    assert.match(result.stderr, /This is not a pass/)
+    assert.equal(existsSync(store), false, `${name} must be refused before the root is created`)
+    assert.equal(existsSync(reports), false, `${name} must not write a report`)
+  }
+})
+
+test('a legacy selector leaves an already populated native store untouched', () => {
+  const store = root()
+  assert.equal(run('--root', store).status, 0)
+  const before = tree(store)
+  const result = runWith({ QUICKSILVER_CMS_SOURCE: 'sanity' }, '--root', store)
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /QUICKSILVER_CMS_SOURCE=sanity is retired/)
+  assert.deepEqual(tree(store), before)
+})
+
 test('a missing root is invalid input, not a pass', () => {
   const result = run()
   assert.equal(result.status, 2)
@@ -371,4 +496,9 @@ test('a root that cannot be opened as a store fails closed', () => {
   assert.match(result.stderr, /NATIVE CORPUS REHEARSAL FAILED \(store\)/)
   assert.match(result.stderr, /This is not a pass/)
   assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
+
+  const readOnly = run('--root', notADirectory, '--read-only')
+  assert.equal(readOnly.status, 1)
+  assert.match(readOnly.stderr, /--root is not a directory/)
+  assert.doesNotMatch(readOnly.stdout, /NATIVE CORPUS REHEARSAL OK/)
 })

@@ -36,12 +36,12 @@ strings by `native-plan.test.ts` and `clean-install-surfaces.test.ts`, and
 
 | Record | Type directory | Holds | Replay rule |
 |---|---|---|---|
-| Entity | `entity/` | `name`, `kind`, capabilities, departments, `reportsTo`, permissions, constraints, availability, risk and cost profiles, and an append-only `audit` of `entity-created` / `entity-updated` with the acting principal | the id is the key: a second create is a 409 and leaves the file unchanged, an update rewrites one record and appends one audit entry |
+| Entity | `entity/` | `name`, `kind`, capabilities, departments, `reportsTo`, permissions, constraints, availability, risk and cost profiles, and an append-only `audit` of `entity-created` / `entity-updated` with the acting principal | the id is the key: an omitted create id gets a fresh native `entity-<uuid>`, a second create is a 409 and leaves the file unchanged, an update rewrites one record and appends one audit entry |
 | Capability, department, policy | `capability/`, `department/`, `policy/` | the names and relations the directory resolves for a row and the planner resolves for an actor | ordinary record writes; a malformed or dangling relation is refused before anything is stored |
 
 The store root is `QUICKSILVER_NATIVE_ENTITY_STORE_DIR`, else `QUICKSILVER_NATIVE_DECISION_STORE_DIR`, else `QUICKSILVER_NATIVE_DATA_DIR`. Decisions and entities share one tenant root on purpose: a decision references an entity the directory must see. The reader is `apps/web/lib/native-entity-store.ts` over `quicksilver/engine/entityDirectory.ts`.
 
-No entity module imports the Sanity client or carries a GROQ query. `company-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `company-data.test.ts` fails if the route, the store, the engine or the page grows a Sanity import, a `client.fetch`, a `*[_type` query or a `sanity` source label back.
+No entity module imports the Sanity client or carries a GROQ query. `company-reads.ts` refuses any legacy Sanity read, entity, decision or operator selector with `sanity-read-retired`, and `assertNativeEntitySelection` fails closed on a legacy entity/decision/read/operator selection before the host or web store opens. `company-data.test.ts` fails if the route, the store, the engine or the page grows a Sanity import, a `client.fetch`, a `*[_type` query or a `sanity` source label back. The host serves entities sorted by name then id, like the directory, and the web host path applies the same sort and 500-row cap.
 
 ## Operator domain
 
@@ -58,7 +58,7 @@ record kind and a `tenant_id` on every row.
 
 The read models are derived in code, not in a query language: the queue buckets (`operator-queue.ts`), calendar range, kind and status filtering and start order (`@quicksilver/operator`), review assembly, dashboard tallies (`business-dashboard.ts`) and the inbox attention list (`attention.ts`) all take native rows. Tenant identity comes from the call, never from a row or a request body.
 
-`QUICKSILVER_NATIVE_OPERATOR_STORE_DIR` sets the root, else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No operator module imports the Sanity client; `operator-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `native-operator-reads.test.ts` checks the six routes, the four pages, the libraries and the boundary ledger for a Sanity import, a `client.fetch` or a `*[_type` query.
+`QUICKSILVER_NATIVE_OPERATOR_STORE_DIR` sets the root, else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No operator module imports the Sanity client; `operator-reads.ts` refuses any legacy Sanity selector with `sanity-read-retired`, and `openNativeOperatorStore` and `openNativeDecisionDomain` fail closed before opening. `native-operator-reads.test.ts` and `native-dashboard-inbox-http.test.ts` check the six routes, the four pages, the libraries and the boundary ledger for Sanity imports, GROQ queries, source refusal and tenant isolation. Review inputs use the pending queue decisions (newest 50); dashboard totals count every tenant decision while keeping the 50-row page, newest 8 metrics/experiments, and the 60-item attention cap in both host and in-process reads.
 
 ## Rehearsal stores
 
@@ -84,6 +84,13 @@ A count or digest that differs on either side fails the run (exit 1). A second
 run must print the same counts and digests and `0 writes`, or the run fails. The
 process definition is written through `DecisionLifecycle.defineProcess`, so a
 replay proves its idempotency rather than reading it back.
+
+`--read-only` (also `--dry-run` or `--check`) audits an existing root without
+writing records, creating directories or writing a report; an absent root is
+reported as an empty audit and fails without being created. `--report` is
+refused in read-only mode because it writes a file. Every run, including the
+JSONL export harness, checks the shared legacy-selector guard first and refuses
+any legacy Sanity selector with a clear error before touching storage.
 
 The decision artifact stores are not zeros. A deterministic fixture,
 `decision-rehearsal-lifecycle`, is proposed, approved, executed, observed with a
@@ -119,7 +126,10 @@ migration rule is the one `native-seed.test.ts` holds:
 - `npm run seed:processes` follows the same rule for workflows only;
 - another tenant receives its own copy and the first tenant's files do not
   change;
-- a seed root that cannot be opened as a store fails closed.
+- a seed root that cannot be opened as a store fails closed;
+- every legacy Sanity source or store selector (seed, content, CMS, Studio,
+  shadow, decision, entity, operator or read) refuses before any file is
+  written.
 
 `npm run smoke` reads that store back and checks the corpus: record counts, the
 `policy-ops-17` / `policy-emergency-4` conflict pair, the entities
@@ -143,11 +153,30 @@ tiebreak. Another tenant reads nothing, and a cross-tenant id refuses with
 
 The store root is `QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, else the operator root,
 else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No shadow module
-imports the Sanity client; `native-shadow.ts` refuses a Sanity-selected source
-with `sanity-shadow-not-native`, and `native-shadow.test.ts` checks the web
-client, the two routes, the page, the host store and the host server for a
-Sanity import, `client.fetch` or `*[_type`, and asserts the boundary ledger
-names no shadow file.
+imports the Sanity client; `native-shadow.ts` refuses a legacy Sanity-selected
+source or store with `sanity-shadow-not-native`, and `createHostShadowStore`
+refuses the same selections before opening storage. `native-shadow.test.ts`
+checks the web client, the two routes, the page, the host store and the host
+server for a Sanity import, `client.fetch` or `*[_type`, and asserts the
+boundary ledger names no shadow file.
+
+The web OIDC session, agent catalog and workflow publication stores are
+also native JSONL records: none carries a GROQ query or an injected Sanity-style
+client, and all fail closed on a legacy Sanity selection. Seeding, demo reset,
+smoke and process seed scripts refuse every legacy selector through the same
+shared guard before writing or deleting anything.
+
+## Host domain
+
+The host no longer has a Sanity client helper, an `@sanity/client` dependency,
+or Sanity-backed stores. `packages/host/src/sanity-stores.test.ts` and
+`packages/host/src/evaluation-store.test.ts` check the native replacements.
+
+| Store | Module | Configure with | Records | Replay rule |
+|---|---|---|---|---|
+| Host evaluations | `packages/host/src/evaluation-store.ts` | `QUICKSILVER_EVALUATION_STORE_PATH`, else `<dataDir>/evaluations.jsonl` | append-only JSONL `evaluationRecord` | append-only; no private chain-of-thought is written |
+| Genesis ledger, experiments, reviews | `packages/host/src/genesis-store.ts` | `QUICKSILVER_GENESIS_DIR` (default `data/genesis`) | native files under `<tenant>/<runId>/` | ledger and reviews append-only; `QUICKSILVER_GENESIS_STORE=sanity` is refused |
+| Department execution | `packages/host/src/department-executor.ts` | `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`, else `data/native` | C1 snapshot `qs_departments` and append-only `qs_department_execution_audits` | proposal and founder approval are rechecked; one atomic snapshot; a retry verifies existing audits |
 
 ## What the contract test holds
 
@@ -176,6 +205,6 @@ cross-tenant id is refused instead of silently reading as missing.
 - Multi-process writers. The id-keyed stores rewrite the whole file under a
   rename, which is crash-safe but assumes one writer, as the matrix rows for
   those stores already say.
-- Studio smoke and MCP verification tooling still sample Sanity entity
-  documents. That is the Studio/seeding block, not the served directory; the
-  entity runtime is native and `company-data.test.ts` keeps it so.
+- Studio remains optional schema/deploy tooling and Context MCP verification
+  samples content, not entity documents. The host, CLI and web entity runtime
+  are native, and `company-data.test.ts` keeps them so.

@@ -21,7 +21,7 @@ import { isPlainObject, QuicksilverRefusal, refuse, type RefusalCode } from '../
 import type { OntologyRecord, OntologyType, TenantScope } from '../utils/types.ts'
 import { FileStore, TenantRepository, type OntologyRepository } from '../repository/index.ts'
 import { DecisionLifecycle, decisionActionFingerprint, recordedDeviation, type AuthorizeFn } from '../engine/decisionLifecycle.ts'
-import { writeEntity } from '../engine/entityDirectory.ts'
+import { assertNativeEntitySelection, createEntity, updateEntity } from '../engine/entityDirectory.ts'
 import { CONTEXT_ORDER, buildContextForTenant, type ContextType } from '../context/contextBuilder.ts'
 import { contentSections, EXCLUDED_CONTENT_STORES } from '../cms/catalog-sections.ts'
 import {
@@ -198,6 +198,7 @@ async function readJson(request: IncomingMessage, maxBytes: number, allowEmpty =
 }
 
 export function createNativeHost(options: NativeHostOptions): NativeHost {
+  assertNativeEntitySelection(process.env)
   const config: NativeHostConfig = parseNativeHostConfig(options.config)
   const repository: OntologyRepository = options.repository ?? new TenantRepository(new FileStore(config.dataDir))
   const operatorStore: HostOperatorStore =
@@ -701,9 +702,17 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
 
       const records = await repository.list(scope, 'decision')
       const counts = Object.fromEntries(DECISION_LIST_STATUSES.map((status) => [status, 0])) as Record<DecisionListStatus, number>
+      const decisionCounts = { total: records.length, awaitingApproval: 0, approved: 0, executed: 0, blocked: 0, failed: 0 }
       for (const record of records) {
         const status = decisionStatusOf(record)
         if (status in counts) counts[status as DecisionListStatus] += 1
+        if (status === 'awaiting-approval' || status === 'proposed' || status === 'rollback-proposed') decisionCounts.awaitingApproval += 1
+        if (status === 'approved') decisionCounts.approved += 1
+        if (status === 'executed' || status === 'rolled-back') decisionCounts.executed += 1
+        const authorization = isPlainObject(record.fields.authorization) ? record.fields.authorization : undefined
+        const safetyDecision = authorization !== undefined && typeof authorization.recommendation === 'string' ? authorization.recommendation.trim() : null
+        if (status === 'rejected' || safetyDecision === 'BLOCK') decisionCounts.blocked += 1
+        if (status === 'failed') decisionCounts.failed += 1
       }
       const matching = statuses.length === 0 ? records : records.filter((record) => statuses.includes(decisionStatusOf(record)))
       const ordered = [...matching].sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id))
@@ -712,6 +721,7 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
         observedAt: repository.now().toISOString(),
         hasMore: window.length > limit,
         counts,
+        decisionCounts,
         decisions: window.slice(0, limit),
       })
     }
@@ -791,10 +801,16 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
     if (segments.length === 2 && segments[1] === 'entity' && request.method === 'POST') {
       if (!principal.human) return fail(response, 403, 'unauthorized', 'Only a verified human principal may write an entity.')
       const body = await readJson(request, maxBodyBytes)
-      if (!isPlainObject(body) || typeof body.id !== 'string' || !isPlainObject(body.fields)) {
-        refuse('invalid-input', 'An entity create body is required: { id, fields }.')
+      if (!isPlainObject(body) || !isPlainObject(body.fields)) {
+        refuse('invalid-input', 'An entity create body is required: { fields, id? }.')
       }
-      const record = await writeEntity(repository, scope, body.id, body.fields, 'create')
+      if (body.id !== undefined && typeof body.id !== 'string') refuse('invalid-input', 'id must be a string when given.')
+      const record = await createEntity(
+        repository,
+        scope,
+        body.fields,
+        typeof body.id === 'string' ? body.id : undefined,
+      )
       return send(response, 201, { record })
     }
 
@@ -804,14 +820,22 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
       if (!isPlainObject(body) || !isPlainObject(body.fields)) {
         refuse('invalid-input', 'An entity update body is required: { fields }.')
       }
-      const record = await writeEntity(repository, scope, segments[2] ?? '', body.fields, 'update')
+      const record = await updateEntity(repository, scope, segments[2] ?? '', body.fields)
       return send(response, 200, { record })
     }
 
     if (segments.length === 2) {
       const type = segments[1] ?? ''
       if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
-      return send(response, 200, { type, records: await repository.list(scope, type as OntologyType) })
+      const records = await repository.list(scope, type as OntologyType)
+      if (type === 'entity') {
+        records.sort((left, right) => {
+          const leftName = typeof left.fields.name === 'string' && left.fields.name.trim() !== '' ? left.fields.name : left.id
+          const rightName = typeof right.fields.name === 'string' && right.fields.name.trim() !== '' ? right.fields.name : right.id
+          return leftName.localeCompare(rightName) || left.id.localeCompare(right.id)
+        })
+      }
+      return send(response, 200, { type, records })
     }
 
     if (segments.length === 3) {

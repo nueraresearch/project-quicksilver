@@ -461,6 +461,29 @@ test('an entity is written and read natively, and a malformed entity is refused'
     assert.equal(updated.status, 200)
     assert.equal(((await updated.json()) as { record: { fields: { kind: string } } }).record.fields.kind, 'service')
 
+    const generated = await fetch(`${url}/api/entity`, {
+      method: 'POST',
+      headers: { ...bearer(TOKENS.founder), 'content-type': 'application/json' },
+      body: JSON.stringify({ fields: { name: 'Generated Entity', entityType: 'service' } }),
+    })
+    assert.equal(generated.status, 201)
+    const generatedId = ((await generated.json()) as { record: { id: string } }).record.id
+    assert.match(generatedId, /^entity-[0-9a-f-]{36}$/)
+    assert.equal((await fetch(`${url}/api/entity/${generatedId}`, { headers: bearer(TOKENS.founder) })).status, 200)
+
+    const list = await fetch(`${url}/api/entity`, { headers: bearer(TOKENS.founder) })
+    assert.equal(list.status, 200)
+    const names = ((await list.json()) as { records: Array<{ fields: { name?: string } }> }).records.map((record) => record.fields.name)
+    assert.deepEqual(names, [...names].sort((left, right) => String(left).localeCompare(String(right))))
+    assert.deepEqual(names.filter((name) => name === 'Generated Entity' || name === 'Native Writer 2'), ['Generated Entity', 'Native Writer 2'])
+
+    const badId = await fetch(`${url}/api/entity`, {
+      method: 'POST',
+      headers: { ...bearer(TOKENS.founder), 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 7, fields: { name: 'Bad id', entityType: 'service' } }),
+    })
+    assert.equal(badId.status, 400)
+
     // The same id in another tenant is absent, never shared.
     assert.equal((await fetch(`${url}/api/entity/entity-native-write`, { headers: bearer(TOKENS.other) })).status, 404)
   } finally {

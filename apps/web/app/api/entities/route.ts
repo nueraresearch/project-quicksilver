@@ -9,12 +9,11 @@ export const dynamic = 'force-dynamic'
  * Authenticated read-only directory.
  *
  * The directory and its capabilities come from the native entity store, read
- * directly when `QUICKSILVER_READ_SOURCE=native-local` or through the host's
- * `GET /entity` and `GET /capability` when it is `native`. There is no Sanity
- * adapter: naming `sanity` refuses. Entity writes go to the same native store
- * (the host's `POST /entity` and `PUT /entity/:id`, and
- * `lib/native-entity-store.ts`); this route never writes and never reaches
- * Sanity.
+ * directly in local mode or through the host's `GET /entity` and `GET /capability`
+ * when the native host is configured. A legacy Sanity selection is refused by
+ * the shared guard. Entity writes go to the same native store (the host's
+ * `POST /entity` and `PUT /entity/:id`, and `lib/native-entity-store.ts`); this
+ * route never writes.
  */
 export async function GET(request: Request) {
   const caller = await guardWebRoute(request, 'entities')

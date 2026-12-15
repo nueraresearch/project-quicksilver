@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 
 import {
@@ -8,8 +11,9 @@ import {
   type DepartmentEconomicsCandidate,
   type DepartmentEconomicsPolicy,
 } from '@quicksilver/kernel/playbooks/department-economics'
-import type { SanityDoc, SanityMutation, SanityStoreClient } from './sanity-client.ts'
-import { SanityDepartmentExecutor } from './department-executor.ts'
+import { FileStore } from '@quicksilver/strapi-plugin-quicksilver/cms/file-store.ts'
+import { DepartmentAuditRepository, DepartmentRepository } from '@quicksilver/strapi-plugin-quicksilver/cms/repositories.ts'
+import { NativeDepartmentExecutor } from './department-executor.ts'
 
 const now = new Date('2026-09-30T12:00:00.000Z')
 const policy: DepartmentEconomicsPolicy = {
@@ -21,45 +25,7 @@ function candidate(departmentId: string, overrides: Partial<DepartmentEconomicsC
   return { departmentId, status: 'candidate', qualifyingPeriods: 3, netContributionUsd: 180, capitalUsedUsd: 100, currentBudgetUsd: 0, proposedBudgetUsd: 20, evidenceRefs: ['ledger:1', 'ledger:2', 'experiment:3'], ...overrides }
 }
 const departmentId = (company: string, run: string, id: string) => `department.qs.${createHash('sha256').update(`${company}\0${run}\0${id}`).digest('hex').slice(0, 40)}`
-
-class FakeSanity implements SanityStoreClient {
-  readonly projectId: string
-  readonly docs = new Map<string, SanityDoc>()
-  private revision = 1
-  failTransaction = false
-
-  constructor(projectId = 'f87t11g1') { this.projectId = projectId }
-
-  async fetch<T>(_: string, params: Record<string, unknown>): Promise<T> {
-    const matches = [...this.docs.values()].filter((doc) => doc._type === params.type && doc.companyId === params.companyId && doc.economicsRunId === params.runId && doc.economicsDepartmentId === params.departmentId)
-    return structuredClone(matches) as T
-  }
-  async getDocument<T extends { _id: string; _type: string; _rev?: string }>(id: string): Promise<T | undefined> {
-    const value = this.docs.get(id)
-    return value ? structuredClone(value) as T : undefined
-  }
-  async createIfNotExists<T extends { _id: string; _type: string }>(doc: T): Promise<T> { return structuredClone(doc) }
-  async mutate(mutations: SanityMutation[]): Promise<void> {
-    if (this.failTransaction) throw new Error('simulated Sanity transaction failure')
-    const next = new Map(this.docs)
-    for (const mutation of mutations) {
-      if ('create' in mutation) {
-        if (next.has(mutation.create._id)) throw Object.assign(new Error('already exists'), { statusCode: 409 })
-        next.set(mutation.create._id, { ...structuredClone(mutation.create), _rev: `rev-${this.revision++}` })
-      } else if ('patch' in mutation) {
-        const current = next.get(mutation.patch.id)
-        if (!current || current._rev !== mutation.patch.ifRevisionID) throw Object.assign(new Error('revision conflict'), { statusCode: 409 })
-        next.set(current._id, { ...current, ...structuredClone(mutation.patch.set ?? {}), _rev: `rev-${this.revision++}` })
-      } else throw new Error('unexpected mutation type')
-    }
-    this.docs.clear()
-    for (const [id, doc] of next) this.docs.set(id, doc)
-  }
-  seedDepartment(id: string, budget: number) {
-    const _id = departmentId('company-1', 'operate-1', id)
-    this.docs.set(_id, { _id, _type: 'department', _rev: 'seed-rev', name: id, companyId: 'company-1', economicsRunId: 'operate-1', economicsDepartmentId: id, economicsStatus: 'active', economicsBudgetUsd: budget, economicsRevision: 4 })
-  }
-}
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 function approvedFixture() {
   const candidates = [
@@ -75,54 +41,202 @@ function approvedFixture() {
   return { portfolio: proposed.portfolio, approval: decided.decision }
 }
 
-test('applies all approved department changes atomically and records immutable audit evidence', async () => {
-  const client = new FakeSanity()
-  client.seedDepartment('fund-team', 50)
-  client.seedDepartment('shrink-team', 80)
-  client.seedDepartment('retire-team', 30)
-  const { portfolio, approval } = approvedFixture()
-  const executor = new SanityDepartmentExecutor(client, 'company-1', 'operate-1')
-  const result = await executor.apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now)
-  assert.deepEqual(result, { status: 'applied', changed: 4, auditIds: result.auditIds })
-  assert.equal(client.docs.size, 8, 'three existing departments plus one spawned department and four audits')
-  for (const [id, budget, status] of [['new-team', 20, 'active'], ['fund-team', 75, 'active'], ['shrink-team', 45, 'active'], ['retire-team', 0, 'retired']] as const) {
-    const record = client.docs.get(departmentId('company-1', 'operate-1', id))
-    assert.equal(record?.economicsBudgetUsd, budget)
-    assert.equal(record?.economicsStatus, status)
-    assert.equal(record?.economicsRevision, id === 'new-team' ? 1 : 5)
-    assert.equal(record?.economicsApprovalDigest, createHash('sha256').update(JSON.stringify(approval)).digest('hex'))
+async function seedDepartments(
+  root: string,
+  records: Array<[string, number]>,
+  options: { company?: string; run?: string; customIds?: Record<string, string> } = {},
+) {
+  const company = options.company ?? 'company-1'
+  const run = options.run ?? 'operate-1'
+  const store = new FileStore({ root, clock: { now: () => now.toISOString() } })
+  const departments = new DepartmentRepository(store)
+  for (const [id, budget] of records) {
+    departments.createSync(company, {
+      name: id,
+      companyId: company,
+      economicsRunId: run,
+      economicsDepartmentId: id,
+      economicsStatus: 'active',
+      economicsBudgetUsd: budget,
+      economicsRevision: 4,
+    }, { actorId: 'seed', id: options.customIds?.[id] ?? departmentId(company, run, id) })
   }
-  const audits = [...client.docs.values()].filter((doc) => doc._type === 'departmentExecutionAudit')
-  assert.equal(audits.length, 4)
-  assert.ok(audits.every((audit) => audit.proposalDigest === portfolio.digest && audit.approvedBy === 'founder-1'))
-  assert.equal((await executor.apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now)).status, 'already-applied')
+}
+
+test('applies all approved department changes atomically and records immutable native audit evidence', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qs-dept-executor-'))
+  try {
+    await seedDepartments(dir, [['fund-team', 50], ['shrink-team', 80], ['retire-team', 30]])
+    const { portfolio, approval } = approvedFixture()
+    const executor = new NativeDepartmentExecutor(dir, 'company-1', 'operate-1')
+    const result = await executor.apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now)
+    assert.deepEqual(result, { status: 'applied', changed: 4, auditIds: result.auditIds })
+    const store = new FileStore({ root: dir })
+    const departments = store.rows('qs_departments')
+    const audits = store.rows('qs_department_execution_audits')
+    assert.equal(departments.length, 4, 'three existing departments plus one spawned department')
+    assert.equal(audits.length, 4, 'one immutable audit record per applied action')
+    for (const [id, budget, status] of [['new-team', 20, 'active'], ['fund-team', 75, 'active'], ['shrink-team', 45, 'active'], ['retire-team', 0, 'retired']] as const) {
+      const record = departments.find((row) => row.id === departmentId('company-1', 'operate-1', id))
+      assert.equal(record?.tenant_id, 'company-1')
+      assert.equal(record?.economicsBudgetUsd, budget)
+      assert.equal(record?.economicsStatus, status)
+      assert.equal(record?.economicsRevision, id === 'new-team' ? 1 : 5)
+      assert.equal(record?.economicsApprovalDigest, createHash('sha256').update(JSON.stringify(approval)).digest('hex'))
+    }
+    assert.ok(audits.every((audit) => audit.proposalDigest === portfolio.digest && audit.approvedBy === 'founder-1'))
+    assert.deepEqual(audits.map((audit) => audit.id).sort(), [...result.auditIds].sort())
+    assert.ok(audits.every((audit) => !('audit_id' in audit)), 'native audit rows are identified by their own id')
+    assert.deepEqual(await executor.apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now), { status: 'already-applied', changed: 0, auditIds: result.auditIds })
+    assert.equal(new FileStore({ root: dir }).rows('qs_department_execution_audits').length, 4, 'retry writes no extra audit')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
-test('fails closed for an unapproved actor, changed proposal, changed approval, or public challenge project', async () => {
-  const client = new FakeSanity()
-  const { portfolio, approval } = approvedFixture()
-  const executor = new SanityDepartmentExecutor(client, 'company-1', 'operate-1')
-  await assert.rejects(executor.apply(portfolio, approval, { id: 'agent-1', kind: 'agent' }, now), /Only the approving human owner/)
-  await assert.rejects(executor.apply({ ...portfolio, owner: 'attacker' }, approval, { id: 'founder-1', kind: 'human' }, now), /proposal digest or policy/)
-  await assert.rejects(executor.apply(portfolio, { ...approval, approvedBy: 'attacker' }, { id: 'founder-1', kind: 'human' }, now), /does not match/)
-  assert.throws(() => new SanityDepartmentExecutor(new FakeSanity('d280bqjc'), 'company-1', 'operate-1'), /public Quicksilver challenge project/)
+test('fails closed for an unapproved actor, changed proposal, changed approval, or execution before approval', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qs-dept-executor-'))
+  try {
+    const { portfolio, approval } = approvedFixture()
+    const executor = new NativeDepartmentExecutor(dir, 'company-1', 'operate-1')
+    await assert.rejects(executor.apply(portfolio, approval, { id: 'agent-1', kind: 'agent' }, now), /Only the approving human owner/)
+    await assert.rejects(executor.apply({ ...portfolio, owner: 'attacker' }, approval, { id: 'founder-1', kind: 'human' }, now), /proposal digest or policy/)
+    await assert.rejects(executor.apply(portfolio, { ...approval, approvedBy: 'attacker' }, { id: 'founder-1', kind: 'human' }, now), /does not match/)
+    await assert.rejects(executor.apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, new Date(Date.parse(approval.approvedAt) - 1000)), /precedes founder approval/)
+    assert.equal(new FileStore({ root: dir }).rows('qs_department_execution_audits').length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
-test('rejects stale department state and leaves all records untouched when the transaction fails', async () => {
-  const { portfolio, approval } = approvedFixture()
-  const staleClient = new FakeSanity()
-  staleClient.seedDepartment('fund-team', 51)
-  staleClient.seedDepartment('shrink-team', 80)
-  staleClient.seedDepartment('retire-team', 30)
-  await assert.rejects(new SanityDepartmentExecutor(staleClient, 'company-1', 'operate-1').apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now), /stale budget/)
-  assert.equal([...staleClient.docs.values()].some((doc) => doc._type === 'departmentExecutionAudit'), false)
+test('finds and updates a department seeded with a native non-deterministic id', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qs-dept-executor-legacy-id-'))
+  try {
+    await seedDepartments(dir, [['fund-team', 50], ['shrink-team', 80], ['retire-team', 30]], { customIds: { 'fund-team': 'dep_legacy_custom' } })
+    const { portfolio, approval } = approvedFixture()
+    await new NativeDepartmentExecutor(dir, 'company-1', 'operate-1').apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now)
+    const departments = new FileStore({ root: dir }).rows('qs_departments')
+    const fund = departments.find((row) => row.economicsDepartmentId === 'fund-team')
+    assert.equal(fund?.id, 'dep_legacy_custom')
+    assert.equal(fund?.economicsBudgetUsd, 75)
+    assert.equal(fund?.economicsRevision, 5)
+    assert.equal(departments.some((row) => row.id === departmentId('company-1', 'operate-1', 'fund-team')), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
 
-  const failingClient = new FakeSanity()
-  failingClient.seedDepartment('fund-team', 50)
-  failingClient.seedDepartment('shrink-team', 80)
-  failingClient.seedDepartment('retire-team', 30)
-  failingClient.failTransaction = true
-  const before = structuredClone([...failingClient.docs])
-  await assert.rejects(new SanityDepartmentExecutor(failingClient, 'company-1', 'operate-1').apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now), /simulated Sanity transaction failure/)
-  assert.deepEqual([...failingClient.docs], before)
+test('keeps department changes and audits inside the executor company tenant', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qs-dept-executor-tenant-'))
+  try {
+    await seedDepartments(dir, [['fund-team', 50], ['shrink-team', 80], ['retire-team', 30]], { company: 'company-1' })
+    await seedDepartments(dir, [['fund-team', 51], ['shrink-team', 81], ['retire-team', 31]], { company: 'company-2' })
+    const { portfolio, approval } = approvedFixture()
+    await new NativeDepartmentExecutor(dir, 'company-1', 'operate-1').apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now)
+    const store = new FileStore({ root: dir })
+    const other = store.rows('qs_departments').filter((row) => row.tenant_id === 'company-2')
+    assert.deepEqual(other.map((row) => [row.economicsDepartmentId, row.economicsBudgetUsd, row.economicsStatus, row.economicsRevision]), [
+      ['fund-team', 51, 'active', 4],
+      ['shrink-team', 81, 'active', 4],
+      ['retire-team', 31, 'active', 4],
+    ])
+    assert.equal(store.rows('qs_department_execution_audits').some((row) => row.tenant_id === 'company-2'), false)
+    assert.equal(store.rows('qs_department_execution_audits').length, 4)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('refuses duplicate department records, partial execution history, and conflicting audit digests', async () => {
+  const duplicateDir = await mkdtemp(join(tmpdir(), 'qs-dept-executor-duplicate-'))
+  const partialDir = await mkdtemp(join(tmpdir(), 'qs-dept-executor-partial-'))
+  const conflictDir = await mkdtemp(join(tmpdir(), 'qs-dept-executor-conflict-'))
+  try {
+    const { portfolio, approval } = approvedFixture()
+    const approved = new Set(approval.approvedActionIds)
+    const actions = portfolio.proposals.filter((item) => approved.has(item.proposalId) && item.action !== 'maintain')
+
+    await seedDepartments(duplicateDir, [['fund-team', 50], ['shrink-team', 80], ['retire-team', 30]])
+    new DepartmentRepository(new FileStore({ root: duplicateDir, clock: { now: () => now.toISOString() } })).createSync('company-1', {
+      name: 'fund-team duplicate',
+      companyId: 'company-1',
+      economicsRunId: 'operate-1',
+      economicsDepartmentId: 'fund-team',
+      economicsStatus: 'active',
+      economicsBudgetUsd: 50,
+      economicsRevision: 4,
+    }, { actorId: 'seed', id: 'dep_duplicate' })
+    await assert.rejects(new NativeDepartmentExecutor(duplicateDir, 'company-1', 'operate-1').apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now), /duplicate economic records/)
+    const duplicateStore = new FileStore({ root: duplicateDir })
+    assert.equal(duplicateStore.rows('qs_department_execution_audits').length, 0)
+    assert.equal(duplicateStore.rows('qs_departments').find((row) => row.id === departmentId('company-1', 'operate-1', 'shrink-team'))?.economicsBudgetUsd, 80)
+
+    await seedDepartments(partialDir, [['fund-team', 50], ['shrink-team', 80], ['retire-team', 30]])
+    const partialStore = new FileStore({ root: partialDir, clock: { now: () => now.toISOString() } })
+    const first = actions[0]!
+    new DepartmentAuditRepository(partialStore).appendSync('company-1', {
+      proposalId: portfolio.proposalId,
+      proposalDigest: portfolio.digest,
+      actionId: first.proposalId,
+      actionDigest: digest(first),
+      approvalDigest: digest(approval),
+      companyId: 'company-1',
+      runId: 'operate-1',
+      departmentId: first.departmentId,
+      action: first.action,
+    }, { actorId: 'seed' })
+    await assert.rejects(new NativeDepartmentExecutor(partialDir, 'company-1', 'operate-1').apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now), /partial or conflicts/)
+    assert.equal(new FileStore({ root: partialDir }).rows('qs_department_execution_audits').length, 1)
+    assert.equal(new FileStore({ root: partialDir }).rows('qs_departments').find((row) => row.id === departmentId('company-1', 'operate-1', 'shrink-team'))?.economicsBudgetUsd, 80)
+
+    await seedDepartments(conflictDir, [['fund-team', 50], ['shrink-team', 80], ['retire-team', 30]])
+    const conflictStore = new FileStore({ root: conflictDir, clock: { now: () => now.toISOString() } })
+    const audits = new DepartmentAuditRepository(conflictStore)
+    for (const action of actions) {
+      audits.appendSync('company-1', {
+        proposalId: portfolio.proposalId,
+        proposalDigest: 'tampered-proposal-digest',
+        actionId: action.proposalId,
+        actionDigest: digest(action),
+        approvalDigest: digest(approval),
+        companyId: 'company-1',
+        runId: 'operate-1',
+        departmentId: action.departmentId,
+        action: action.action,
+      }, { actorId: 'seed' })
+    }
+    await assert.rejects(new NativeDepartmentExecutor(conflictDir, 'company-1', 'operate-1').apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now), /partial or conflicts/)
+    const conflictReopened = new FileStore({ root: conflictDir })
+    assert.equal(conflictReopened.rows('qs_department_execution_audits').length, 4)
+    assert.equal(conflictReopened.rows('qs_departments').find((row) => row.id === departmentId('company-1', 'operate-1', 'shrink-team'))?.economicsBudgetUsd, 80)
+  } finally {
+    await rm(duplicateDir, { recursive: true, force: true })
+    await rm(partialDir, { recursive: true, force: true })
+    await rm(conflictDir, { recursive: true, force: true })
+  }
+})
+
+test('rejects stale department state and leaves all records untouched when the snapshot write fails', async () => {
+  const { portfolio, approval } = approvedFixture()
+  const staleDir = await mkdtemp(join(tmpdir(), 'qs-dept-executor-stale-'))
+  const failingDir = await mkdtemp(join(tmpdir(), 'qs-dept-executor-fail-'))
+  try {
+    await seedDepartments(staleDir, [['fund-team', 51], ['shrink-team', 80], ['retire-team', 30]])
+    await assert.rejects(new NativeDepartmentExecutor(staleDir, 'company-1', 'operate-1').apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now), /stale budget/)
+    const staleStore = new FileStore({ root: staleDir })
+    assert.equal(staleStore.rows('qs_department_execution_audits').length, 0)
+    assert.equal(staleStore.rows('qs_departments').find((row) => row.economicsDepartmentId === 'fund-team')?.economicsBudgetUsd, 51)
+
+    await seedDepartments(failingDir, [['fund-team', 50], ['shrink-team', 80], ['retire-team', 30]])
+    const failingStore = new FileStore({ root: failingDir, clock: { now: () => now.toISOString() } })
+    failingStore.failNextSave()
+    await assert.rejects(new NativeDepartmentExecutor(failingDir, 'company-1', 'operate-1', { store: failingStore }).apply(portfolio, approval, { id: 'founder-1', kind: 'human' }, now), /injected save failure/)
+    const reopened = new FileStore({ root: failingDir })
+    assert.equal(reopened.rows('qs_departments').length, 3)
+    assert.equal(reopened.rows('qs_departments').find((row) => row.economicsDepartmentId === 'fund-team')?.economicsBudgetUsd, 50)
+    assert.equal(reopened.rows('qs_department_execution_audits').length, 0)
+  } finally {
+    await rm(staleDir, { recursive: true, force: true })
+    await rm(failingDir, { recursive: true, force: true })
+  }
 })

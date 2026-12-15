@@ -12,6 +12,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { assertNativeEntitySelection } from '../../../quicksilver/engine/entityDirectory.ts'
 import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
 import { ONTOLOGY_TYPES, type OntologyType } from '../../../quicksilver/utils/types.ts'
 import { nativeSeedRoot, nativeSeedTenant } from '../seed/native.ts'
@@ -44,6 +45,7 @@ const text = (value: unknown): string | null => (typeof value === 'string' && va
 const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [])
 
 async function main(): Promise<void> {
+  assertNativeEntitySelection(process.env)
   const root = nativeSeedRoot()
   const tenantId = nativeSeedTenant()
   const repository = new TenantRepository(new FileStore(root))

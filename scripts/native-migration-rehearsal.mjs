@@ -21,6 +21,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
+import { legacySanitySelection } from '../quicksilver/engine/entityDirectory.ts'
+
 class RehearsalInputError extends Error {}
 
 function fail(message) {
@@ -190,6 +192,12 @@ function restore(dir, target) {
 }
 
 function main() {
+  // Refuse a retired selector before reading or writing any dataset or
+  // snapshot; the rehearsal harness has no Sanity fallback.
+  const legacySelector = legacySanitySelection(process.env)
+  if (legacySelector !== null) {
+    fail(`${legacySelector}=sanity is retired; the migration rehearsal uses native storage only.`)
+  }
   const argv = process.argv.slice(2)
   const mode = argv[0]
   const options = {}

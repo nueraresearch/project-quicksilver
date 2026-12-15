@@ -17,19 +17,18 @@
  *   QUICKSILVER_DATA_DIR      mounted durable directory for auxiliary state when runs use Postgres (Render: /data)
  *   QUICKSILVER_TRACE_SPAN_PATH  durable JSONL path for host queue/schedule/webhook trace spans (P-114).
  *     Defaults to <data dir>/trace-spans.jsonl; without either, span emission is off and the host says so on startup.
+ *   QUICKSILVER_EVALUATION_STORE_PATH  durable JSONL path for host step evaluation records.
+ *     Defaults to <data dir>/evaluations.jsonl; without either, evaluation persistence is off and the host says so on startup.
  *   Model provider and SANITY_CONTEXT_* variables enable the read-only query agent.
- *   NEXT_PUBLIC_SANITY_PROJECT_ID + SANITY_WRITE_TOKEN (legacy: SANITY_AUTH_TOKEN) enable durable evaluation records.
  *   The task interface (M7 part 4) is always on: /api/tasks, task clients from
  *     `npm run tasks -- client add`, the catalog in deploy/tasks/catalog.json.
  *     QUICKSILVER_COMPANY_ID names the intent ledger whose autonomy grants apply;
  *     QUICKSILVER_SOLE_OPERATOR_ID enables the sole-operator approval override.
  */
-import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
-import { buildEvaluationRecord } from '@quicksilver/kernel'
 import { AccessController } from '@quicksilver/kernel/identity'
 import { FileAuthorizationAuditStore, resolveAuthorizationAuditPath } from './authorization-audit.ts'
 import { principalsFromJson } from '@quicksilver/kernel/identity/tokens'
@@ -39,7 +38,7 @@ import { ConfigError, assertNoDevelopmentFlagsInProduction, loadHostConfig, type
 import type { AgentRunner, EvaluationSink } from './handlers.ts'
 import { QuicksilverHost } from './host.ts'
 import { Logger, parseLogLevel } from './log.ts'
-import { createSanityClient } from './sanity-client.ts'
+import { createNativeEvaluationSink, resolveEvaluationStorePath } from './evaluation-store.ts'
 import { FileGenesisStore, MemoryGenesisStore, type GenesisApiDeps } from './genesis-api.ts'
 import { FileHostingAdapter, FileHostingStore, MemoryHostingStore } from './hosting.ts'
 import type { HostingApiDeps } from './hosting-api.ts'
@@ -47,7 +46,7 @@ import { FileMediaStore, MediaService, MemoryMediaStore, parseMediaPolicy } from
 import { FileActionStore, MemoryActionStore, type ActionPolicy, type ActionStore } from './actions.ts'
 import { dryRunTools, type ToolDefinition } from './tool-executor.ts'
 import { emailNotificationToolFromConfig, signedWebhookTool } from './tool-adapters.ts'
-import { FileCommerceProposalStore, FilePendingPaymentStore, MemoryCommerceProposalStore, MemoryPendingPaymentStore } from './genesis-store.ts'
+import { assertNativeGenesisStore, FileCommerceProposalStore, FilePendingPaymentStore, MemoryCommerceProposalStore, MemoryPendingPaymentStore } from './genesis-store.ts'
 import { SecretsVault, generateMasterKey } from './vault.ts'
 import { taskSetup } from './tasks-setup.ts'
 import { createShutdownHandler } from './shutdown.ts'
@@ -149,6 +148,7 @@ async function buildDecisions(dataDir?: string) {
  * the intent stores, or QUICKSILVER_GENESIS_DIR. Vault names come from the host's own vault.
  */
 async function buildGenesis(config: HostConfig, log: Logger, dataDir?: string): Promise<GenesisApiDeps | undefined> {
+  assertNativeGenesisStore(process.env)
   const configPath = resolve(baseDir, process.env.QUICKSILVER_GENESIS_CONFIG ?? 'deploy/genesis/genesis-500.json')
   if (!existsSync(configPath)) {
     log.info('no Genesis run config; the Genesis routes are off', { configPath })
@@ -171,14 +171,6 @@ async function buildGenesis(config: HostConfig, log: Logger, dataDir?: string): 
     ? (input) => agent.reviewCustomerFacingContent(input)
     : undefined
   if (!runWaes) log.warn('no model provider is configured; model-backed WAES reviews will fail closed')
-  if ((process.env.QUICKSILVER_GENESIS_STORE ?? 'file').trim() === 'sanity') {
-    const { genesisStoresFromEnv, StoresGenesisAdapter } = await import('./genesis-store.ts')
-    const stores = await genesisStoresFromEnv({ dir: dir ?? join(baseDir, 'data', 'genesis'), budgetUsd: genesis.budgetUsd, tenantId: config.tenantId })
-    // No Sanity-backed pending-payment store yet (P-027 v1): the queue stays in files.
-    const pending = new FilePendingPaymentStore(dir ?? join(baseDir, 'data', 'genesis'), config.tenantId)
-    const commerce = genesis.commerceMode && genesis.commerceMode !== 'off' ? { store: new FileCommerceProposalStore(dir ?? join(baseDir, 'data', 'genesis'), config.tenantId) } : undefined
-    return { config: genesis, store: new StoresGenesisAdapter(stores), persistence: 'sanity', pending, ...(commerce ? { commerce } : {}), ...(runWaes ? { runWaes } : {}) }
-  }
   const pending = dir ? new FilePendingPaymentStore(dir, config.tenantId) : new MemoryPendingPaymentStore(config.tenantId)
   const commerce = genesis.commerceMode && genesis.commerceMode !== 'off' ? { store: dir ? new FileCommerceProposalStore(dir, config.tenantId) : new MemoryCommerceProposalStore(config.tenantId) } : undefined
   return { config: genesis, store: dir ? new FileGenesisStore(dir, config.tenantId) : new MemoryGenesisStore(config.tenantId), persistence: dir ? 'file' : 'memory', pending, ...(commerce ? { commerce } : {}), ...(runWaes ? { runWaes } : {}) }
@@ -353,35 +345,12 @@ async function buildAgentRunner(log: Logger, memory: MemoryStore): Promise<Agent
   }
 }
 
-async function buildEvaluationSink(log: Logger): Promise<EvaluationSink | undefined> {
-  // Throws for the legacy challenge project.
-  // Evaluation records are writes: SANITY_WRITE_TOKEN (A-7).
-  const sanity = await createSanityClient('write')
-  if (!sanity) {
-    log.warn('Sanity is not configured; step evaluations are logged but not stored as evaluationRecord documents')
+function buildEvaluationSink(log: Logger, path: string | undefined): EvaluationSink | undefined {
+  if (!path) {
+    log.warn('evaluation records are NOT persisted: set QUICKSILVER_EVALUATION_STORE_PATH, or QUICKSILVER_DATA_DIR so step evaluations survive a restart')
     return undefined
   }
-  const { client } = sanity
-  return async (entries) => {
-    const now = new Date().toISOString()
-    const docs = entries.map((e) => buildEvaluationRecord({
-      id: `evaluation-host-run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
-      now,
-      source: 'workflow-run',
-      agentId: e.agentId,
-      taskType: 'reasoning',
-      modelId: e.modelId,
-      subject: e.subject,
-      requestedBy: e.requestedBy,
-      evaluation: e.evaluation,
-      runId: e.runId,
-      nodeId: e.nodeId,
-    }))
-    const tx = client.transaction()
-    for (const doc of docs) tx.create(doc)
-    await tx.commit()
-    return { persisted: true, ids: docs.map((d) => d._id) }
-  }
+  return createNativeEvaluationSink(path)
 }
 
 async function readStdin(): Promise<string> {
@@ -455,6 +424,8 @@ async function main(): Promise<void> {
   const decisions = await buildDecisions(dataDir)
   if (!memory.persistent) log.warn('governed memory is held in memory only and is lost on restart; use the file run store to keep it')
   const tasks = taskSetup(config, { baseDir })
+  const evaluationPath = resolveEvaluationStorePath(dataDir)
+  const evaluationSink = buildEvaluationSink(log, evaluationPath)
   for (const note of tasks.notes) log.warn(note)
   log.info('auxiliary persistence configured', {
     dataDir: dataDir ?? null,
@@ -462,6 +433,7 @@ async function main(): Promise<void> {
     intent: dataDir ? 'file' : 'memory',
     memory: memory.persistent ? 'file' : 'memory',
     genesis: genesis?.persistence ?? 'disabled',
+    evaluations: evaluationPath ?? 'not persisted',
     traces: traceSpans?.path ?? 'not persisted',
   })
   const host = new QuicksilverHost(config, {
@@ -469,7 +441,7 @@ async function main(): Promise<void> {
     store,
     logger: log,
     agentRunner: await buildAgentRunner(log, memory.store),
-    evaluationSink: await buildEvaluationSink(log),
+    evaluationSink,
     intent,
     decisions,
     memory: {

@@ -11,7 +11,7 @@ import { signInPageHref } from '@/lib/session-control'
 import { riskLabel, riskTone } from '@/lib/risk-words'
 
 interface Row { id: string; title: string; action: string | null; status: string; riskLevel: number | null; requiredApproval: boolean; requestedBy: string | null; createdAt: string | null; kind: string | null }
-interface ListBody { observedAt: string; hasMore: boolean; counts: Record<string, number>; decisions: Row[]; source?: 'sanity' | 'native' }
+interface ListBody { observedAt: string; hasMore: boolean; counts: Record<string, number>; decisions: Row[]; source?: 'native' }
 
 const TABS = [
   { key: 'needs', label: 'Needs a decision', statuses: ['awaiting-approval', 'proposed', 'rollback-proposed'] },
@@ -50,9 +50,9 @@ function Decisions() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [checkedAt, setCheckedAt] = useState<string | null>(null)
-  // Which dataset answered. `native` means the Quicksilver host served these
-  // records; `sanity` is the labelled legacy read path, not a silent fallback.
-  const [source, setSource] = useState<'sanity' | 'native' | null>(null)
+  // Which dataset answered. Only the native Quicksilver store can serve these
+  // records; a refusal is shown as an error instead of a fallback source.
+  const [source, setSource] = useState<'native' | null>(null)
 
   useEffect(() => { void resolveConsoleAccess(undefined, undefined, { withWhoami: true }).then(setAccess) }, [])
 
@@ -72,7 +72,7 @@ function Decisions() {
       setCounts(list.counts)
       setHasMore(list.hasMore)
       setCheckedAt(list.observedAt)
-      setSource(list.source ?? 'sanity')
+      setSource(list.source === 'native' ? 'native' : null)
       setError(null)
     } catch {
       setError('Could not reach the server.')

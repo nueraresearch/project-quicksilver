@@ -160,8 +160,7 @@ npm run whatif -- autonomy [--department collections]
 
 - `cash` and `scenarios` read the matching money ledger:
   - `data/operate/<runId>/ledger.json`
-  - `data/genesis/<runId>/ledger.json`, or Sanity with
-    `QUICKSILVER_GENESIS_STORE=sanity`
+  - `data/genesis/<tenant>/<runId>/ledger.json`
 
   The run ids come from `deploy/operate/operate-nuera.json` and
   `deploy/genesis/genesis-500.json`.

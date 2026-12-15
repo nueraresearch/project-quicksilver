@@ -72,6 +72,24 @@ test('Operator CLI exports, restores, and records reviewer feedback without over
   }
 })
 
+test('Operator CLI runs queue, review and calendar from a scrubbed environment with no Sanity configuration', async () => {
+  const clean = {
+    PATH: process.env.PATH ?? '',
+    HOME: process.env.HOME ?? '',
+    NEXT_TELEMETRY_DISABLED: '1',
+    QUICKSILVER_API_URL: 'http://127.0.0.1:1',
+  }
+  const checks: Array<[string[], RegExp]> = [
+    [['--queue'], /Quicksilver Operator Queue/],
+    [['--review', 'daily'], /Daily Attention Review/],
+    [['--calendar'], /Quicksilver Calendar/],
+  ]
+  for (const [args, expected] of checks) {
+    const result = await exec(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, ...args], { cwd: repo, env: clean })
+    assert.match(result.stdout, expected, `${args[0]} works without configuration`)
+  }
+})
+
 test('Operator CLI --queue displays operator attention queue', async () => {
   const runWith = (runEnv: NodeJS.ProcessEnv, ...args: string[]) => exec(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, ...args], { cwd: repo, env: runEnv })
   const res = await runWith(process.env, '--queue')
@@ -89,4 +107,25 @@ test('Operator CLI --calendar displays in-app calendar', async () => {
   const runWith = (runEnv: NodeJS.ProcessEnv, ...args: string[]) => exec(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, ...args], { cwd: repo, env: runEnv })
   const res = await runWith(process.env, '--calendar')
   assert.match(res.stdout, /Quicksilver Calendar/)
+})
+
+test('Operator CLI queue, review and calendar do not fall back to Sanity', async () => {
+  const source = await readFile(cli, 'utf8')
+  for (const forbidden of ['api.sanity.io', 'NEXT_PUBLIC_SANITY_PROJECT_ID', 'SANITY_READ_TOKEN', 'SANITY_AUTH_TOKEN', '*[_type']) {
+    assert.equal(source.includes(forbidden), false, `cli.ts must not contain ${forbidden}`)
+  }
+  const env = {
+    ...process.env,
+    QUICKSILVER_API_URL: 'http://127.0.0.1:1',
+    NEXT_PUBLIC_SANITY_PROJECT_ID: 'legacy-project',
+    NEXT_PUBLIC_SANITY_DATASET: 'production',
+    SANITY_READ_TOKEN: 'legacy-token',
+  }
+  const runWith = (runEnv: NodeJS.ProcessEnv, ...args: string[]) => exec(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, ...args], { cwd: repo, env: runEnv })
+  const queue = await runWith(env, '--queue')
+  assert.match(queue.stdout, /Quicksilver Operator Queue/)
+  const review = await runWith(env, '--review', 'daily')
+  assert.match(review.stdout, /Daily Attention Review/)
+  const calendar = await runWith(env, '--calendar')
+  assert.match(calendar.stdout, /Quicksilver Calendar/)
 })

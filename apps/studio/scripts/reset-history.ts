@@ -4,8 +4,8 @@
  *   npm run reset:history              # dry run
  *   npm run reset:history -- --confirm # delete and re-seed
  *
- * The reset is native only. The Sanity reset script is deleted; naming
- * `QUICKSILVER_DECISION_SOURCE=sanity` refuses in `demo-reset.ts` instead of
+ * The reset is native only. The Sanity reset script is deleted; any legacy
+ * Sanity source or store selection refuses in `demo-reset.ts` instead of
  * handing off to it.
  */
 async function main(): Promise<void> {

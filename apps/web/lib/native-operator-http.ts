@@ -105,7 +105,17 @@ export async function loadHostMetrics(
   fetcher: Fetcher = fetch,
 ): Promise<OperatingMetric[]> {
   const body = await nativeGet<unknown>(host, '/api/operator/metrics', fetcher)
-  return array(body, 'metrics').map((row) => toMetric(row))
+  return array(body, 'metrics')
+    .map((row) => toMetric(row))
+    .sort((left, right) => (right.updatedAt ?? '').localeCompare(left.updatedAt ?? '') || left.id.localeCompare(right.id))
+}
+
+function experimentStartedAt(row: Json): string {
+  for (const key of ['startedAt', 'started_at', 'createdAt', 'created_at']) {
+    const value = row[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  }
+  return ''
 }
 
 export async function loadHostExperiments(
@@ -113,7 +123,9 @@ export async function loadHostExperiments(
   fetcher: Fetcher = fetch,
 ): Promise<ExperimentSnapshot[]> {
   const body = await nativeGet<unknown>(host, '/api/operator/experiments', fetcher)
-  return array(body, 'experiments').map((row) => toExperiment(row))
+  return array(body, 'experiments')
+    .sort((left, right) => experimentStartedAt(right).localeCompare(experimentStartedAt(left)) || String(left.id ?? '').localeCompare(String(right.id ?? '')))
+    .map((row) => toExperiment(row))
 }
 
 /** The pending decisions that put work on the operator's desk. */
@@ -139,12 +151,7 @@ export async function loadHostQueueDecisions(
     .slice(0, QUEUE_DECISION_LIMIT)
 }
 
-/** Every decision the dashboard summarizes. */
-export async function loadHostDecisionSnapshots(
-  host: NativeHostSettings,
-  fetcher: Fetcher = fetch,
-): Promise<DecisionSnapshot[]> {
-  const body = await nativeGet<unknown>(host, `/api/decisions/recent?limit=${DECISION_SNAPSHOT_LIMIT}`, fetcher)
+function decisionSnapshots(body: unknown): DecisionSnapshot[] {
   return array(body, 'decisions').map((record) => {
     const decision = toDecisionRow(record)
     return {
@@ -157,6 +164,40 @@ export async function loadHostDecisionSnapshots(
       createdAt: decision.createdAt,
     }
   })
+}
+
+function nonNegativeCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+}
+
+/**
+ * The dashboard's recent decisions and full decision counts. The host computes
+ * the counts from every decision in the tenant, so a host with more decisions
+ * than one page keeps the same totals as the in-process store.
+ */
+export async function loadHostDecisionOverview(
+  host: NativeHostSettings,
+  fetcher: Fetcher = fetch,
+): Promise<{ decisions: DecisionSnapshot[]; decisionCounts: BusinessOverview['decisionCounts'] }> {
+  const body = await nativeGet<unknown>(host, `/api/decisions/recent?limit=${DECISION_SNAPSHOT_LIMIT}`, fetcher)
+  const decisions = decisionSnapshots(body)
+  const raw = asRecord(asRecord(body).decisionCounts)
+  const fields = ['total', 'awaitingApproval', 'approved', 'executed', 'blocked', 'failed'] as const
+  const counts = Object.fromEntries(fields.map((field) => [field, nonNegativeCount(raw[field])])) as Record<(typeof fields)[number], number | null>
+  if (fields.some((field) => counts[field] === null)) {
+    return { decisions, decisionCounts: summarizeDecisions(decisions) }
+  }
+  return {
+    decisions,
+    decisionCounts: {
+      total: counts.total ?? 0,
+      awaitingApproval: counts.awaitingApproval ?? 0,
+      approved: counts.approved ?? 0,
+      executed: counts.executed ?? 0,
+      blocked: counts.blocked ?? 0,
+      failed: counts.failed ?? 0,
+    },
+  }
 }
 
 /** The decisions and the exact approval fingerprints the approve route accepts. */
@@ -247,18 +288,18 @@ export async function loadHostOverview(
   host: NativeHostSettings,
   fetcher: Fetcher = fetch,
 ): Promise<BusinessOverview> {
-  const [decisions, metrics, experiments, company] = await Promise.all([
-    loadHostDecisionSnapshots(host, fetcher),
-    nativeGet<unknown>(host, '/api/operator/metrics', fetcher),
-    nativeGet<unknown>(host, '/api/operator/experiments', fetcher),
+  const [decisionOverview, metrics, experiments, company] = await Promise.all([
+    loadHostDecisionOverview(host, fetcher),
+    loadHostMetrics(host, fetcher),
+    loadHostExperiments(host, fetcher),
     loadNativeCompany(host, fetcher),
   ])
   return {
     observedAt: new Date().toISOString(),
-    decisionCounts: summarizeDecisions(decisions),
-    recentDecisions: decisions.slice(0, 8),
-    metrics: array(metrics, 'metrics').map((row) => toMetric(row)).slice(0, 8),
-    experiments: array(experiments, 'experiments').map((row) => toExperiment(row)).slice(0, 8),
+    decisionCounts: decisionOverview.decisionCounts,
+    recentDecisions: decisionOverview.decisions.slice(0, 8),
+    metrics: metrics.slice(0, 8),
+    experiments: experiments.slice(0, 8),
     entities: summarizeEntities(company.entities, company.total, company.truncated),
   }
 }

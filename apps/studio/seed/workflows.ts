@@ -1,9 +1,9 @@
 /**
  * Process definitions -- executable workflows the kernel runs.
  *
- * These are the single source of truth for both the Sanity seed and the
- * kernel tests (packages/kernel/src/process.test.ts imports this file), so
- * the tests always exercise exactly what gets loaded into Content Lake.
+ * These are the single source of truth for the native seed and the kernel
+ * tests (packages/kernel/src/process.test.ts imports this file), so the tests
+ * always exercise exactly what gets loaded into the native tenant store.
  *
  * Guards are structured data: { fact, op, value }. The kernel evaluates
  * them against a flat set of facts; it never evaluates strings as code.

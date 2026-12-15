@@ -33,7 +33,7 @@
  * A server-backed adapter must satisfy the same `Store` interface; nothing in
  * the repository layer assumes this one.
  */
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { C1_INTERNAL_TABLES, C1_STORES } from './catalog.ts'
@@ -124,7 +124,13 @@ export class FileStore implements Store {
     this.clock = options.clock ?? new SystemClock()
     this.ids = new DurableIds()
     this.snapshotPath = join(this.root, SNAPSHOT_FILE)
-    mkdirSync(this.root, { recursive: true })
+    // Opening a store for a read must not create directories: a read-only
+    // rehearsal can audit an absent root and report it as empty. An existing
+    // non-directory root still fails closed before any read or write, and the
+    // root is created when the first snapshot is persisted.
+    if (existsSync(this.root) && !statSync(this.root).isDirectory()) {
+      throw new StorePersistenceError(`${this.root} is not a directory`)
+    }
     this.resetTables()
     this.load()
   }
@@ -322,6 +328,7 @@ export class FileStore implements Store {
     const payload = this.document()
     const temporary = `${this.snapshotPath}.tmp`
     try {
+      mkdirSync(this.root, { recursive: true })
       const handle = openSync(temporary, 'w')
       try {
         writeSync(handle, payload)

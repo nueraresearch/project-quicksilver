@@ -22,11 +22,11 @@ run.
 ## Steps (yours; they create billable resources)
 
 1. `az group create --name quicksilver-rg --location <region>`
-2. `az deployment group create --resource-group quicksilver-rg --template-file deploy/azure/main.bicep --parameters postgresAdminPassword=<letters-and-digits, 20+> sanityProjectId=<id> sanityContextMcpUrl=<url> azureOpenAiResourceName=<name>`
+2. `az deployment group create --resource-group quicksilver-rg --template-file deploy/azure/main.bicep --parameters postgresAdminPassword=<letters-and-digits, 20+> sanityContextMcpUrl=<url> azureOpenAiResourceName=<name>`
    Do not paste the password into chat or a ticket. The outputs name the registry, vault and host URL.
 3. Put the secrets in Key Vault (you need the *Key Vault Secrets Officer* role on the vault):
    `quicksilver-vault-key` (from `npm run host -- vault keygen`), `quicksilver-principals`,
-   `sanity-context-token`, `sanity-write-token`, `azure-openai-api-key`. The host will not start until they
+   `sanity-context-token`, `azure-openai-api-key`. The host will not start until they
    exist: an unresolved reference stays as literal text.
 4. Upload your host config (start from `deploy/quicksilver.host.example.json`, with
    `http.host: "0.0.0.0"`, `http.port: 8787`, `store.kind: "postgres"`) to the `qs-config` share as
@@ -65,7 +65,7 @@ Ordered by how much it closes. None of these is built; "needs" is what only the 
 | Secrets | Key Vault | P-110 (A-6) | In the template | Secrets entered by you |
 | Deploy | GitHub Actions with federated credentials | P-014 | Manual workflow in this change | Entra app registration |
 
-Sanity stays the content lake and the Context MCP endpoints stay Sanity's: nothing above replaces them.
+The Context MCP endpoints stay Sanity's; host storage is native (the host Sanity stores are retired).
 
 ## Cost
 

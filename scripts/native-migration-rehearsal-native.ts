@@ -35,20 +35,26 @@
  * tenant-scoped artifact (`quicksilver/host/rehearsal-report.ts`) that the
  * console's `/api/rehearsal` routes read. A failing run writes no report.
  *
+ * `--read-only` (aliases `--dry-run`, `--check`) audits an existing native root
+ * without writing records, creating directories or writing a report. An absent
+ * root is reported as empty and fails the source comparison, never created.
+ * Every run refuses a legacy Sanity selector before touching storage.
+ *
  * It does not prove a real Sanity export, asset or tombstone handling, a
  * deployed restart/restore, or owner sign-off. Those remain open.
  *
  * Usage:
  *   node --experimental-strip-types --no-warnings \
- *     scripts/native-migration-rehearsal-native.ts --root <dir> [--tenant <id>] [--report <dir>]
+ *     scripts/native-migration-rehearsal-native.ts --root <dir> [--tenant <id>] [--report <dir>] [--read-only]
  *
  * Exit: 0 rehearsal passed · 1 rehearsal failed · 2 invalid input.
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 import { seedOntologyRecords } from '../apps/studio/seed/native.ts'
+import { legacySanitySelection } from '../quicksilver/engine/entityDirectory.ts'
 import { DECISION_LIFECYCLE_PROCESS, DecisionLifecycle } from '../quicksilver/engine/decisionLifecycle.ts'
 import { FileStore as CmsFileStore } from '../quicksilver/cms/file-store.ts'
 import { NotFoundError } from '../quicksilver/cms/errors.ts'
@@ -542,22 +548,16 @@ function shadowSourceRows(): Array<{ id: string; content: unknown }> {
 async function importShadow(root: string, tenantId: string, idSuffix = ''): Promise<WriteRun> {
   const store = createHostShadowStore(shadowRoot(root))
   const id = scopedId(SHADOW_ID, idSuffix)
-  const run: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
+  const expected = shadowContent({ ...SHADOW_SOURCE, source: 'human', executed: false, ...SHADOW_OVERLAY })
   const before = (await store.list(tenantId)).find((row) => row.id === id)
-  if (before === undefined) {
-    await store.create(tenantId, SHADOW_SOURCE, REHEARSAL_ACTOR, id)
-    run.written += 1
-  } else {
-    run.unchanged += 1
+  if (before !== undefined) {
+    return digest(shadowContent(before as Record<string, unknown>)) === digest(expected)
+      ? { written: 0, unchanged: 1, drifted: 0 }
+      : { written: 0, unchanged: 0, drifted: 1 }
   }
-  const row = (await store.list(tenantId)).find((candidate) => candidate.id === id)
-  if (row !== undefined && row.verdict === null) {
-    await store.updateOverlay(tenantId, id, { expectedRevision: row.revision, ...SHADOW_OVERLAY }, REHEARSAL_ACTOR)
-    run.written += 1
-  } else if (row !== undefined) {
-    run.unchanged += 1
-  }
-  return run
+  const created = await store.create(tenantId, SHADOW_SOURCE, REHEARSAL_ACTOR, id)
+  await store.updateOverlay(tenantId, id, { expectedRevision: created.revision, ...SHADOW_OVERLAY }, REHEARSAL_ACTOR)
+  return { written: 1, unchanged: 0, drifted: 0 }
 }
 
 async function readShadow(root: string, tenantId: string, idSuffix = ''): Promise<DomainResult> {
@@ -690,6 +690,11 @@ function assertNoSanity(problems: string[]): void {
     'apps/studio/seed/loader.ts',
     'apps/studio/seed/processes.ts',
     'scripts/native-migration-rehearsal-native.ts',
+    'scripts/native-rehearsal-verify.mjs',
+    'quicksilver/host/rehearsal-report.ts',
+    'apps/web/lib/native-rehearsal-admin.ts',
+    'apps/web/app/api/rehearsal/route.ts',
+    'apps/web/app/api/rehearsal/[id]/route.ts',
   ]
   // Split so this checker's own list does not trip its scan.
   const forbidden = ['@sanity' + '/client', 'getSanity' + 'Client', 'requireStudio' + 'SanityClient', 'SANITY_' + 'WRITE_TOKEN', 'client.' + 'fetch(', '*[_' + 'type']
@@ -708,33 +713,61 @@ interface Options {
   emptyTenant: string
   /** Where to write the passing audit; absent means print only. */
   report?: string
+  /** Audit existing storage only: no record, directory or report writes. */
+  readOnly: boolean
 }
 
 function parseOptions(argv: string[]): Options {
   const options: Record<string, string> = {}
+  let readOnly = false
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (!arg.startsWith('--')) fail(`unexpected argument: ${arg}`)
     const key = arg.slice(2)
+    if (key === 'read-only' || key === 'dry-run' || key === 'check') {
+      readOnly = true
+      continue
+    }
+    // Accepted explicit write-action aliases; the default rehearsal action
+    // already writes, while --read-only is the audit-only mode.
+    if (key === 'apply' || key === 'write') continue
     const value = argv[index + 1]
     if (value === undefined || value.startsWith('--')) fail(`missing value for --${key}`)
     options[key] = value
     index += 1
   }
   if (options.root === undefined || options.root.trim() === '') fail('the rehearsal needs --root <dir>')
+  if (readOnly && options.report !== undefined) {
+    fail('--report writes a file, so it cannot be used with --read-only; run the write rehearsal or remove --report')
+  }
   const tenant = options.tenant ?? 'tenant-rehearsal'
   return {
     root: path.resolve(options.root),
     tenant,
     otherTenant: options['other-tenant'] ?? `${tenant}-other`,
     emptyTenant: `${tenant}-empty`,
+    readOnly,
     ...(options.report === undefined ? {} : { report: path.resolve(options.report) }),
   }
 }
 
 async function main(): Promise<number> {
+  // Refuse a retired selector before any storage path is created, read or
+  // written. The shared guard is the same contract every native store opens.
+  const legacySelector = legacySanitySelection(process.env)
+  if (legacySelector !== null) {
+    fail(`${legacySelector}=sanity is retired; the migration rehearsal uses native storage only.`)
+  }
   const options = parseOptions(process.argv.slice(2))
-  if (!existsSync(options.root)) mkdirSync(options.root, { recursive: true, mode: 0o700 })
+  if (options.readOnly) {
+    // A read-only audit never creates the root. A path that exists but is not
+    // a directory fails closed as a store error before any read.
+    if (existsSync(options.root) && !statSync(options.root).isDirectory()) {
+      throw new Error(`--root is not a directory: ${options.root}`)
+    }
+  } else if (!existsSync(options.root)) {
+    mkdirSync(options.root, { recursive: true, mode: 0o700 })
+  }
 
   // The expected lifecycle rows come from a reference run with the same fixed
   // clock. They are part of the decision source corpus, together with the seed
@@ -770,7 +803,12 @@ async function main(): Promise<number> {
   console.log('NATIVE CORPUS REHEARSAL')
   console.log(`root: ${options.root}`)
   console.log(`tenant: ${options.tenant}`)
+  console.log(`mode: ${options.readOnly ? 'read-only (no writes, no directory creation)' : 'write rehearsal'}`)
   console.log(`corpus: ${source.reduce((sum, group) => sum + group.rows.length, 0)} source records in ${source.length} domains`)
+
+  if (options.readOnly && !existsSync(options.root)) {
+    problems.push(`read-only audit: store root does not exist: ${options.root}`)
+  }
 
   const firstWrite: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
   const addRun = (run: WriteRun): void => {
@@ -778,13 +816,15 @@ async function main(): Promise<number> {
     firstWrite.unchanged += run.unchanged
     firstWrite.drifted += run.drifted
   }
-  addRun(await importOntology(options.root, options.tenant))
-  addRun(await importDecisionProcess(options.root, options.tenant))
-  addRun(await importDecisionLifecycleFixture(options.root, options.tenant, lifecycleFixture))
-  addRun(await importOperators(options.root, options.tenant))
-  addRun(await importShadow(options.root, options.tenant))
-  console.log(`first import: ${firstWrite.written} writes, ${firstWrite.unchanged} already matched, ${firstWrite.drifted} drifted`)
-  if (firstWrite.drifted !== 0) problems.push(`${firstWrite.drifted} stored record(s) differ from the source corpus; the rehearsal does not overwrite them`)
+  if (!options.readOnly) {
+    addRun(await importOntology(options.root, options.tenant))
+    addRun(await importDecisionProcess(options.root, options.tenant))
+    addRun(await importDecisionLifecycleFixture(options.root, options.tenant, lifecycleFixture))
+    addRun(await importOperators(options.root, options.tenant))
+    addRun(await importShadow(options.root, options.tenant))
+    console.log(`first import: ${firstWrite.written} writes, ${firstWrite.unchanged} already matched, ${firstWrite.drifted} drifted`)
+    if (firstWrite.drifted !== 0) problems.push(`${firstWrite.drifted} stored record(s) differ from the source corpus; the rehearsal does not overwrite them`)
+  }
   const first = await report(options.root, options.tenant)
 
   for (const result of first) {
@@ -815,50 +855,60 @@ async function main(): Promise<number> {
       : `absent fields: ${absentFields.length} field(s) absent from the rehearsal: ${absentFields.join(', ')}`,
   )
 
-  // Second run: same corpus, same store. Counts, digests and row counts must not
-  // move, and nothing may be written again.
-  const secondWrite: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
-  const addSecond = (run: WriteRun): void => {
-    secondWrite.written += run.written
-    secondWrite.unchanged += run.unchanged
-    secondWrite.drifted += run.drifted
-  }
-  addSecond(await importOntology(options.root, options.tenant))
-  addSecond(await importDecisionProcess(options.root, options.tenant))
-  addSecond(await importDecisionLifecycleFixture(options.root, options.tenant, lifecycleFixture))
-  addSecond(await importOperators(options.root, options.tenant))
-  addSecond(await importShadow(options.root, options.tenant))
-  const second = await report(options.root, options.tenant)
-  for (const row of second) {
-    const before = first.find((candidate) => candidate.domain === row.domain)
-    if (before === undefined || before.count !== row.count || before.digest !== row.digest) {
-      problems.push(`${row.domain} changed on the second run: ${before?.count ?? 'missing'} -> ${row.count}, ${before?.digest ?? 'missing'} -> ${row.digest}`)
+  if (options.readOnly) {
+    // Read-only repeat: prove two reads over the same storage agree without
+    // writing a record, creating a directory or changing any tenant.
+    const again = await report(options.root, options.tenant)
+    if (!same(first, again)) {
+      problems.push('read-only audit changed between two reads; native ordering or digests are not stable')
     }
-  }
-  console.log(`second run: ${same(first, second) ? 'identical counts and digests (idempotent, no duplicates)' : 'CHANGED'}; ${secondWrite.written} writes, ${secondWrite.unchanged} already matched, ${secondWrite.drifted} drifted`)
-  if (secondWrite.written !== 0) problems.push(`the second run wrote ${secondWrite.written} record(s); a replay must write nothing`)
-  if (secondWrite.drifted !== 0) problems.push(`the second run found ${secondWrite.drifted} drifted record(s)`)
+    console.log(`read-only repeat: ${same(first, again) ? 'identical counts and digests (stable, 0 writes)' : 'CHANGED'}; 0 writes, written storage untouched`)
+  } else {
+    // Second run: same corpus, same store. Counts, digests and row counts must not
+    // move, and nothing may be written again.
+    const secondWrite: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
+    const addSecond = (run: WriteRun): void => {
+      secondWrite.written += run.written
+      secondWrite.unchanged += run.unchanged
+      secondWrite.drifted += run.drifted
+    }
+    addSecond(await importOntology(options.root, options.tenant))
+    addSecond(await importDecisionProcess(options.root, options.tenant))
+    addSecond(await importDecisionLifecycleFixture(options.root, options.tenant, lifecycleFixture))
+    addSecond(await importOperators(options.root, options.tenant))
+    addSecond(await importShadow(options.root, options.tenant))
+    const second = await report(options.root, options.tenant)
+    for (const row of second) {
+      const before = first.find((candidate) => candidate.domain === row.domain)
+      if (before === undefined || before.count !== row.count || before.digest !== row.digest) {
+        problems.push(`${row.domain} changed on the second run: ${before?.count ?? 'missing'} -> ${row.count}, ${before?.digest ?? 'missing'} -> ${row.digest}`)
+      }
+    }
+    console.log(`second run: ${same(first, second) ? 'identical counts and digests (idempotent, no duplicates)' : 'CHANGED'}; ${secondWrite.written} writes, ${secondWrite.unchanged} already matched, ${secondWrite.drifted} drifted`)
+    if (secondWrite.written !== 0) problems.push(`the second run wrote ${secondWrite.written} record(s); a replay must write nothing`)
+    if (secondWrite.drifted !== 0) problems.push(`the second run found ${secondWrite.drifted} drifted record(s)`)
 
-  // A second tenant receives the same corpus under namespaced ids; the first
-  // tenant is untouched and a third is empty.
-  const isolationSuffix = '-isolation'
-  await importOntology(options.root, options.otherTenant, isolationSuffix)
-  await importDecisionProcess(options.root, options.otherTenant)
-  await importDecisionLifecycleFixtureCopy(options.root, options.otherTenant, lifecycleFixture)
-  await importOperators(options.root, options.otherTenant, isolationSuffix)
-  await importShadow(options.root, options.otherTenant, isolationSuffix)
-  const other = await report(options.root, options.otherTenant, isolationSuffix)
-  if (!same(first, other)) problems.push('the second tenant did not receive an identical corpus')
-  const primaryAfter = await report(options.root, options.tenant)
-  if (!same(first, primaryAfter)) problems.push('importing into the second tenant changed the first tenant')
-  const empty = await report(options.root, options.emptyTenant)
-  assertEmpty(empty, options.emptyTenant, problems)
-  console.log(`tenant isolation: ${same(first, other) ? 'second tenant matches under namespaced ids, primary unchanged' : 'FAILED'}; ${empty.every((row) => row.count === 0) ? 'third tenant empty' : 'third tenant not empty'}`)
+    // A second tenant receives the same corpus under namespaced ids; the first
+    // tenant is untouched and a third is empty.
+    const isolationSuffix = '-isolation'
+    await importOntology(options.root, options.otherTenant, isolationSuffix)
+    await importDecisionProcess(options.root, options.otherTenant)
+    await importDecisionLifecycleFixtureCopy(options.root, options.otherTenant, lifecycleFixture)
+    await importOperators(options.root, options.otherTenant, isolationSuffix)
+    await importShadow(options.root, options.otherTenant, isolationSuffix)
+    const other = await report(options.root, options.otherTenant, isolationSuffix)
+    if (!same(first, other)) problems.push('the second tenant did not receive an identical corpus')
+    const primaryAfter = await report(options.root, options.tenant)
+    if (!same(first, primaryAfter)) problems.push('importing into the second tenant changed the first tenant')
+    const empty = await report(options.root, options.emptyTenant)
+    assertEmpty(empty, options.emptyTenant, problems)
+    console.log(`tenant isolation: ${same(first, other) ? 'second tenant matches under namespaced ids, primary unchanged' : 'FAILED'}; ${empty.every((row) => row.count === 0) ? 'third tenant empty' : 'third tenant not empty'}`)
+  }
 
   assertNoSanity(problems)
   console.log(`sanity: ${problems.some((problem) => problem.includes('references')) ? 'Sanity reference found' : 'no Sanity client, GROQ or write token in the rehearsal or seed path'}`)
 
-  if (problems.length === 0 && options.report !== undefined) {
+  if (problems.length === 0 && options.report !== undefined && !options.readOnly) {
     mkdirSync(options.report, { recursive: true, mode: 0o700 })
     const artifact = writeRehearsalReport(options.report, {
       tenantId: options.tenant,

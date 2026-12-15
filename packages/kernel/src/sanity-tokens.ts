@@ -13,10 +13,9 @@
  *          `SANITY_AUTH_TOKEN`, with a one-time warning.
  *
  * Pure: reads only the `env` it is given and returns the choice plus the
- * warning to print; the host helper (packages/host/src/sanity-client.ts)
- * creates the clients, prints each warning once and keeps the legacy challenge
- * project refused. Never returns or logs anything about the token but its
- * variable name.
+ * warning to print. The host and web Sanity storage clients are retired; this
+ * remains the shared token-choice helper for the remaining legacy paths.
+ * Never returns or logs anything about the token but its variable name.
  */
 
 export type SanityAccess = 'read' | 'write'

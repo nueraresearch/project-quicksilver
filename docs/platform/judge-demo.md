@@ -27,31 +27,23 @@ startup and on every request; a failed check makes routes answer 503):
 
 `npm run demo:reset` (and the reset steps below) refuse to run against anything else.
 
-## 1. Sanity: the demo dataset
+## 1. Native demo data
 
-Run from `apps/studio` with the demo values in the shell (never in a file you commit):
+The demo stores its decisions, evaluations, entities and operator records in the native tenant store; no Sanity content token is needed. Run from the repository root with the demo values in the shell (never in a file you commit):
 
 ```bash
-export NEXT_PUBLIC_SANITY_PROJECT_ID=<project id>          # f87t11g1 for the Nuera project
-export NEXT_PUBLIC_SANITY_DATASET=demo
-export SANITY_STUDIO_DATASET=demo
-export SANITY_DATASET_PUBLIC=on
 export NEXT_PUBLIC_QUICKSILVER_DEMO_MODE=on
-export SANITY_WRITE_TOKEN=<Editor token>                    # enter it yourself; do not paste it into chat
-npx sanity dataset create demo --visibility public          # skip if it exists; confirm with: npx sanity dataset list
-npm run seed                                                # from the repository root
+export QUICKSILVER_TENANT_ID=nuera
+export NEXT_PUBLIC_SANITY_DATASET=demo                      # demo-mode safety guard only
+export SANITY_DATASET_PUBLIC=on                             # demo-mode safety guard only
+npm run seed                                                # writes the native store
 npm run seed:processes
-npm run smoke                                               # needs SANITY_READ_TOKEN, or SANITY_DATASET_PUBLIC=on
+npm run smoke                                               # native store counts; no token
 ```
 
-**Isolation, honestly.** Sanity tokens belong to a project, not to one dataset, so an Editor token for
-`f87t11g1` could write to `production` if the code were ever misconfigured. The guard above makes that fail
-closed, but the stronger setup is a **separate Sanity project** just for the demo: its tokens cannot reach
-production at all. It costs extra setup (a deployed Studio for that project, because Context endpoints read
-the schema from a deployed Studio). If you have the time, do that; if not, the same-project `demo` dataset
-works and the judge-facing project ID is then `f87t11g1` with the public `demo` dataset.
+**Isolation, honestly.** Runtime Sanity storage is retired. The demo's safety guard requires a non-production dataset name (`demo` or `challenge`) and `SANITY_DATASET_PUBLIC=on` so a copied environment never points a guest at private content. If the demo also uses Context MCP endpoints, keep them on a separate demo dataset or project so they cannot read the private production dataset; Context MCP configuration is separate from runtime storage.
 
-## 2. Sanity: Context endpoints for the demo
+## 2. Optional Context MCP endpoints for the demo
 
 In the Sanity dashboard (Context), create **new** ones. Names cannot be changed later, and **must contain
 `demo`** or demo mode will refuse to start:
@@ -84,13 +76,15 @@ project's variables. Set, on **Production** for the demo project:
 | Variable | Value |
 |---|---|
 | `NEXT_PUBLIC_QUICKSILVER_DEMO_MODE` | `on` |
-| `NEXT_PUBLIC_SANITY_PROJECT_ID` | the project id |
-| `NEXT_PUBLIC_SANITY_DATASET` | `demo` |
-| `SANITY_DATASET_PUBLIC` | `on` |
+| `NEXT_PUBLIC_SANITY_DATASET` | `demo` (demo-mode safety guard only; data is native) |
+| `SANITY_DATASET_PUBLIC` | `on` (demo-mode safety guard only) |
 | `QUICKSILVER_TENANT_ID` | `nuera` (the seed company's tenant; must match the seed) |
-| `SANITY_WRITE_TOKEN` | Editor token (decisions and evaluations are written here) |
 | `SANITY_CONTEXT_MCP_URL` / `SANITY_CONTEXT_KB_MCP_URL` / `SANITY_CONTEXT_TOKEN` | the demo endpoints and a Context Viewer token |
 | `AZURE_API_KEY`, `AZURE_RESOURCE_NAME` | the demo model deployment |
+
+Do not set any Sanity runtime content token: the demo's decisions,
+evaluations and entities are written to native storage, and the old Sanity
+read and write paths are retired.
 
 Leave every variable in the "none of these" list above unset. After deploying, open `/sign-in`: you should
 see "Try it as a judge". If instead routes answer 503, the response names what demo mode refused.

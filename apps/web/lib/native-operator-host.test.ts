@@ -260,3 +260,73 @@ test('a scheduled item and a review written through the host stay with their ten
     await host.close()
   }
 })
+
+test('host dashboard totals, ordering and attention limits match the native read models as data grows', async () => {
+  const dataDir = dir('qs-host-path-growth-')
+  const operatorDir = dir('qs-host-path-growth-operator-')
+  const localDir = dir('qs-host-path-growth-local-')
+  const repositories = createRepositories(new CmsFileStore({ root: operatorDir }))
+  const actor = { actorId: HUMAN }
+  for (let index = 0; index < 12; index++) {
+    const id = String(index).padStart(2, '0')
+    await repositories.MetricRepository.create(
+      TENANT,
+      { name: `Metric ${id}`, value: index, unit: 'count', updatedAt: new Date(Date.parse('2026-06-01T00:00:00.000Z') + index * 60_000).toISOString() },
+      { ...actor, id: `metric-growth-${id}` },
+    )
+    await repositories.ExperimentRepository.create(
+      TENANT,
+      { experimentId: `exp-growth-${id}`, hypothesis: `Hypothesis ${id}`, status: 'running', startedAt: new Date(Date.parse('2026-06-01T00:00:00.000Z') + index * 60_000).toISOString() },
+      { ...actor, id: `experiment-growth-${id}` },
+    )
+  }
+
+  let tick = 0
+  const repository = new TenantRepository(new MemoryStore(), { now: () => new Date(Date.parse('2026-06-01T00:00:00.000Z') + tick++ * 1_000) })
+  const scope = { tenantId: TENANT, principalId: HUMAN }
+  for (let index = 0; index < 65; index++) {
+    const id = String(index).padStart(2, '0')
+    await repository.put(scope, {
+      id: `decision-growth-${id}`,
+      type: 'decision',
+      fields: { title: `Decision ${id}`, selectedAction: `act ${id}`, status: 'proposed', riskLevel: 2, requiredApproval: true },
+    })
+  }
+
+  const host = createNativeHost({
+    config: {
+      dataDir,
+      operatorDataDir: operatorDir,
+      assertionKey: ASSERTION_KEY,
+      tokens: [{ digest: digestToken(TOKEN.human), tenantId: TENANT, principalId: HUMAN, human: true }],
+    },
+    repository,
+    operatorDataDir: operatorDir,
+  })
+  const { url } = await host.listen(0)
+  try {
+    const result = operatorReads({ principalId: HUMAN, principalKind: 'human' }, {
+      QUICKSILVER_NATIVE_API_URL: url,
+      QUICKSILVER_NATIVE_ASSERTION_KEY: ASSERTION_KEY,
+      QUICKSILVER_TENANT_ID: TENANT,
+      QUICKSILVER_NATIVE_OPERATOR_STORE_DIR: localDir,
+      QUICKSILVER_NATIVE_DATA_DIR: localDir,
+    })
+    assert.equal(result.ok, true)
+    if (!result.ok) return
+
+    const overview = await result.reads.overview()
+    assert.equal(overview.decisionCounts.total, 65, 'host overview counts every decision, not one 50-row page')
+    assert.equal(overview.decisionCounts.awaitingApproval, 65)
+    assert.deepEqual(overview.recentDecisions.map((decision) => decision.id), Array.from({ length: 8 }, (_, index) => `decision-growth-${String(64 - index).padStart(2, '0')}`))
+    assert.deepEqual(overview.metrics.map((metric) => metric.id), Array.from({ length: 8 }, (_, index) => `metric-growth-${String(11 - index).padStart(2, '0')}`))
+    assert.deepEqual(overview.experiments.map((experiment) => experiment.id), Array.from({ length: 8 }, (_, index) => `exp-growth-${String(11 - index).padStart(2, '0')}`))
+
+    const attention = await result.reads.attention()
+    assert.equal(attention.decisions.length, 60)
+    assert.equal(attention.decisions[0]?.id, 'decision-growth-64')
+    assert.equal(attention.decisions.at(-1)?.id, 'decision-growth-05')
+  } finally {
+    await host.close()
+  }
+})

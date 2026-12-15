@@ -192,7 +192,7 @@ test('agent catalog journal: revision-keyed records match the reader and a repea
     )
     assert.equal(journal(path).length, before, 'a refused publication writes no record')
 
-    const other = await catalogStore.listAgentCatalog(undefined, 'unrelated-reader')
+    const other = await catalogStore.listAgentCatalog('unrelated-reader')
     assert.equal(
       other.agents.filter((item) => !item.builtIn).length,
       1,

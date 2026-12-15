@@ -163,6 +163,28 @@ test('the process seed writes workflows and leaves the rest alone', async () => 
   assert.equal((await repository.list(scope, 'policy')).length, 0)
 })
 
+test('native seeding refuses every legacy Sanity selector before writing anything', async () => {
+  const selectors = [
+    'QUICKSILVER_DECISION_SOURCE', 'QUICKSILVER_ENTITY_SOURCE', 'QUICKSILVER_SHADOW_SOURCE', 'QUICKSILVER_SHADOW_STORE',
+    'QUICKSILVER_SEED_SOURCE', 'QUICKSILVER_SEED_STORE', 'QUICKSILVER_CONTENT_SOURCE', 'QUICKSILVER_CONTENT_STORE',
+    'QUICKSILVER_CMS_SOURCE', 'QUICKSILVER_CMS_STORE', 'QUICKSILVER_STUDIO_SOURCE', 'QUICKSILVER_STUDIO_STORE',
+  ]
+  for (const [index, selector] of selectors.entries()) {
+    const directory = join(root(), `retired-${index}`)
+    await assert.rejects(
+      () => seedNatively({ root: directory, tenantId: TENANT, env: { [selector]: 'sanity' } }),
+      /sanity is retired/,
+      selector,
+    )
+    await assert.rejects(
+      () => seedProcessesNatively({ root: directory, tenantId: TENANT, env: { [selector]: 'sanity' } }),
+      /sanity is retired/,
+      selector,
+    )
+    assert.equal(existsSync(directory), false, `${selector} wrote no seed files`)
+  }
+})
+
 test('the seed path has no Sanity client, GROQ or write token', () => {
   for (const file of ['../seed/loader.ts', '../seed/processes.ts', '../seed/native.ts']) {
     const source = readFileSync(new URL(file, import.meta.url), 'utf8')

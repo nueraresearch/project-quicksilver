@@ -23,6 +23,8 @@ import {
   type ScheduledItem,
 } from '@quicksilver/operator'
 
+import { legacySanitySelection } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
+
 import type { DecisionInput } from './attention.ts'
 import { summarizeDecisions, summarizeEntities, type BusinessOverview, type DecisionSnapshot } from './business-dashboard.ts'
 import { type ReadsRefusal } from './company-reads.ts'
@@ -32,7 +34,6 @@ import {
   createHostScheduledItem,
   loadHostAttention,
   loadHostCommitments,
-  loadHostDecisionSnapshots,
   loadHostExperiments,
   loadHostMetrics,
   loadHostOverview,
@@ -77,7 +78,9 @@ export interface OperatorReads {
 
 export type OperatorReadsResult = { ok: true; reads: OperatorReads } | ReadsRefusal
 
-function reviewInputs(decisions: DecisionSnapshot[], commitments: NativeCommitment[]) {
+type ReviewDecision = Pick<DecisionSnapshot, 'id' | 'title' | 'status' | 'riskLevel' | 'createdAt'>
+
+function reviewInputs(decisions: ReviewDecision[], commitments: NativeCommitment[]) {
   return {
     decisions: decisions
       .filter((decision) => REVIEW_DECISION_STATUSES.includes(decision.status))
@@ -148,7 +151,7 @@ export function nativeOperatorReads(
       const stored = await listNativeReviews(caller, env)
       if (stored.length > 0) return stored.slice(0, 20)
       const [decisions, commitments] = await Promise.all([
-        listNativeDecisionSnapshots(caller, env),
+        listNativeQueueDecisions(caller, env),
         listNativeCommitments(caller, env),
       ])
       const live = assembleReview({ cadence: 'daily', ...reviewInputs(decisions, commitments) })
@@ -157,7 +160,7 @@ export function nativeOperatorReads(
 
     async createReview(cadence: ReviewCadence) {
       const [decisions, commitments] = await Promise.all([
-        listNativeDecisionSnapshots(caller, env),
+        listNativeQueueDecisions(caller, env),
         listNativeCommitments(caller, env),
       ])
       const review = assembleReview({ cadence, ...reviewInputs(decisions, commitments) })
@@ -237,7 +240,7 @@ export function nativeHostOperatorReads(
       const stored = await loadHostReviews(host, fetcher)
       if (stored.length > 0) return stored.slice(0, 20)
       const [decisions, commitments] = await Promise.all([
-        loadHostDecisionSnapshots(host, fetcher),
+        loadHostQueueDecisions(host, fetcher),
         loadHostCommitments(host, fetcher),
       ])
       const live = assembleReview({ cadence: 'daily', ...reviewInputs(decisions, commitments) })
@@ -246,7 +249,7 @@ export function nativeHostOperatorReads(
 
     async createReview(cadence: ReviewCadence) {
       const [decisions, commitments] = await Promise.all([
-        loadHostDecisionSnapshots(host, fetcher),
+        loadHostQueueDecisions(host, fetcher),
         loadHostCommitments(host, fetcher),
       ])
       const review = assembleReview({ cadence, ...reviewInputs(decisions, commitments) })
@@ -269,21 +272,23 @@ export function operatorReads(
   env: Readonly<Record<string, string | undefined>> = process.env,
   fetcher: typeof fetch = fetch,
 ): OperatorReadsResult {
-  const source = readSource(env)
-  if (source.kind === 'invalid') {
-    return { ok: false, status: 503, body: { error: source.error, code: 'misconfigured' } }
-  }
-  // The Sanity operator adapter is retired. Naming Sanity refuses rather than
-  // reading a second store the native decision and entity stores cannot see.
-  if (source.kind === 'sanity') {
+  // The Sanity operator adapter is retired. Naming Sanity in any legacy source
+  // selector refuses rather than reading a second store the native decision
+  // and entity stores cannot see.
+  const retired = legacySanitySelection(env)
+  if (retired !== null) {
     return {
       ok: false,
       status: 503,
       body: {
-        error: 'The Sanity operator read adapter has been retired; the queue, calendar, reviews, dashboard and inbox are served by the native store.',
+        error: `${retired}=sanity is retired; the queue, calendar, reviews, dashboard and inbox are served by the native store.`,
         code: 'sanity-read-retired',
       },
     }
+  }
+  const source = readSource(env)
+  if (source.kind === 'invalid') {
+    return { ok: false, status: 503, body: { error: source.error, code: 'misconfigured' } }
   }
   if (source.kind === 'native') return { ok: true, reads: nativeHostOperatorReads(source, caller, fetcher) }
   return { ok: true, reads: nativeOperatorReads(caller, env) }

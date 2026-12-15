@@ -147,6 +147,20 @@ test('development-only switches stop the host in production (A-10)', () => {
   assert.equal(refused({ NODE_ENV: 'production', QUICKSILVER_ALLOW_FAULT_INJECTION: 'on', QUICKSILVER_WORKFLOW_LIVE_RUNS: 'on' }).length, 2, 'every switch is named')
 })
 
+test('a fresh host check config loads from a file with no provider credential or Sanity configuration', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qs-clean-host-config-'))
+  try {
+    const configPath = join(dir, 'quicksilver.host.json')
+    await writeFile(configPath, JSON.stringify({ tenantId: 'clean-install', store: { kind: 'file', path: 'native' }, http: { port: 0 } }))
+    const config = await loadHostConfig(configPath)
+    assert.equal(config.tenantId, 'clean-install')
+    assert.deepEqual(config.store, { kind: 'file', path: join(dir, 'native') })
+    assert.equal(config.http.host, '127.0.0.1')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('the host process refuses to start with a development-only switch on in production (A-10)', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'qs-prod-flags-'))
   try {

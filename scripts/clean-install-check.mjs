@@ -14,12 +14,16 @@
  *               code is 2. A skip is not a pass: the run never started the
  *               console, so it must not print that it did.
  *   3. live   - start `npm run dev` with every provider credential removed and
- *               require the console to answer. Studio's refusal is checked too.
+ *               require the console to answer. Start the native host and the
+ *               operator CLI from the same scrubbed environment, then check
+ *               Studio's refusal.
  *
  * Credential-free: no provider calls, no keys, no accounts.
  */
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -230,6 +234,129 @@ async function checkConsole() {
   }
 }
 
+// ── 3b. Native host: starts from native storage with nothing configured ──
+
+async function checkNativeHost() {
+  const main = join(root, 'quicksilver', 'host', 'main.ts')
+  if (!existsSync(main)) return
+  const dir = mkdtempSync(join(tmpdir(), 'qs-clean-native-host-'))
+  const configPath = join(dir, 'native-host.json')
+  const token = 'clean-install-native-host-probe'
+  const digest = `sha256:${createHash('sha256').update(token).digest('hex')}`
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      dataDir: join(dir, 'data'),
+      host: '127.0.0.1',
+      port: 0,
+      tokens: [{ digest, tenantId: 'default', principalId: 'owner-local', human: true }],
+    }),
+    { mode: 0o600 },
+  )
+  const child = spawn(
+    process.execPath,
+    ['--experimental-strip-types', '--no-warnings', main],
+    {
+      cwd: root,
+      env: scrubbedEnv({ QUICKSILVER_NATIVE_CONFIG: configPath, QUICKSILVER_NATIVE_PORT: '0' }),
+      detached: !shell,
+      shell,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  )
+  try {
+    const url = await new Promise((resolveUrl, rejectUrl) => {
+      let output = ''
+      let settled = false
+      const finish = (done, value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        done(value)
+      }
+      const timer = setTimeout(
+        () => finish(rejectUrl, new Error(`the native host printed no listening URL within 30s\n${tail(output)}`)),
+        30_000,
+      )
+      const onData = (chunk) => {
+        output += String(chunk)
+        const printed = /Quicksilver native host listening on (http:\/\/\S+?)(?:\s|$)/.exec(output)?.[1]
+        if (printed) finish(resolveUrl, printed.replace(/\/$/, ''))
+      }
+      child.stdout.on('data', onData)
+      child.stderr.on('data', onData)
+      child.on('exit', (code) => finish(rejectUrl, new Error(`the native host exited with ${code}\n${tail(output)}`)))
+    })
+    let health = 0
+    for (let attempt = 0; attempt < 20; attempt++) {
+      health = await statusOf(`${url}/healthz`)
+      if (health === 200) break
+      await sleep(250)
+    }
+    const ready = await statusOf(`${url}/readyz`)
+    if (health !== 200 || ready !== 200) {
+      fail(`native host answered /healthz ${health || 'nothing'} and /readyz ${ready || 'nothing'} with no configuration (expected 200)`)
+      return
+    }
+    // Readiness alone does not prove storage works. Create one native entity
+    // and read it back with the configured token; the file store reads from
+    // disk on that request, so the round trip proves native persistence.
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+    const created = await fetch(`${url}/api/entity`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ id: 'entity-clean-install-probe', fields: { name: 'Clean install probe', entityType: 'system' } }),
+    })
+    const read = await fetch(`${url}/api/entity/entity-clean-install-probe`, { headers })
+    const readBody = await read.json().catch(() => null)
+    if (created.status !== 201) {
+      fail(`native host refused a native entity write with no configuration (expected 201, got ${created.status})`)
+    } else if (read.status !== 200 || readBody?.record?.fields?.name !== 'Clean install probe') {
+      fail(`native host did not read back the native entity with no configuration (expected 200, got ${read.status})`)
+    } else {
+      note('native host answers /healthz and /readyz and writes/reads a native entity with no provider credential or Sanity configuration')
+    }
+  } catch (error) {
+    fail(error.message)
+  } finally {
+    await stop(child)
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// ── 3c. Operator CLI: answers from the scrubbed environment ──────────────
+
+async function checkOperatorCli() {
+  const cli = join(root, 'packages', 'operator', 'src', 'cli.ts')
+  if (!existsSync(cli)) return
+  const child = spawn(
+    process.execPath,
+    ['--experimental-strip-types', '--no-warnings', cli, '--queue'],
+    {
+      cwd: root,
+      env: scrubbedEnv({ QUICKSILVER_API_URL: 'http://127.0.0.1:1' }),
+      shell,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  )
+  let output = ''
+  child.stdout.on('data', (chunk) => { output += String(chunk) })
+  child.stderr.on('data', (chunk) => { output += String(chunk) })
+  const code = await new Promise((done) => {
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      done('timeout')
+    }, 30_000)
+    child.on('exit', (value) => {
+      clearTimeout(timer)
+      done(value)
+    })
+  })
+  if (code !== 0) fail(`Operator CLI --queue exited ${code} with no configuration\n${tail(output)}`)
+  else if (!output.includes('Quicksilver Operator Queue')) fail(`Operator CLI --queue did not print its queue heading with no configuration\n${tail(output)}`)
+  else note('Operator CLI answers --queue with no provider credential or Sanity configuration')
+}
+
 // ── 4. Studio refuses and explains, rather than failing inside the CLI ────
 
 async function checkStudioRefusal() {
@@ -258,7 +385,11 @@ async function checkStudioRefusal() {
 }
 
 async function main() {
-  if (present.length === 0) await checkConsole()
+  if (present.length === 0) {
+    await checkConsole()
+    await checkNativeHost()
+    await checkOperatorCli()
+  }
   await checkStudioRefusal()
 
   for (const message of notes) console.log(`  ok    ${message}`)

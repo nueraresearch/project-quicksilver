@@ -17,10 +17,15 @@ test('the Azure template sets every environment variable the Render blueprint se
   // deployment target, and the Azure template must never carry it.
   assert.ok(!render.includes('SANITY_AUTH_TOKEN'), 'the legacy combined token should no longer be declared in the Render blueprint')
   assert.ok(!bicep.includes("'SANITY_AUTH_TOKEN'"))
+  // Host Sanity writes are retired: neither deployment target injects write or project credentials.
+  for (const name of ['SANITY_WRITE_TOKEN', 'NEXT_PUBLIC_SANITY_PROJECT_ID']) {
+    assert.ok(!render.includes(name), `${name} should not be declared in the Render blueprint`)
+    assert.ok(!bicep.includes(`'${name}'`), `${name} should not be declared in the Azure template`)
+  }
 })
 
 test('every secret is a Key Vault reference, and no secret value is written in the template', () => {
-  for (const name of ['DATABASE_URL', 'QUICKSILVER_VAULT_KEY', 'QUICKSILVER_PRINCIPALS', 'SANITY_CONTEXT_TOKEN', 'SANITY_WRITE_TOKEN', 'AZURE_API_KEY']) {
+  for (const name of ['DATABASE_URL', 'QUICKSILVER_VAULT_KEY', 'QUICKSILVER_PRINCIPALS', 'SANITY_CONTEXT_TOKEN', 'AZURE_API_KEY']) {
     assert.match(bicep, new RegExp(`name: '${name}', value: '\\$\\{kvRef\\}`), `${name} should be read from Key Vault`)
   }
   assert.match(bicep, /@secure\(\)\s*@minLength\(20\)\s*param postgresAdminPassword string/)

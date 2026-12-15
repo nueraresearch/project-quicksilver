@@ -9,10 +9,9 @@
  *
  * Every result is an ESTIMATE, never a decision. These commands only read:
  * the money ledger and experiments of the Operate run (data/operate/<runId>/)
- * or the Genesis run (data/genesis/<runId>/, or Sanity with
- * QUICKSILVER_GENESIS_STORE=sanity), and the native tenant-scoped shadow
- * store. They write, spend, authorize and change nothing. The same inputs and
- * seed give the same numbers.
+ * or the Genesis run in the native file store (data/genesis/<tenant>/<runId>/),
+ * and the native tenant-scoped shadow store. They write, spend, authorize and
+ * change nothing. The same inputs and seed give the same numbers.
  */
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'

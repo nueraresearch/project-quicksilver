@@ -157,77 +157,6 @@ async function displayOperatorQueue(): Promise<void> {
     // API not reachable
   }
 
-  if (!queueData && process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {
-    const projectId = process.env.NEXT_PUBLIC_SANITY_PROJECT_ID
-    const dataset = process.env.NEXT_PUBLIC_SANITY_DATASET || 'production'
-    const readToken = process.env.SANITY_READ_TOKEN || process.env.SANITY_AUTH_TOKEN
-    const query = `{
-      "decisions": *[_type == "decision" && status in ["awaiting-approval", "rollback-proposed"]] | order(coalesce(createdAt, _createdAt) desc)[0...50]{ _id, question, selectedAction, status, riskLevel, requiredApproval, requestedBy, createdAt, kind },
-      "commitments": *[_type == "commitment" && status == "open"] | order(coalesce(dueAt, createdAt, _createdAt) asc)[0...100]{ _id, title, direction, dueAt, checkBackAt, context, createdAt, "counterpartyName": counterparty->name }
-    }`
-    try {
-      const url = `https://${projectId}.api.sanity.io/v2024-10-01/data/query/${dataset}?query=${encodeURIComponent(query)}`
-      const res = await fetch(url, {
-        headers: readToken ? { authorization: `Bearer ${readToken}` } : {},
-      })
-      if (res.ok) {
-        const body = (await res.json()) as { result?: { decisions?: any[]; commitments?: any[] } }
-        const decisions = body.result?.decisions || []
-        const commitments = body.result?.commitments || []
-        const nowIso = new Date().toISOString()
-        const sevenDaysIso = new Date(Date.now() + 7 * 86400000).toISOString()
-        const needsDecision = decisions.map((d: any) => ({
-          id: d._id,
-          title: d.question?.trim() || d.selectedAction?.trim() || 'Untitled decision',
-          status: d.status,
-          riskLevel: d.riskLevel,
-          createdAt: d.createdAt,
-        }))
-        const needsAction = commitments.filter((c: any) => c.direction === 'i-owe').map((c: any) => ({
-          id: c._id,
-          title: c.title,
-          direction: c.direction,
-          dueAt: c.dueAt,
-          checkBackAt: c.checkBackAt,
-          context: c.context,
-          counterpartyName: c.counterpartyName,
-          createdAt: c.createdAt,
-        }))
-        const waitingOnOthers = commitments.filter((c: any) => c.direction === 'they-owe' && c.checkBackAt && c.checkBackAt <= nowIso).map((c: any) => ({
-          id: c._id,
-          title: c.title,
-          direction: c.direction,
-          dueAt: c.dueAt,
-          checkBackAt: c.checkBackAt,
-          context: c.context,
-          counterpartyName: c.counterpartyName,
-          createdAt: c.createdAt,
-        }))
-        const upcoming = commitments.filter((c: any) => c.dueAt && c.dueAt > nowIso && c.dueAt <= sevenDaysIso).map((c: any) => ({
-          id: c._id,
-          title: c.title,
-          direction: c.direction,
-          dueAt: c.dueAt,
-          counterpartyName: c.counterpartyName,
-          createdAt: c.createdAt,
-        }))
-        queueData = {
-          observedAt: nowIso,
-          buckets: { needsDecision, needsAction, waitingOnOthers, upcoming },
-          counts: {
-            needsDecision: needsDecision.length,
-            needsAction: needsAction.length,
-            waitingOnOthers: waitingOnOthers.length,
-            upcoming: upcoming.length,
-            total: needsDecision.length + needsAction.length + waitingOnOthers.length,
-          },
-        }
-      }
-    } catch {
-      // Direct query fallback failed
-    }
-  }
-
   console.log('\n=== Quicksilver Operator Queue ===\n')
 
   if (!queueData) {
@@ -309,31 +238,6 @@ async function displayOperatorReview(cadenceArg?: string | boolean): Promise<voi
     // API not reachable
   }
 
-  if (!reviewData && process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {
-    const projectId = process.env.NEXT_PUBLIC_SANITY_PROJECT_ID
-    const dataset = process.env.NEXT_PUBLIC_SANITY_DATASET || 'production'
-    const readToken = process.env.SANITY_READ_TOKEN || process.env.SANITY_AUTH_TOKEN
-    const query = `{
-      "decisions": *[_type == "decision" && status in ["awaiting-approval", "rollback-proposed"]] | order(coalesce(createdAt, _createdAt) desc)[0...50]{ _id, question, selectedAction, status, riskLevel, createdAt },
-      "commitments": *[_type == "commitment" && status == "open"] | order(coalesce(dueAt, createdAt, _createdAt) asc)[0...100]{ _id, title, direction, dueAt, checkBackAt, context, createdAt, "counterpartyName": counterparty->name }
-    }`
-    try {
-      const url = `https://${projectId}.api.sanity.io/v2024-10-01/data/query/${dataset}?query=${encodeURIComponent(query)}`
-      const res = await fetch(url, { headers: readToken ? { authorization: `Bearer ${readToken}` } : {} })
-      if (res.ok) {
-        const body = (await res.json()) as { result?: { decisions?: any[]; commitments?: any[] } }
-        reviewData = assembleReview({
-          cadence,
-          decisions: body.result?.decisions,
-          commitments: body.result?.commitments,
-          generatedBy: 'cli:operator',
-        })
-      }
-    } catch {
-      // Direct query fallback failed
-    }
-  }
-
   if (!reviewData) {
     reviewData = assembleReview({ cadence, generatedBy: 'cli:operator' })
   }
@@ -356,37 +260,6 @@ async function displayOperatorCalendar(): Promise<void> {
     }
   } catch {
     // API not reachable
-  }
-
-  if (items.length === 0 && process.env.NEXT_PUBLIC_SANITY_PROJECT_ID) {
-    const projectId = process.env.NEXT_PUBLIC_SANITY_PROJECT_ID
-    const dataset = process.env.NEXT_PUBLIC_SANITY_DATASET || 'production'
-    const readToken = process.env.SANITY_READ_TOKEN || process.env.SANITY_AUTH_TOKEN
-    const query = `*[_type == "scheduledItem"] | order(startsAt asc)[0...100]{
-      _id, title, kind, startsAt, endsAt, allDay, recurrence, notes, status, createdBy, createdAt
-    }`
-    try {
-      const url = `https://${projectId}.api.sanity.io/v2024-10-01/data/query/${dataset}?query=${encodeURIComponent(query)}`
-      const res = await fetch(url, { headers: readToken ? { authorization: `Bearer ${readToken}` } : {} })
-      if (res.ok) {
-        const body = (await res.json()) as { result?: any[] }
-        items = (body.result ?? []).map((d: any) => ({
-          id: d._id,
-          title: d.title || 'Untitled item',
-          kind: d.kind || 'reminder',
-          startsAt: d.startsAt || new Date().toISOString(),
-          endsAt: d.endsAt,
-          allDay: d.allDay === true,
-          recurrence: d.recurrence,
-          notes: d.notes,
-          status: d.status || 'upcoming',
-          createdBy: d.createdBy,
-          createdAt: d.createdAt,
-        }))
-      }
-    } catch {
-      // Direct query fallback failed
-    }
   }
 
   console.log('\n' + formatCalendarPlainText(items) + '\n')

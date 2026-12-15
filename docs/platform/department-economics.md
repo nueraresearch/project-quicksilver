@@ -2,11 +2,12 @@
 
 Operate can turn verified unit-economics observations into a deterministic,
 reviewable proposal to spawn, fund, shrink, retire, or maintain a department.
-The proposal path is advisory: it does not create or mutate a Sanity Department
-record and it never transfers money. Founder approval records intent. The
-founder may then apply the approved structure through P-095's dedicated-Sanity
-executor, which atomically updates versioned department status/budget metadata
-and appends an immutable audit record. No funds move and no external tool is
+The proposal path is advisory: it does not create or mutate a department record
+and it never transfers money. Founder approval records intent. The founder may
+then apply the approved structure through the native C1 department executor,
+which atomically updates versioned department status/budget metadata in
+`qs_departments` and appends an immutable audit record to
+`qs_department_execution_audits`. No funds move and no external tool is
 dispatched.
 
 ## Proposal inputs
@@ -91,12 +92,13 @@ npm run operate -- departments apply <portfolio-proposal-id>
 ```
 
 The command requires the configured human founder, the exact persisted
-proposal/approval pair, current approved-plan headroom, and a dedicated Nuera
-Sanity write client. It fails closed if these checks fail. It writes only the
-department record and its digest-bound execution audit in a single synchronous
-Sanity transaction. A retry verifies existing audit records and is idempotent.
-The public Sanity Challenge project is refused. Applying the record does not
-transfer/disburse capital; approved budgets are internal metadata.
+proposal/approval pair, and current approved-plan headroom. It fails closed if
+these checks fail. It writes only the department rows and their digest-bound
+execution audits in a single atomic native C1 snapshot
+transaction (`<QUICKSILVER_NATIVE_DATA_DIR>/snapshot.json`, else
+`QUICKSILVER_DATA_DIR` or `data/native`). A retry verifies existing audit
+records and is idempotent. Applying the record does not transfer/disburse
+capital; approved budgets are internal metadata.
 
 ## Current boundary
 
@@ -107,6 +109,5 @@ regression tests cover atomic application and its refusal paths. P-071 remains
 partial because department attribution and independent accounting-period
 evidence are not established, and live ledger/pilot evidence is outstanding.
 P-095 remains partial because general effectful workflow/tool execution and
-live deployment evidence are not implemented. Dedicated Sanity credentials are
-required to apply changes to the production Nuera dataset; tests use an isolated
-fake client and do not claim a live integration run.
+live deployment evidence are not implemented. Tests use isolated temporary
+native stores and do not claim a live integration run.

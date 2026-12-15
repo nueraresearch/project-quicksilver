@@ -18,6 +18,8 @@ test('home is an operating dashboard backed by recorded company data', () => {
   assert.match(page, /dashboard\/finance/)
   assert.match(routeGuard, /'dashboard\/finance': \{ permissions: Object\.freeze<Permission\[]>\(\['finance:read'\]\) \}/)
   assert.match(page, /multi-tenant hosting remains gated/i)
+  assert.match(page, /native tenant store/)
+  assert.equal(page.includes('configured Sanity project'), false)
 })
 
 test('the old planning route redirects to decisions, because planning now happens in the chat', () => {

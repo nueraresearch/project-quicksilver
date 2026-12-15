@@ -5,8 +5,11 @@ import { MemoryStore, TenantRepository } from '../repository/index.ts'
 import { QuicksilverRefusal } from '../utils/refusal.ts'
 import type { TenantScope } from '../utils/types.ts'
 import {
+  assertNativeEntitySelection,
+  createEntity,
   getEntityRow,
   listEntityDirectory,
+  updateEntity,
   validateEntityInput,
   writeEntity,
 } from './entityDirectory.ts'
@@ -148,4 +151,31 @@ test('the directory reports truncation only when a record exists beyond the limi
   assert.equal(over.truncated, true)
   assert.equal(over.total, 3)
   assert.deepEqual(over.entities.map((entity) => entity.name), ['Entity 0', 'Entity 1'])
+})
+
+test('a native create generates an id when omitted, preserves explicit ids, and orders by name then id', async () => {
+  const repository = await repositoryWithModel()
+  const generated = await createEntity(repository, scope(), { name: 'Zed', entityType: 'service' })
+  assert.match(generated.id, /^entity-[0-9a-f-]{36}$/)
+  const explicit = await createEntity(repository, scope(), { name: 'Ana', entityType: 'human' }, 'entity-ana')
+  assert.equal(explicit.id, 'entity-ana')
+  await createEntity(repository, scope(), { name: 'Ana', entityType: 'agent' }, 'entity-ana-2')
+  await updateEntity(repository, scope(), 'entity-ana', { name: 'Ana', entityType: 'agent' })
+
+  const page = await listEntityDirectory(repository, scope())
+  assert.deepEqual(page.entities.map((entity) => entity.id), ['entity-ana', 'entity-ana-2', generated.id])
+  assert.deepEqual(page.entities.map((entity) => entity.name), ['Ana', 'Ana', 'Zed'])
+})
+
+test('a legacy Sanity entity selection fails closed before opening the store', () => {
+  assert.doesNotThrow(() => assertNativeEntitySelection({}))
+  assert.doesNotThrow(() => assertNativeEntitySelection({ QUICKSILVER_READ_SOURCE: 'native' }))
+  for (const name of [
+    'QUICKSILVER_ENTITY_SOURCE', 'QUICKSILVER_ENTITY_STORE', 'QUICKSILVER_READ_SOURCE', 'QUICKSILVER_DECISION_SOURCE',
+    'QUICKSILVER_OPERATOR_SOURCE', 'QUICKSILVER_OPERATOR_STORE', 'QUICKSILVER_SHADOW_SOURCE', 'QUICKSILVER_SHADOW_STORE',
+    'QUICKSILVER_SEED_SOURCE', 'QUICKSILVER_SEED_STORE', 'QUICKSILVER_CONTENT_SOURCE', 'QUICKSILVER_CONTENT_STORE',
+    'QUICKSILVER_CMS_SOURCE', 'QUICKSILVER_CMS_STORE', 'QUICKSILVER_STUDIO_SOURCE', 'QUICKSILVER_STUDIO_STORE',
+  ]) {
+    assert.throws(() => assertNativeEntitySelection({ [name]: 'sanity' }), /sanity is retired/)
+  }
 })

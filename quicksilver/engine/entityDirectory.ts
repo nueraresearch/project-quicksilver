@@ -8,6 +8,8 @@
  * entity by reaching the repository directly. It never authorizes anything: the
  * caller supplies the authenticated `TenantScope`.
  */
+import { randomUUID } from 'node:crypto'
+
 import { assertId, type OntologyRepository } from '../repository/index.ts'
 import { isPlainObject, refuse } from '../utils/refusal.ts'
 import type { NewOntologyRecord, OntologyRecord, TenantScope } from '../utils/types.ts'
@@ -50,6 +52,51 @@ export interface EntityDirectoryPage {
 }
 
 export type EntityWriteMode = 'create' | 'update'
+
+const LEGACY_SANITY_SELECTORS = [
+  'QUICKSILVER_ENTITY_SOURCE',
+  'QUICKSILVER_ENTITY_STORE',
+  'QUICKSILVER_READ_SOURCE',
+  'QUICKSILVER_DECISION_SOURCE',
+  'QUICKSILVER_OPERATOR_SOURCE',
+  'QUICKSILVER_OPERATOR_STORE',
+  'QUICKSILVER_SHADOW_SOURCE',
+  'QUICKSILVER_SHADOW_STORE',
+  'QUICKSILVER_SEED_SOURCE',
+  'QUICKSILVER_SEED_STORE',
+  'QUICKSILVER_CONTENT_SOURCE',
+  'QUICKSILVER_CONTENT_STORE',
+  'QUICKSILVER_CMS_SOURCE',
+  'QUICKSILVER_CMS_STORE',
+  'QUICKSILVER_STUDIO_SOURCE',
+  'QUICKSILVER_STUDIO_STORE',
+] as const
+
+/** The first legacy Sanity selection in the environment, or null when none is set. */
+export function legacySanitySelection(env: Readonly<Record<string, string | undefined>> = process.env): string | null {
+  for (const name of LEGACY_SANITY_SELECTORS) {
+    const value = env[name]?.trim().toLowerCase()
+    if (value === 'sanity') return name
+  }
+  return null
+}
+
+/**
+ * Refuse an explicit legacy Sanity selection before opening a native store.
+ * The Sanity adapters are deleted; silently reading or writing a different
+ * native store than the operator selected would hide a stale deployment config.
+ */
+export function assertNativeEntitySelection(env: Readonly<Record<string, string | undefined>> = process.env): void {
+  const name = legacySanitySelection(env)
+  if (name !== null) {
+    throw new Error(`${name}=sanity is retired; entities, decisions, operator, shadow, content and seed paths use native storage.`)
+  }
+}
+
+/** A fresh repository-safe id for an entity created without a caller id. */
+export function newEntityId(): string {
+  return `entity-${randomUUID()}`
+}
 
 const ALLOWED_KEYS = new Set([
   'name',
@@ -205,6 +252,26 @@ export async function writeEntity(
 
   const record: NewOntologyRecord = { id: entityId, type: 'entity', fields }
   return repository.put(scope, record)
+}
+
+/** Create one entity, generating a native id when the caller does not supply one. */
+export async function createEntity(
+  repository: OntologyRepository,
+  scope: TenantScope,
+  input: unknown,
+  id: string = newEntityId(),
+): Promise<OntologyRecord> {
+  return writeEntity(repository, scope, id, input, 'create')
+}
+
+/** Update one existing entity through the same validation and audit path. */
+export async function updateEntity(
+  repository: OntologyRepository,
+  scope: TenantScope,
+  id: string,
+  input: unknown,
+): Promise<OntologyRecord> {
+  return writeEntity(repository, scope, id, input, 'update')
 }
 
 function textField(record: OntologyRecord, key: string): string | null {

@@ -39,7 +39,7 @@ test('a Sanity-selected console refuses the audit append instead of reaching San
   const saved = process.env.QUICKSILVER_READ_SOURCE
   process.env.QUICKSILVER_READ_SOURCE = 'sanity'
   try {
-    await assert.rejects(() => appendAuthorizationDecision(record), /Sanity audit sink has been retired/)
+    await assert.rejects(() => appendAuthorizationDecision(record), /QUICKSILVER_READ_SOURCE=sanity is retired/)
   } finally {
     if (saved === undefined) delete process.env.QUICKSILVER_READ_SOURCE
     else process.env.QUICKSILVER_READ_SOURCE = saved

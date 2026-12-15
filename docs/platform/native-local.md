@@ -279,21 +279,28 @@ counts) and the directory from `GET /api/entity`, `/api/capability` and
 `/api/department`, all through the same repository as every other route. A
 half-configured or unreachable host is an error the page shows; it never falls
 back to Sanity. Responses carry `source: 'native'`, and both pages say the
-source. Naming `QUICKSILVER_READ_SOURCE=sanity` is refused with
-`sanity-read-retired`; the Sanity company-model adapter is deleted.
+source. Naming `QUICKSILVER_READ_SOURCE=sanity` or another legacy Sanity
+selector is refused with `sanity-read-retired`; the Sanity company-model adapter
+is deleted.
 
 ## Implemented: entity writes
 
 Entities are validated in one place, `quicksilver/engine/entityDirectory.ts`, and
 written through the same tenant repository as decisions. `POST /api/entity`
-takes `{ id, fields }` and `PUT /api/entity/:id` takes `{ fields }`; both require
-a verified human. An unknown kind or field, a duplicate id on create, a missing
-id on update, a self-reports-to relation and a dangling capability, department
-or reports-to relation are refused before anything is persisted. Each write
-appends an `entity-created` or `entity-updated` audit event. The directory is
-bounded at 500 entities and says when it truncated. The console's local mode
-reads the same repository, so the directory, the decision detail adapters and
-the planner's actor read see one entity store.
+takes `{ fields, id? }` (an omitted id gets a native `entity-<uuid>` id) and
+`PUT /api/entity/:id` takes `{ fields }`; both require a verified human. An
+unknown kind or field, a duplicate id on create, a missing id on update, a
+self-reports-to relation and a dangling capability, department or reports-to
+relation are refused before anything is persisted. Each write appends an
+`entity-created` or `entity-updated` audit event. The directory is bounded at
+500 entities, sorted by name then id and says when it truncated. The console's
+local mode reads the same repository, so the directory, the decision detail
+adapters and the planner's actor read see one entity store. A legacy Sanity
+selection (`QUICKSILVER_READ_SOURCE=sanity`, `QUICKSILVER_ENTITY_SOURCE=sanity`,
+`QUICKSILVER_ENTITY_STORE=sanity`, `QUICKSILVER_DECISION_SOURCE=sanity`,
+`QUICKSILVER_OPERATOR_SOURCE=sanity`, `QUICKSILVER_OPERATOR_STORE=sanity`, or a
+legacy shadow, seed, content, CMS or Studio source/store selector) fails closed
+before the store opens.
 
 ## Implemented: decision writes
 
@@ -374,11 +381,11 @@ refuses until an observation has recorded a deviation. Resume re-runs the
 kernel on the stored proposal and moves the decision to `approved` only when the
 kernel returns `execute-autonomously`; any other answer refuses and leaves it
 `proposed`. The host route of the same name keeps its other meaning: withdrawing
-a proposed rollback. Sanity is reachable only when
-`QUICKSILVER_DECISION_SOURCE=sanity` (or the Sanity-mock harness) is selected,
-and it has no observe or resume adapter. Still Sanity-only, and labelled as such
-in the UI: measured evidence titles, the audit export, the kernel's stored
-explanation on Sanity documents, and Studio record editing.
+a proposed rollback. The Sanity decision path is retired: naming
+`QUICKSILVER_DECISION_SOURCE=sanity` or the old Sanity-mock harness does not
+select an adapter, and the entity seam fails closed on that selection. Still
+labelled as not served natively in the UI: measured evidence titles, the audit
+export, the kernel's stored explanation, and Studio record editing.
 
 The operator read models have their own seam (`apps/web/lib/operator-reads.ts`).
 The queue, calendar, reviews and business dashboard read native decisions,
@@ -386,8 +393,9 @@ commitments, scheduled items, reviews, metrics and experiments from the tenant
 store, and calendar items and review snapshots are written natively. The
 inbox's decision cards come from the same native decisions with the exact
 approval fingerprint the action route checks, and staleness compares the stored
-policy snapshot with the live policy records. Sanity is the explicit adapter
-(`QUICKSILVER_READ_SOURCE=sanity`).
+policy snapshot with the live policy records. Sanity is no longer an adapter:
+any legacy Sanity source or store selector refuses with `sanity-read-retired`
+rather than falling back to another backend.
 
 The host now serves those operator collections from the tenant's C1 store:
 `/api/operator/{commitments,scheduled-items,reviews,metrics,experiments}` reads
@@ -396,7 +404,10 @@ assertion, and a non-human principal cannot record an operator item. The inbox's
 fingerprints and staleness come from `/api/decisions/attention` instead of being
 recomputed in the console. With a host configured the read models go through
 that API and no local data directory is needed; the in-process store is only
-the explicit no-host mode. `quicksilver/host/operator-shadow.test.ts` covers a
+the explicit no-host mode. Host and in-process reads keep the same dashboard
+totals, recent-row limits, metric and experiment ordering, review inputs and
+attention cap. Legacy Sanity selections fail closed on every operator,
+dashboard and inbox read path rather than silently using a fallback. `quicksilver/host/operator-shadow.test.ts` covers a
 populated tenant, an empty tenant and cross-tenant isolation, and
 `apps/web/lib/native-operator-host.test.ts` proves the console's queue,
 calendar, reviews, dashboard and inbox read through the host while their
@@ -412,10 +423,10 @@ and the owner sign-off that changes the default backend. Seeding, demo/history r
 demo decision seeding now come from the CMS module (`apps/studio/seed/native.ts`,
 `apps/studio/lib/native-demo-reset.ts`, `apps/web/lib/native-plan.ts`,
 `quicksilver/cms/catalog-sections.ts`), so no seed or reset script imports a
-Sanity client by default; `QUICKSILVER_DECISION_SOURCE=sanity` is the explicit
-legacy path. Sanity is still required for the content rows that have not
-migrated (the finance ledger and agent context), and the matrix gate exits
-non-zero until those rows and the remaining core capabilities pass.
+Sanity client, GROQ query or injected store client, and every legacy Sanity
+source or store selection is refused before writing anything. Sanity remains
+only for optional Studio schema deployment and Context MCP content reads,
+clearly separate from runtime storage.
 
 ## Implemented First Increment: SMTP
 

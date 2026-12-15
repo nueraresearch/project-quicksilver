@@ -49,6 +49,18 @@ test('the demo reset deletes visitor records and restores the seed counts', asyn
   assert.deepEqual(again.counts, result.counts)
 })
 
+test('the native reset refuses legacy Sanity selectors before deleting or seeding anything', async () => {
+  for (const selector of ['QUICKSILVER_DECISION_SOURCE', 'QUICKSILVER_SHADOW_STORE', 'QUICKSILVER_SEED_STORE', 'QUICKSILVER_CMS_SOURCE', 'QUICKSILVER_CONTENT_STORE']) {
+    const directory = root()
+    await assert.rejects(
+      () => resetDemoNatively({ root: directory, tenantId: TENANT, env: { [selector]: 'sanity' } }),
+      /sanity is retired/,
+      selector,
+    )
+    assert.deepEqual(await new TenantRepository(new FileStore(directory)).list({ tenantId: TENANT, principalId: 'visitor' }, 'decision'), [])
+  }
+})
+
 test('the native reset source has no Sanity client, GROQ or write token', () => {
   const source = readFileSync(new URL('./native-demo-reset.ts', import.meta.url), 'utf8')
   for (const forbidden of ['@sanity/client', 'getSanityClient', 'requireStudioSanityClient', 'SANITY_WRITE_TOKEN', 'client.fetch(', '*[_type']) {

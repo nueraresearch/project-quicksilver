@@ -15,6 +15,7 @@
 import { FileStore } from '../cms/file-store.ts'
 import { createRepositories, type ContentRecord, type RepositoryMap } from '../cms/repositories.ts'
 import type { Clock } from '../cms/store.ts'
+import { legacySanitySelection } from '../engine/entityDirectory.ts'
 import { refuse } from '../utils/refusal.ts'
 import { TENANT_ID_PATTERN } from '../utils/types.ts'
 
@@ -252,9 +253,15 @@ function mapError(error: unknown): never {
 export interface HostShadowStoreOptions {
   /** Tests and migration imports inject a clock; production uses the system clock. */
   clock?: Clock
+  /** Environment used for the fail-closed legacy selector check; production reads process.env. */
+  env?: Readonly<Record<string, string | undefined>>
 }
 
 export function createHostShadowStore(root: string, options: HostShadowStoreOptions = {}): HostShadowStore {
+  const retired = legacySanitySelection(options.env ?? process.env)
+  if (retired !== null) {
+    throw new Error(`${retired}=sanity is retired; the host shadow store uses native storage only.`)
+  }
   if (typeof root !== 'string' || root.trim() === '') {
     refuse('invalid-input', 'The shadow store needs a data directory.')
   }

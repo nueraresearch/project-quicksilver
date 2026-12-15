@@ -1,11 +1,12 @@
 # Governed agent definition catalog
 
 The first agent-management slice is a tenant-scoped catalog of **declarative
-manifests**. It lists the built-in registry and published Sanity definitions,
+manifests**. It lists the built-in registry and published native definitions,
 and provides draft → review → publish lifecycle routes plus an operator page
-at `/agents`. Sanity stores immutable versions, integrity digests, independent
-review metadata, a compare-and-swap active-version head, and append-only audit
-records.
+at `/agents`. The native tenant JSONL store keeps immutable versions,
+integrity digests, independent review metadata, a compare-and-swap
+active-version head, and append-only audit records; no Sanity client or GROQ
+query is imported, and legacy Sanity selections fail closed.
 
 ## Contract and safety boundary
 
@@ -24,8 +25,9 @@ They use dedicated `agent:read`, `agent:write`, `agent:review`, and
 `agent:publish` grants. The built-in viewer/auditor/agent-worker roles can read;
 developers can author; human supervisors can review and publish. Agent
 principals cannot hold review or publish authority, and publishing enforces
-separation of duties. Catalog writes use the dedicated private Quicksilver
-Sanity project configuration and never the public challenge dataset.
+separation of duties. Catalog writes use the tenant-scoped native store named
+by `QUICKSILVER_AGENT_CATALOG_STORE_PATH`, else the native data directory, and
+never a Sanity project or public challenge dataset.
 
 Rollback is a controlled new-version workflow. A developer can copy an archived
 version into a new draft; the catalog verifies the source digest and active

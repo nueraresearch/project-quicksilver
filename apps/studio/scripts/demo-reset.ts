@@ -4,7 +4,7 @@
  *   npm run demo:reset              # dry run: shows what would be deleted
  *   npm run demo:reset -- --confirm # delete and re-seed
  *
- * Native is the only store. Naming `QUICKSILVER_DECISION_SOURCE=sanity` refuses
+ * Native is the only store. Any legacy Sanity source or store selection refuses
  * rather than handing off to a Sanity reset: the legacy script is deleted.
  *
  * The native guard is deliberately strict: demo mode must be on, the data
@@ -12,13 +12,13 @@
  * id must start with `demo`. That keeps a copied environment from wiping a
  * private tenant. No Sanity client, GROQ or write token is imported here.
  */
+import { legacySanitySelection } from '../../../quicksilver/engine/entityDirectory.ts'
 import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
 import { ONTOLOGY_TYPES } from '../../../quicksilver/utils/types.ts'
 import { demoModeOn } from '../../web/lib/demo-mode.ts'
 import { resetDemoNatively } from '../lib/native-demo-reset.ts'
 
 const confirm = process.argv.includes('--confirm')
-const source = (process.env.QUICKSILVER_DECISION_SOURCE ?? '').trim().toLowerCase()
 
 function fail(message: string): never {
   console.error(`Refusing to reset: ${message}`)
@@ -26,8 +26,9 @@ function fail(message: string): never {
 }
 
 async function main(): Promise<void> {
-  if (source === 'sanity') {
-    fail('QUICKSILVER_DECISION_SOURCE=sanity is retired; the demo reset is native only.')
+  const retired = legacySanitySelection(process.env)
+  if (retired !== null) {
+    fail(`${retired}=sanity is retired; the demo reset is native only.`)
   }
   if (!demoModeOn(process.env)) fail('NEXT_PUBLIC_QUICKSILVER_DEMO_MODE=on is required; this resets a public demo tenant only.')
   const root = (process.env.QUICKSILVER_NATIVE_DATA_DIR ?? process.env.QUICKSILVER_DATA_DIR ?? '').trim()

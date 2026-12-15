@@ -49,9 +49,9 @@ npm run host -- run daily-brief          # run the brief once, right now
 npm run host                             # start; Ctrl+C to stop
 ```
 
-- The host reads the repo's `.env` (model keys, `SANITY_CONTEXT_*`,
-  `NEXT_PUBLIC_SANITY_PROJECT_ID`, `SANITY_WRITE_TOKEN`), so each step
-  evaluation is stored in Sanity like the web app's.
+- The host reads the repo's `.env` (model keys and `SANITY_CONTEXT_*`), so
+  each step evaluation is stored as a native append-only JSONL
+  `evaluationRecord` under the data directory, like the web app's.
 - Without a `tenantId` in the config, the host uses `QUICKSILVER_TENANT_ID`
   (default `default`), the same tenant as the web app.
 - Runs are kept in `data/runs.jsonl` (gitignored) and survive restarts.
@@ -80,54 +80,31 @@ docker compose -f deploy/docker-compose.yml up -d --build
 | `DATABASE_URL` | Postgres URL when `store.kind` is `postgres` (name set by `store.urlEnv`) |
 | `QUICKSILVER_DATA_DIR` | Mounted durable directory for auxiliary intent, task, and governed-memory files when the run store is Postgres; Render uses `/data` |
 | `QUICKSILVER_GENESIS_DIR` | Optional durable directory for Genesis ledger, experiments, and hosted-site history; Render uses `/data/genesis` |
+| `QUICKSILVER_EVALUATION_STORE_PATH` | Durable JSONL path for host step evaluation records; defaults to `<QUICKSILVER_DATA_DIR>/evaluations.jsonl` |
 | `QUICKSILVER_LOG_LEVEL` | Overrides `log.level` |
 | Model provider keys and `SANITY_CONTEXT_MCP_URL` / `SANITY_CONTEXT_TOKEN` | Enable the read-only query agent. Without them, agent steps fail closed |
-| `NEXT_PUBLIC_SANITY_PROJECT_ID` and `SANITY_WRITE_TOKEN` | Store each step evaluation as an `evaluationRecord` document (and the Genesis stores when chosen). The legacy challenge project is refused. See [Sanity tokens](#sanity-tokens-read-and-write) |
-| `SANITY_READ_TOKEN` | Read-only Sanity paths (none in the host today; the web app's decision log uses it) |
 
-### Sanity tokens: read and write
+### Runtime storage and optional Sanity tooling
 
-Every remaining Sanity client is created in the host helper
-(`packages/host/src/sanity-client.ts`), which asks for either read or write
-access (threat model A-7). The web and Studio helpers are retired: `apps/web`
-has no `@sanity/*` import or dependency, and the Studio runtime has no Sanity
-client.
+Host and web Sanity storage are retired. The host has no Sanity client helper, no `@sanity/client` dependency, and no
+Sanity-backed stores. Decisions, entities, operator collections and dashboard
+reads use the native tenant store. Genesis records use the native file store,
+evaluation records use the native append-only JSONL store, and department
+execution uses the native C1 snapshot (`qs_departments` and
+`qs_department_execution_audits`). `QUICKSILVER_GENESIS_STORE=sanity` is refused,
+and legacy Sanity source or store selections fail closed with a clear refusal.
+The web app is also free of Sanity storage. `sanity-tokens.test.ts` checks that
+no runtime file creates a Sanity client or reads `SANITY_*_TOKEN`.
 
-| Access | Variable | Sanity role | Used by |
-|---|---|---|---|
-| read | `SANITY_READ_TOKEN` | Viewer | The host's Sanity stores; `npm run smoke` reads the native store and needs no token |
-| write | `SANITY_WRITE_TOKEN` | Editor | Evaluation records and the host's Sanity stores; `npm run seed`, `seed:processes` and `reset:history` are native and need no token |
-
-Both split tokens are created and in use (founder confirmation, 2026-10-09).
-`SANITY_AUTH_TOKEN` is no longer declared in `deploy/render.yaml` or
-`.env.example`, and a test fails if either reintroduces it. The fallback in
-`resolveSanityToken` remains only until the founder deletes the combined token in
-sanity.io/manage: if one split token is ever missing, that path prints a warning
-once per process naming the missing variable (never the token) and keeps working
-until the fallback is removed. A read path never borrows the write token, and a
-write path never borrows the read token. `SANITY_DATASET_PUBLIC=on` lets read
-paths use no token at all, only if the founder has made the dataset public (it is
-private today; leave this unset). Schema deploys keep their own
-`SANITY_DEPLOY_TOKEN` or a `sanity login` session. `npm test` checks that no other
-file creates a
-Sanity client or reads these variables (`sanity-tokens.test.ts`).
-
-**Status:** `SANITY_READ_TOKEN` (Viewer) and `SANITY_WRITE_TOKEN` (Editor)
-have been created in [sanity.io/manage](https://sanity.io/manage) and are in
-use (founder confirmation, 2026-10-09). The declarations are gone from
-`deploy/render.yaml` and `.env.example`. Remaining founder follow-up: check the
-Render logs for any `SANITY_READ_TOKEN is not set` warning — the fallback prints
-one per process, so its absence is the direct evidence that nothing is falling
-back — then delete the old combined token in sanity.io/manage, after which the
-fallback in `resolveSanityToken` can be removed.
-
-**Founder decision (not changed from code):** anyone with an Editor token, or
-with an Editor role in Studio, can write an `approvalRecord`, `approvedBy`, a
-policy or a capability directly, bypassing every route; Studio's read-only
-schemas are a user-interface setting, not access control. Review who holds
-Editor (or higher) on the project in sanity.io/manage → Members and reduce it
-to the people and processes that must write. Signing approval records with a
-host-held key (threat model B-6) is the code fix that follows.
+No Sanity project id, dataset or content token is needed by the host or web app.
+Sanity remains optional and separate for Studio schema deployment
+(`SANITY_DEPLOY_TOKEN` or an owner login; `SANITY_STUDIO_PROJECT_ID` and
+`SANITY_STUDIO_DATASET`) and Context MCP content reads
+(`SANITY_CONTEXT_MCP_URL`, `SANITY_CONTEXT_KB_MCP_URL`,
+`SANITY_CONTEXT_TOKEN`). Review who holds Editor or higher in optional Studio
+or Context tooling, because Studio's read-only schemas are a user-interface
+setting, not access control; signing approval records with a host-held key
+(threat model B-6) is the next code improvement.
 
 `SIGTERM` stops intake, stops the scheduler and waits for in-flight runs
 (up to 60 s, then aborts them). A second signal aborts immediately.

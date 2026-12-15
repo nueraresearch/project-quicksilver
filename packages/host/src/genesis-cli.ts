@@ -19,9 +19,8 @@
  *   npm run genesis -- research priors
  *
  * These commands RECORD money that has already moved and apply the fixed
- * rules. They never move money. Data lives in data/genesis/<runId>/ (gitignored),
- * or in Sanity with QUICKSILVER_GENESIS_STORE=sanity (moneyEntry and
- * experimentRecord documents; see genesis-store.ts).
+ * rules. They never move money. Data lives in data/genesis/<tenant>/<runId>/
+ * (gitignored) in the native file store; the Sanity Genesis store is retired.
  * You act as QUICKSILVER_GENESIS_ACTOR (default entity-founder), a human;
  * `evaluate` acts as the kernel, which may only kill, continue or close.
  *
@@ -95,10 +94,7 @@ try {
 }
 const ledger: MoneyLedger = { runId: config.runId, budgetUsd: config.budgetUsd, entries }
 const experiments = await stores.experiments.list(config.runId)
-// The file layout keeps run.json; Sanity derives the start from the first experiment started.
-const run = stores.kind === 'file'
-  ? await readJson<{ startedAt: string | null }>(runPath, { startedAt: runStartedAt(experiments) })
-  : { startedAt: runStartedAt(experiments) }
+const run = await readJson<{ startedAt: string | null }>(runPath, { startedAt: runStartedAt(experiments) })
 async function saveExperiment(i: number, exp: Experiment) {
   await stores.experiments.put(config.runId, exp)
   experiments[i] = exp
@@ -160,7 +156,7 @@ switch (cmd) {
       const s = startExperiment(exp, founder, now, { remainingBudgetUsd: moneyTotals(ledger).remainingUsd })
       if (!s.ok) fail(s.reasons.join(' '))
       await saveExperiment(i, s.experiment)
-      if (!run.startedAt && stores.kind === 'file') await writeJson(runPath, { startedAt: now.toISOString() })
+      if (!run.startedAt) await writeJson(runPath, { startedAt: now.toISOString() })
       console.log(`Started ${exp.definition.id}. Its thresholds are fixed until ${s.experiment.endsAt}.`)
     } else fail('Usage: experiment draft <file.json> | experiment start <experimentId>')
     break

@@ -148,7 +148,7 @@ export function BusinessDashboard() {
         </article>
       </section>
 
-      {overview && <p className="qs-dashboard-footnote">Decision and business-record summaries come from the configured Sanity project; workflow outcomes come from the tenant-scoped execution history. Missing integrations are shown as unavailable, never estimated. The current storage model is single-tenant; multi-tenant hosting remains gated.</p>}
+      {overview && <p className="qs-dashboard-footnote">Decision, entity and business-record summaries come from this deployment&apos;s native tenant store; workflow outcomes come from the tenant-scoped execution history. Missing integrations are shown as unavailable, never estimated. The current storage model is single-tenant; multi-tenant hosting remains gated.</p>}
     </main>
   )
 }
