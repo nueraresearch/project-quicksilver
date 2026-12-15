@@ -149,6 +149,18 @@ client, the two routes, the page, the host store and the host server for a
 Sanity import, `client.fetch` or `*[_type`, and asserts the boundary ledger
 names no shadow file.
 
+## Host domain
+
+The host no longer has a Sanity client helper, an `@sanity/client` dependency,
+or Sanity-backed stores. `packages/host/src/sanity-stores.test.ts` and
+`packages/host/src/evaluation-store.test.ts` check the native replacements.
+
+| Store | Module | Configure with | Records | Replay rule |
+|---|---|---|---|---|
+| Host evaluations | `packages/host/src/evaluation-store.ts` | `QUICKSILVER_EVALUATION_STORE_PATH`, else `<dataDir>/evaluations.jsonl` | append-only JSONL `evaluationRecord` | append-only; no private chain-of-thought is written |
+| Genesis ledger, experiments, reviews | `packages/host/src/genesis-store.ts` | `QUICKSILVER_GENESIS_DIR` (default `data/genesis`) | native files under `<tenant>/<runId>/` | ledger and reviews append-only; `QUICKSILVER_GENESIS_STORE=sanity` is refused |
+| Department execution | `packages/host/src/department-executor.ts` | `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`, else `data/native` | C1 snapshot `qs_departments` and append-only `qs_department_execution_audits` | proposal and founder approval are rechecked; one atomic snapshot; a retry verifies existing audits |
+
 ## What the contract test holds
 
 For every store the test configures only the environment, never a client or a

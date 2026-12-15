@@ -3,22 +3,15 @@ import { join } from 'node:path'
 
 import { experimentDigest, verifyMoneyLedger, type Experiment, type ExperimentStatus, type MoneyEntry, type MoneyEntryInput, type MoneyLedger } from '@quicksilver/kernel/playbooks/economics'
 
-import { assertAllowedSanityProject, createSanityStoreClient, idSegment, isSanityConflict, type SanityStoreClient } from './sanity-client.ts'
-import type { GenesisState, GenesisStore } from './genesis-api.ts'
 import { checkReviewAppend, ContentReviewConflictError, sameReview, sortReviews, type ContentReviewRecord } from './genesis-reviews.ts'
-import type { GenesisRunConfig } from '@quicksilver/kernel/playbooks/genesis'
 
 /**
  * Persistence for Genesis (M5): the money ledger, the run's experiments and
  * its content reviews (manual founder reviews of customer-facing text).
  *
- *   File (default)  <dir>/<runId>/ledger.json, experiments.json and reviews.json,
- *                   the layout genesis-cli has always used; every write is
- *                   atomic (write a temp file, then rename).
- *   Sanity          moneyEntry     one per ledger entry, id "money-entry.<runId>.<seq>"
- *                   experimentRecord one per experiment, id "experiment-record.<runId>.<experimentId>"
- *                   contentReview  one per review, id "content-review.<runId>.<reviewId>"
- *                   Ids contain a dot, which keeps them out of unauthenticated reads.
+ *   File            <dir>/<tenant>/<runId>/ledger.json, experiments.json and
+ *                   reviews.json; every write is atomic (write a temp file,
+ *                   then rename). The Sanity store is retired.
  *
  * Rules every store enforces:
  *   - Money entries are append-only. An entry whose seq is already taken by a
@@ -259,9 +252,7 @@ export class FileContentReviewStore implements ContentReviewStore {
  * for one payment, and its retries, never make two rows. A row is decided
  * once (confirmed or rejected) and never reopened.
  *
- * File-backed only for v1 (<dir>/<tenantId>/<runId>/pending-payments.json).
- * There is no Sanity-backed pending store yet; in Sanity mode the host keeps
- * this queue in files next to its other local state.
+ * File-backed only for v1 (<dir>/<tenant>/<runId>/pending-payments.json).
  */
 export type PendingPaymentStatus = 'pending' | 'confirmed' | 'rejected'
 
@@ -452,385 +443,31 @@ export class MemoryCommerceProposalStore implements CommerceProposalStore {
   async put(runId: string, proposal: CommerceProposal) { this.data.set(this.key(runId), applyCommercePut(await this.list(runId), structuredClone(proposal))) }
 }
 
-// ── Sanity ────────────────────────────────────────────────────────────────
-
-export interface SanityMoneyEntryDocument {
-  _id: string
-  _type: 'moneyEntry'
-  tenantId: string
-  runId: string
-  seq: number
-  kind: MoneyEntry['kind']
-  amountUsd: number
-  category: string
-  description: string
-  experimentId?: string
-  sourceType: MoneyEntry['source']['type']
-  sourceRef: string
-  spendDecisionId?: string
-  spendRecommendation?: 'execute-autonomously' | 'request-approval'
-  spendRiskLevel?: number
-  spendReasons?: string[]
-  spendConfirmedBy?: string
-  spendConfirmedAt?: string
-  occurredAt?: string
-  recordedAt: string
-  recordedBy: string
-  prevHash: string
-  hash: string
-}
-
-/** Namespaced by tenant so two tenants' entries can never collide on id. */
-export function moneyEntryDocumentId(tenantId: string, runId: string, seq: number): string {
-  checkRunId(runId)
-  if (!Number.isInteger(seq) || seq < 1) throw new Error(`Invalid sequence number ${seq}.`)
-  return `money-entry.${idSegment(tenantId)}.${idSegment(runId)}.${String(seq).padStart(8, '0')}`
-}
-
-export function toMoneyEntryDocument(tenantId: string, runId: string, e: MoneyEntry): SanityMoneyEntryDocument {
-  return {
-    _id: moneyEntryDocumentId(tenantId, runId, e.seq),
-    _type: 'moneyEntry',
-    tenantId,
-    runId,
-    seq: e.seq,
-    kind: e.kind,
-    amountUsd: e.amountUsd,
-    category: e.category,
-    description: e.description,
-    ...(e.experimentId !== undefined ? { experimentId: e.experimentId } : {}),
-    sourceType: e.source.type,
-    sourceRef: e.source.ref,
-    ...(e.spendAuthorization ? {
-      spendDecisionId: e.spendAuthorization.decisionId,
-      spendRecommendation: e.spendAuthorization.recommendation,
-      spendRiskLevel: e.spendAuthorization.riskLevel,
-      spendReasons: e.spendAuthorization.reasons,
-      spendConfirmedBy: e.spendAuthorization.confirmedBy,
-      spendConfirmedAt: e.spendAuthorization.confirmedAt,
-    } : {}),
-    ...(e.occurredAt !== undefined ? { occurredAt: e.occurredAt } : {}),
-    recordedAt: e.recordedAt,
-    recordedBy: e.recordedBy,
-    prevHash: e.prevHash,
-    hash: e.hash,
-  }
-}
-
-export function fromMoneyEntryDocument(d: SanityMoneyEntryDocument): MoneyEntry {
-  return {
-    kind: d.kind,
-    amountUsd: d.amountUsd,
-    category: d.category,
-    description: d.description,
-    ...(d.experimentId !== undefined ? { experimentId: d.experimentId } : {}),
-    source: { type: d.sourceType, ref: d.sourceRef },
-    ...(d.spendDecisionId && d.spendRecommendation && d.spendRiskLevel !== undefined && d.spendConfirmedBy && d.spendConfirmedAt ? {
-      spendAuthorization: {
-        decisionId: d.spendDecisionId,
-        recommendation: d.spendRecommendation,
-        riskLevel: d.spendRiskLevel as NonNullable<MoneyEntry['spendAuthorization']>['riskLevel'],
-        reasons: d.spendReasons ?? [],
-        confirmedBy: d.spendConfirmedBy,
-        confirmedAt: d.spendConfirmedAt,
-      },
-    } : {}),
-    ...(d.occurredAt !== undefined ? { occurredAt: d.occurredAt } : {}),
-    seq: d.seq,
-    recordedAt: d.recordedAt,
-    recordedBy: d.recordedBy,
-    prevHash: d.prevHash,
-    hash: d.hash,
-  }
-}
-
-export class SanityMoneyLedgerStore implements MoneyLedgerStore {
-  private readonly client: SanityStoreClient
-  private readonly tenantId: string
-  constructor(client: SanityStoreClient, tenantId: string = DEFAULT_GENESIS_TENANT) {
-    assertAllowedSanityProject(client.projectId)
-    this.client = client
-    this.tenantId = tenantId
-  }
-  async load(runId: string): Promise<MoneyEntry[]> {
-    checkRunId(runId)
-    const docs = await this.client.fetch<SanityMoneyEntryDocument[]>(
-      '*[_type == $type && tenantId == $tenantId && runId == $runId && !(_id in path("drafts.**"))] | order(seq asc)',
-      { type: 'moneyEntry', tenantId: this.tenantId, runId },
-    )
-    return verified(runId, docs.map(fromMoneyEntryDocument))
-  }
-  async append(runId: string, entry: MoneyEntry): Promise<void> {
-    const doc = toMoneyEntryDocument(this.tenantId, runId, entry)
-    if (entry.seq > 1) {
-      const prev = await this.client.getDocument<SanityMoneyEntryDocument>(moneyEntryDocumentId(this.tenantId, runId, entry.seq - 1))
-      if (!prev) throw new MoneyLedgerConflictError(runId, entry.seq, `entry ${entry.seq - 1} is not stored.`)
-      if (prev.hash !== entry.prevHash) throw new MoneyLedgerConflictError(runId, entry.seq, 'it does not follow the last entry.')
-    }
-    // createIfNotExists never overwrites: if the id is taken, Sanity returns the stored entry.
-    const stored = await this.client.createIfNotExists(doc)
-    if (stored.hash !== entry.hash) throw new MoneyLedgerConflictError(runId, entry.seq, 'that sequence number is already taken by a different entry.')
-  }
-}
-
-export interface SanityExperimentRecordDocument {
-  _id: string
-  _type: 'experimentRecord'
-  _rev?: string
-  tenantId: string
-  runId: string
-  experimentId: string
-  /** Drafting order within the run. */
-  position: number
-  status: ExperimentStatus
-  digest: string
-  hypothesis: string
-  playbookId: string
-  budgetUsd: number
-  durationDays: number
-  customerFacing: boolean
-  proposedBy: string
-  /** The definition exactly as digested. */
-  definitionJson: string
-  startedAt?: string
-  startedBy?: string
-  endsAt?: string
-  measurementsJson: string
-  decisionsJson: string
-}
-
-/** Namespaced by tenant so two tenants' experiments can never collide on id. */
-export function experimentRecordId(tenantId: string, runId: string, experimentId: string): string {
-  checkRunId(runId)
-  return `experiment-record.${idSegment(tenantId)}.${idSegment(runId)}.${idSegment(experimentId)}`
-}
-
-export function toExperimentRecordDocument(tenantId: string, runId: string, exp: Experiment, position: number): SanityExperimentRecordDocument {
-  const d = exp.definition
-  return {
-    _id: experimentRecordId(tenantId, runId, d.id),
-    _type: 'experimentRecord',
-    tenantId,
-    runId,
-    experimentId: d.id,
-    position,
-    status: exp.status,
-    digest: exp.digest,
-    hypothesis: d.hypothesis,
-    playbookId: d.playbookId,
-    budgetUsd: d.budgetUsd,
-    durationDays: d.durationDays,
-    customerFacing: d.customerFacing,
-    proposedBy: d.proposedBy,
-    definitionJson: JSON.stringify(d),
-    ...(exp.startedAt !== undefined ? { startedAt: exp.startedAt } : {}),
-    ...(exp.startedBy !== undefined ? { startedBy: exp.startedBy } : {}),
-    ...(exp.endsAt !== undefined ? { endsAt: exp.endsAt } : {}),
-    measurementsJson: JSON.stringify(exp.measurements),
-    decisionsJson: JSON.stringify(exp.decisions),
-  }
-}
-
-export function fromExperimentRecordDocument(doc: SanityExperimentRecordDocument): Experiment {
-  return {
-    definition: JSON.parse(doc.definitionJson) as Experiment['definition'],
-    digest: doc.digest,
-    status: doc.status,
-    ...(doc.startedAt !== undefined ? { startedAt: doc.startedAt } : {}),
-    ...(doc.startedBy !== undefined ? { startedBy: doc.startedBy } : {}),
-    ...(doc.endsAt !== undefined ? { endsAt: doc.endsAt } : {}),
-    measurements: JSON.parse(doc.measurementsJson) as Experiment['measurements'],
-    decisions: JSON.parse(doc.decisionsJson) as Experiment['decisions'],
-  }
-}
-
-export class SanityExperimentStore implements ExperimentStore {
-  private readonly client: SanityStoreClient
-  private readonly tenantId: string
-  constructor(client: SanityStoreClient, tenantId: string = DEFAULT_GENESIS_TENANT) {
-    assertAllowedSanityProject(client.projectId)
-    this.client = client
-    this.tenantId = tenantId
-  }
-  private async docs(runId: string): Promise<SanityExperimentRecordDocument[]> {
-    checkRunId(runId)
-    const docs = await this.client.fetch<SanityExperimentRecordDocument[]>(
-      '*[_type == $type && tenantId == $tenantId && runId == $runId && !(_id in path("drafts.**"))] | order(position asc)',
-      { type: 'experimentRecord', tenantId: this.tenantId, runId },
-    )
-    return [...docs].sort((a, b) => a.position - b.position || a._id.localeCompare(b._id))
-  }
-  async list(runId: string): Promise<Experiment[]> {
-    return (await this.docs(runId)).map(fromExperimentRecordDocument)
-  }
-  async put(runId: string, experiment: Experiment): Promise<void> {
-    const id = experimentRecordId(this.tenantId, runId, experiment.definition.id)
-    const current = await this.client.getDocument<SanityExperimentRecordDocument>(id)
-    const prev = current ? fromExperimentRecordDocument(current) : undefined
-    checkExperiment(prev, experiment)
-    try {
-      if (!current) {
-        const position = (await this.docs(runId)).reduce((m, d) => Math.max(m, d.position), 0) + 1
-        await this.client.mutate([{ create: { ...toExperimentRecordDocument(this.tenantId, runId, experiment, position) } }])
-        return
-      }
-      const next = toExperimentRecordDocument(this.tenantId, runId, experiment, current.position)
-      const set: Record<string, unknown> = {
-        status: next.status,
-        measurementsJson: next.measurementsJson,
-        decisionsJson: next.decisionsJson,
-        ...(next.startedAt !== undefined ? { startedAt: next.startedAt } : {}),
-        ...(next.startedBy !== undefined ? { startedBy: next.startedBy } : {}),
-        ...(next.endsAt !== undefined ? { endsAt: next.endsAt } : {}),
-      }
-      // The definition is only ever written while the stored record is still a draft.
-      if (current.status === 'draft') {
-        for (const k of ['digest', 'hypothesis', 'playbookId', 'budgetUsd', 'durationDays', 'customerFacing', 'proposedBy', 'definitionJson'] as const) set[k] = next[k]
-      }
-      await this.client.mutate([{ patch: { id, ...(current._rev ? { ifRevisionID: current._rev } : {}), set } }])
-    } catch (error) {
-      if (isSanityConflict(error)) throw new ExperimentConflictError(experiment.definition.id)
-      throw error
-    }
-  }
-}
-
-export interface SanityContentReviewDocument {
-  _id: string
-  _type: 'contentReview'
-  tenantId: string
-  runId: string
-  reviewId: string
-  kind: ContentReviewRecord['kind']
-  contentDigest: string
-  text: string
-  verdict: ContentReviewRecord['verdict']
-  components: string[]
-  reviewer: string
-  reviewerKind: ContentReviewRecord['reviewerKind']
-  reviewedAt: string
-  note?: string
-  experimentId?: string
-  channel: string
-}
-
-/** Namespaced by tenant so two tenants' reviews can never collide on id. */
-export function contentReviewDocumentId(tenantId: string, runId: string, reviewId: string): string {
-  checkRunId(runId)
-  return `content-review.${idSegment(tenantId)}.${idSegment(runId)}.${idSegment(reviewId)}`
-}
-
-export function toContentReviewDocument(tenantId: string, runId: string, r: ContentReviewRecord): SanityContentReviewDocument {
-  return {
-    _id: contentReviewDocumentId(tenantId, runId, r.reviewId),
-    _type: 'contentReview',
-    tenantId,
-    runId,
-    reviewId: r.reviewId,
-    kind: r.kind,
-    contentDigest: r.contentDigest,
-    text: r.text,
-    verdict: r.verdict,
-    components: [...r.components],
-    reviewer: r.reviewer,
-    reviewerKind: r.reviewerKind,
-    reviewedAt: r.reviewedAt,
-    ...(r.note !== undefined ? { note: r.note } : {}),
-    ...(r.experimentId !== undefined ? { experimentId: r.experimentId } : {}),
-    channel: r.channel,
-  }
-}
-
-export function fromContentReviewDocument(d: SanityContentReviewDocument): ContentReviewRecord {
-  return {
-    reviewId: d.reviewId,
-    kind: d.kind,
-    contentDigest: d.contentDigest,
-    text: d.text,
-    verdict: d.verdict,
-    components: [...(d.components ?? [])],
-    reviewer: d.reviewer,
-    reviewerKind: d.reviewerKind,
-    reviewedAt: d.reviewedAt,
-    ...(d.note !== undefined ? { note: d.note } : {}),
-    ...(d.experimentId !== undefined ? { experimentId: d.experimentId } : {}),
-    channel: d.channel,
-  }
-}
-
-export class SanityContentReviewStore implements ContentReviewStore {
-  private readonly client: SanityStoreClient
-  private readonly tenantId: string
-  constructor(client: SanityStoreClient, tenantId: string = DEFAULT_GENESIS_TENANT) {
-    assertAllowedSanityProject(client.projectId)
-    this.client = client
-    this.tenantId = tenantId
-  }
-  async list(runId: string): Promise<ContentReviewRecord[]> {
-    checkRunId(runId)
-    const docs = await this.client.fetch<SanityContentReviewDocument[]>(
-      '*[_type == $type && tenantId == $tenantId && runId == $runId && !(_id in path("drafts.**"))] | order(reviewedAt asc)',
-      { type: 'contentReview', tenantId: this.tenantId, runId },
-    )
-    return sortReviews([...docs].sort((a, b) => a._id.localeCompare(b._id)).map(fromContentReviewDocument))
-  }
-  async append(runId: string, review: ContentReviewRecord): Promise<void> {
-    checkReviewAppend(runId, [], review)
-    // createIfNotExists never overwrites: if the id is taken, Sanity returns the stored review.
-    const stored = await this.client.createIfNotExists(toContentReviewDocument(this.tenantId, runId, review))
-    if (!sameReview(fromContentReviewDocument(stored), review)) throw new ContentReviewConflictError(runId, review.reviewId)
-  }
-}
-
 // ── Choosing a store ──────────────────────────────────────────────────────
 
 export interface GenesisStores {
-  kind: 'file' | 'sanity'
+  kind: 'file'
   ledger: MoneyLedgerStore
   experiments: ExperimentStore
   reviews: ContentReviewStore
 }
 
 /**
- * QUICKSILVER_GENESIS_STORE=sanity keeps Genesis records in Sanity (needs
- * NEXT_PUBLIC_SANITY_PROJECT_ID and SANITY_WRITE_TOKEN (legacy: SANITY_AUTH_TOKEN); the legacy challenge
- * project is refused). Anything else keeps the files under `dir`.
+ * QUICKSILVER_GENESIS_STORE=sanity is retired. Genesis records live in the
+ * native files under `dir`; any other explicit value is refused rather than
+ * silently falling back, so an old deployment cannot believe it still writes
+ * to Sanity. Called at host startup before any config check, so a stale
+ * selection cannot be hidden by a missing or invalid Genesis config.
  */
-export async function genesisStoresFromEnv(options: { dir: string; budgetUsd: number; tenantId?: string; env?: NodeJS.ProcessEnv; client?: SanityStoreClient }): Promise<GenesisStores> {
-  const env = options.env ?? process.env
-  const tenantId = options.tenantId ?? DEFAULT_GENESIS_TENANT
-  if ((env.QUICKSILVER_GENESIS_STORE ?? 'file').trim() === 'sanity') {
-    const client = options.client ?? (await createSanityStoreClient(env))
-    if (!client) throw new Error('QUICKSILVER_GENESIS_STORE=sanity needs NEXT_PUBLIC_SANITY_PROJECT_ID and SANITY_WRITE_TOKEN (or the legacy SANITY_AUTH_TOKEN).')
-    return { kind: 'sanity', ledger: new SanityMoneyLedgerStore(client, tenantId), experiments: new SanityExperimentStore(client, tenantId), reviews: new SanityContentReviewStore(client, tenantId) }
+export function assertNativeGenesisStore(env: Readonly<Record<string, string | undefined>> = process.env): void {
+  const requested = (env.QUICKSILVER_GENESIS_STORE ?? '').trim() || 'file'
+  if (requested !== 'file') {
+    throw new Error(`QUICKSILVER_GENESIS_STORE=${requested} is not supported: the Sanity Genesis store is retired; Genesis records use the native file store.`)
   }
-  return { kind: 'file', ledger: new FileMoneyLedgerStore(options.dir, { budgetUsd: options.budgetUsd, tenantId }), experiments: new FileExperimentStore(options.dir, tenantId), reviews: new FileContentReviewStore(options.dir, tenantId) }
 }
 
-// ── Host API adapter ──────────────────────────────────────────────────────
-
-/**
- * Serves the host's Genesis routes from these stores, so the host and
- * `npm run genesis` share one ledger in Sanity mode too. Saves only append new
- * ledger entries and put experiments; the run's start is the first
- * experiment's start.
- */
-export class StoresGenesisAdapter implements GenesisStore {
-  private readonly stores: GenesisStores
-  constructor(stores: GenesisStores) { this.stores = stores }
-  async load(config: GenesisRunConfig): Promise<GenesisState> {
-    const [entries, experiments] = await Promise.all([this.stores.ledger.load(config.runId), this.stores.experiments.list(config.runId)])
-    return { ledger: { runId: config.runId, budgetUsd: config.budgetUsd, entries }, experiments, run: { startedAt: runStartedAt(experiments) } }
-  }
-  async saveLedger(runId: string, ledger: MoneyLedger): Promise<void> {
-    const stored = await this.stores.ledger.load(runId)
-    for (const entry of ledger.entries.slice(stored.length)) await this.stores.ledger.append(runId, entry)
-  }
-  async saveExperiments(runId: string, experiments: Experiment[]): Promise<void> {
-    const stored = new Map((await this.stores.experiments.list(runId)).map((e) => [e.definition.id, JSON.stringify(e)]))
-    for (const e of experiments) if (stored.get(e.definition.id) !== JSON.stringify(e)) await this.stores.experiments.put(runId, e)
-  }
-  async saveRun(): Promise<void> {}
-  loadReviews(runId: string): Promise<ContentReviewRecord[]> { return this.stores.reviews.list(runId) }
-  appendReview(runId: string, review: ContentReviewRecord): Promise<void> { return this.stores.reviews.append(runId, review) }
+export async function genesisStoresFromEnv(options: { dir: string; budgetUsd: number; tenantId?: string; env?: NodeJS.ProcessEnv }): Promise<GenesisStores> {
+  assertNativeGenesisStore(options.env ?? process.env)
+  const tenantId = options.tenantId ?? DEFAULT_GENESIS_TENANT
+  return { kind: 'file', ledger: new FileMoneyLedgerStore(options.dir, { budgetUsd: options.budgetUsd, tenantId }), experiments: new FileExperimentStore(options.dir, tenantId), reviews: new FileContentReviewStore(options.dir, tenantId) }
 }

@@ -43,7 +43,7 @@ export interface EvaluationEntry {
   evaluation: NqcEvaluationResponse
 }
 
-/** Durable audit sink for step evaluations (for example, Sanity `evaluationRecord` documents). */
+/** Durable audit sink for step evaluations (for example, the host's append-only evaluation JSONL). */
 export type EvaluationSink = (entries: EvaluationEntry[]) => Promise<{ persisted: boolean; ids: string[]; error?: string }>
 
 export interface HandlerFactoryOptions {

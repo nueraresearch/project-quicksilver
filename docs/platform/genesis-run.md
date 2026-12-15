@@ -62,7 +62,7 @@ npm run genesis -- reviews                                # every content review
 npm run genesis -- check-content <file-or-"text"> [--proposer <actorId>]
 ```
 
-Data lives in `data/genesis/` (gitignored) unless you choose Sanity (see Persistence). `spend` records nothing the kernel
+Data lives in the native file store under `data/genesis/` (gitignored; see Persistence). `spend` records nothing the kernel
 refuses. When the founder must decide, you confirm the spend with `--confirm`.
 The command only records money that has already moved: it never moves money
 itself.
@@ -112,21 +112,19 @@ anything.
 
 ## Persistence
 
-By default the run's records are files under `data/genesis/<runId>/`
+The run's records are native files under `data/genesis/<tenant>/<runId>/`
 (`QUICKSILVER_GENESIS_DIR` changes the parent): `ledger.json`,
 `experiments.json`, `run.json` and `reviews.json`. This is the layout earlier versions wrote,
 so existing data still loads. Every write is atomic.
 
-Set `QUICKSILVER_GENESIS_STORE=sanity` to keep them in Sanity instead. The
-command needs `NEXT_PUBLIC_SANITY_PROJECT_ID`, `NEXT_PUBLIC_SANITY_DATASET`
-and `SANITY_WRITE_TOKEN` (legacy fallback: `SANITY_AUTH_TOKEN`) in its environment, and refuses the legacy challenge
-project. The run's start is then the first experiment's start.
+The Sanity Genesis store is retired: `QUICKSILVER_GENESIS_STORE=sanity` is
+refused instead of silently falling back. No Sanity credentials are needed.
 
-| Document type | One per | Id | Rules |
-|---|---|---|---|
-| `moneyEntry` | ledger entry | `money-entry.<runId>.<seq>` | Append-only. A seq that is already taken, or an entry that does not follow the last one, is refused as a conflict. Every load verifies the hash chain and stops if it does not verify. |
-| `experimentRecord` | experiment | `experiment-record.<runId>.<experimentId>` | The definition and digest are fixed once the experiment leaves draft. The start is set once. Measurements and decisions are only added. A racing writer loses on the revision check. |
-| `contentReview` | content review | `content-review.<runId>.<reviewId>` | Append-only (`createIfNotExists`). A reviewId that is already taken by a different record is refused as a conflict. The digest must match the stored text; a manual review must name a human reviewer. |
+| File | One per | Rules |
+|---|---|---|
+| `ledger.json` | ledger entry | Append-only. A seq that is already taken, or an entry that does not follow the last one, is refused as a conflict. Every load verifies the hash chain and stops if it does not verify. |
+| `experiments.json` | experiment | The definition and digest are fixed once the experiment leaves draft. The start is set once. Measurements and decisions are only added. |
+| `reviews.json` | content review | Append-only. A reviewId that is already taken by a different record is refused as a conflict. The digest must match the stored text; a manual review must name a human reviewer. |
 
 The file stores enforce the same rules. All three types are read-only in
 Studio. After pulling, deploy the schema with `npm run schema:deploy -- --login`.
@@ -225,10 +223,8 @@ recorded by hand with that `source.ref` is not recorded again.
 | Invalid run config, broken ledger chain | 503 (Stripe retries later) |
 
 **Known gaps (v1):** the pending queue is file-only
-(`<dir>/<tenant>/<runId>/pending-payments.json`); there is no Sanity-backed
-pending store yet, so in Sanity mode the queue stays in local files. Customer
-refunds and orders are not handled. The console has no pending-payments panel
-yet; use the routes.
+(`<dir>/<tenant>/<runId>/pending-payments.json`). Customer refunds and orders
+are not handled. The console has no pending-payments panel yet; use the routes.
 
 ## Commerce actions (P-027, test mode only)
 

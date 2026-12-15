@@ -2,8 +2,8 @@
  * Threat model A-7: separate Sanity read and write tokens, and one auditable
  * place per package that creates Sanity clients. Run by `seed:test`.
  *
- * The web app no longer has a Sanity client helper. Its files must neither
- * create a Sanity client nor read the Sanity token variables.
+ * Neither the web app nor the host has a Sanity client helper or dependency.
+ * No runtime file may create a Sanity client or read the Sanity token variables.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -15,7 +15,6 @@ const REPO = fileURLToPath(new URL('../../../', import.meta.url))
 
 /** The only files allowed to call @sanity/client's createClient or read the Sanity token variables, and why. */
 const CLIENT_HELPERS = new Map([
-  ['packages/host/src/sanity-client.ts', 'the host\'s one client helper'],
   ['packages/kernel/src/sanity-tokens.ts', 'the shared read/write token choice (reads env, creates no client)'],
   ['apps/studio/scripts/deploy-schema.ts', 'schema deploys: clears SANITY_AUTH_TOKEN so the Sanity CLI uses SANITY_DEPLOY_TOKEN or a login session; creates no client'],
 ])
@@ -41,5 +40,5 @@ test('Sanity clients (A-7): only the per-package helpers create clients or read 
       if (/process\.env\.SANITY_(AUTH|READ|WRITE)_TOKEN|env\.SANITY_(AUTH|READ|WRITE)_TOKEN/.test(code)) offenders.push(`${rel}: reads a Sanity token variable`)
     }
   }
-  assert.deepEqual(offenders, [], 'create Sanity clients through the package helper (sanity-client.ts) so read and write tokens stay separate; apps/web has no Sanity client')
+  assert.deepEqual(offenders, [], 'no runtime package may create a Sanity client or read SANITY_*_TOKEN; web and host Sanity storage are retired')
 })

@@ -230,7 +230,7 @@ Measure P-064 parsing, P-065 choice agreement, and P-066 question quality during
 
 1. Define versioned manifests for research, offer, content, outreach, sales, fulfillment, finance, memory, evaluator, router, and supervisor roles required by scope.
 2. Give each manifest task/data/tool/capability/impact/budget permissions; agents cannot approve, execute, grant autonomy, alter policy, or change human values.
-3. ~~Implement spawn/fund/shrink/retire department proposals and unit economics (P-071).~~ Kernel and Operate CLI proposal/decision foundation plus a founder-only, atomic Sanity department status/budget executor are covered by `department-economics.test.ts`, `operate.test.ts`, and `department-executor.test.ts`. P-071 still needs attributable period evidence and a live ledger/pilot; P-095 still needs general workflow/tool executors and operational evidence.
+3. ~~Implement spawn/fund/shrink/retire department proposals and unit economics (P-071).~~ Kernel and Operate CLI proposal/decision foundation plus a founder-only, atomic native C1 department status/budget executor are covered by `department-economics.test.ts`, `operate.test.ts`, and `department-executor.test.ts`. P-071 still needs attributable period evidence and a live ledger/pilot; P-095 still needs general workflow/tool executors and operational evidence.
 4. Implement required business agent family (P-072) and bounded loops (P-073).
 
 ### Executor
