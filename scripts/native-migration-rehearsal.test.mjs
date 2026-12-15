@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -23,8 +23,8 @@ function file(name, contents) {
   return target
 }
 
-function run(args) {
-  return spawnSync(process.execPath, [script, ...args], { cwd: root, env, encoding: 'utf8' })
+function run(args, extraEnv = {}) {
+  return spawnSync(process.execPath, [script, ...args], { cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8' })
 }
 
 const original = [
@@ -58,6 +58,16 @@ test('a missing record and an extra record are both reported', () => {
   assert.match(result.stdout, /1 missing, 1 extra, 0 changed/)
   assert.match(result.stdout, /missing: decision-2/)
   assert.match(result.stdout, /extra: decision-3/)
+})
+
+test('a legacy Sanity selector is refused before a snapshot directory is created', () => {
+  const source = file('selector-source.jsonl', jsonl(original))
+  const out = path.join(temp, 'selector-snapshot')
+  const result = run(['snapshot', '--source', source, '--out', out], { QUICKSILVER_CONTENT_SOURCE: 'sanity' })
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /QUICKSILVER_CONTENT_SOURCE=sanity is retired/)
+  assert.match(result.stderr, /This is not a pass/)
+  assert.equal(existsSync(out), false, 'the selector must be refused before any storage is written')
 })
 
 test('a duplicated _id is invalid input', () => {

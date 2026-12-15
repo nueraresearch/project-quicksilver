@@ -26,6 +26,27 @@ const run = (...args) => spawnSync(
   { encoding: 'utf8', cwd: process.cwd() },
 )
 
+const runWith = (env, ...args) => spawnSync(
+  process.execPath,
+  ['--experimental-strip-types', '--no-warnings', script, ...args],
+  { encoding: 'utf8', cwd: process.cwd(), env: { ...process.env, ...env } },
+)
+
+function tree(dir) {
+  if (!existsSync(dir)) return null
+  const files = {}
+  const walk = (current, relative = '') => {
+    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const next = path.join(current, entry.name)
+      const key = relative === '' ? entry.name : `${relative}/${entry.name}`
+      if (entry.isDirectory()) walk(next, key)
+      else files[key] = readFileSync(next, 'utf8')
+    }
+  }
+  walk(dir)
+  return files
+}
+
 function domainLines(output) {
   return [
     ...output.matchAll(
@@ -355,6 +376,84 @@ test('a failing audit writes no report', () => {
   assert.equal(existsSync(path.join(reports, 'rehearsal-reports')), false, 'a failed audit publishes nothing')
 })
 
+test('a read-only audit of populated storage reports identical counts and digests without changing a byte', () => {
+  const store = root()
+  const tenant = 'tenant-rehearsal'
+  assert.equal(run('--root', store, '--tenant', tenant).status, 0)
+  const before = tree(store)
+
+  for (const flag of ['--read-only', '--dry-run']) {
+    const result = run('--root', store, '--tenant', tenant, flag)
+    assert.equal(result.status, 0, `${flag}: ${result.stdout}${result.stderr}`)
+    assert.match(result.stdout, /^mode: read-only \(no writes, no directory creation\)$/m)
+    assert.match(result.stdout, /^read-only repeat: identical counts and digests \(stable, 0 writes\); 0 writes, written storage untouched$/m)
+    assert.match(result.stdout, /NATIVE CORPUS REHEARSAL OK: 20 domains, 77 records/)
+    const domains = domainLines(result.stdout)
+    assert.equal(domains.length, 20)
+    for (const row of domains) {
+      assert.equal(row.count, row.sourceCount)
+      assert.equal(row.digest, row.sourceDigest)
+      assert.equal(row.relation, '=')
+    }
+    assert.deepEqual(tree(store), before, `${flag} must not create, remove or rewrite any record`)
+  }
+})
+
+test('a read-only audit of an absent root reports empty counts and never creates the directory', () => {
+  const missing = path.join(temp, 'read-only-missing-store')
+  const result = run('--root', missing, '--read-only')
+  assert.equal(result.status, 1)
+  assert.equal(existsSync(missing), false, 'read-only must not create its store root')
+  assert.match(result.stdout, /^mode: read-only \(no writes, no directory creation\)$/m)
+  assert.match(result.stdout, /read-only audit: store root does not exist/)
+  assert.match(result.stdout, /^domain organization: source 1, rehearsal 0, digest sha256:[0-9a-f]{64} != source /m)
+  assert.match(result.stdout, /^total: 0 records, digest sha256:[0-9a-f]{64}$/m)
+  assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
+  assert.match(result.stdout, /This is not a pass/)
+})
+
+test('read-only refuses --report before creating a store or a report directory', () => {
+  const store = path.join(temp, 'read-only-report-store')
+  const reports = path.join(temp, 'read-only-report-out')
+  const result = run('--root', store, '--read-only', '--report', reports)
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /--report writes a file, so it cannot be used with --read-only/)
+  assert.equal(existsSync(store), false)
+  assert.equal(existsSync(reports), false)
+})
+
+test('legacy Sanity selectors are refused before touching storage or writing a report', () => {
+  const selectors = [
+    'QUICKSILVER_ENTITY_SOURCE',
+    'QUICKSILVER_DECISION_SOURCE',
+    'QUICKSILVER_OPERATOR_STORE',
+    ['QUICKSILVER', 'SHADOW', 'STORE'].join('_'),
+    'QUICKSILVER_SEED_SOURCE',
+    'QUICKSILVER_CONTENT_SOURCE',
+    'QUICKSILVER_CMS_STORE',
+  ]
+  for (const name of selectors) {
+    const store = path.join(temp, `refused-${name}`)
+    const reports = path.join(temp, `refused-report-${name}`)
+    const result = runWith({ [name]: 'sanity' }, '--root', store, '--report', reports)
+    assert.equal(result.status, 2, `${name}: ${result.stdout}${result.stderr}`)
+    assert.match(result.stderr, new RegExp(`${name}=sanity is retired`))
+    assert.match(result.stderr, /This is not a pass/)
+    assert.equal(existsSync(store), false, `${name} must be refused before the root is created`)
+    assert.equal(existsSync(reports), false, `${name} must not write a report`)
+  }
+})
+
+test('a legacy selector leaves an already populated native store untouched', () => {
+  const store = root()
+  assert.equal(run('--root', store).status, 0)
+  const before = tree(store)
+  const result = runWith({ QUICKSILVER_CMS_SOURCE: 'sanity' }, '--root', store)
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /QUICKSILVER_CMS_SOURCE=sanity is retired/)
+  assert.deepEqual(tree(store), before)
+})
+
 test('a missing root is invalid input, not a pass', () => {
   const result = run()
   assert.equal(result.status, 2)
@@ -371,4 +470,9 @@ test('a root that cannot be opened as a store fails closed', () => {
   assert.match(result.stderr, /NATIVE CORPUS REHEARSAL FAILED \(store\)/)
   assert.match(result.stderr, /This is not a pass/)
   assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
+
+  const readOnly = run('--root', notADirectory, '--read-only')
+  assert.equal(readOnly.status, 1)
+  assert.match(readOnly.stderr, /--root is not a directory/)
+  assert.doesNotMatch(readOnly.stdout, /NATIVE CORPUS REHEARSAL OK/)
 })
