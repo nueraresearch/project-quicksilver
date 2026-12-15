@@ -85,6 +85,13 @@ run must print the same counts and digests and `0 writes`, or the run fails. The
 process definition is written through `DecisionLifecycle.defineProcess`, so a
 replay proves its idempotency rather than reading it back.
 
+`--read-only` (also `--dry-run` or `--check`) audits an existing root without
+writing records, creating directories or writing a report; an absent root is
+reported as an empty audit and fails without being created. `--report` is
+refused in read-only mode because it writes a file. Every run, including the
+JSONL export harness, checks the shared legacy-selector guard first and refuses
+any legacy Sanity selector with a clear error before touching storage.
+
 The decision artifact stores are not zeros. A deterministic fixture,
 `decision-rehearsal-lifecycle`, is proposed, approved, executed, observed with a
 deviation, has a rollback proposed and approved, and executes the rollback to
