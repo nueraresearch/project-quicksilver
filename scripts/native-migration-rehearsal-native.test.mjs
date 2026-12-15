@@ -104,8 +104,8 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
   }
   assert.match(result.stdout, /^absent fields: none across 20 domains$/m)
   assert.match(result.stdout, /corpus: 77 source records in 20 domains/)
-  assert.match(result.stdout, /^first import: 63 writes, 0 already matched, 0 drifted$/m)
-  assert.match(result.stdout, /second run: identical counts and digests \(idempotent, no duplicates\); 0 writes, 63 already matched, 0 drifted/)
+  assert.match(result.stdout, /^first import: 62 writes, 0 already matched, 0 drifted$/m)
+  assert.match(result.stdout, /second run: identical counts and digests \(idempotent, no duplicates\); 0 writes, 62 already matched, 0 drifted/)
   assert.match(result.stdout, /tenant isolation: second tenant matches under namespaced ids, primary unchanged; third tenant empty/)
   assert.match(result.stdout, /sanity: no Sanity client, GROQ or write token in the rehearsal or seed path/)
   assert.match(result.stdout, /NATIVE CORPUS REHEARSAL OK: 20 domains, 77 records/)
@@ -238,7 +238,7 @@ test('a second invocation over the same store reports the identical digest', () 
   const second = run('--root', store)
   assert.equal(second.status, 0, second.stderr)
   assert.equal(readFileSync(storedFile, 'utf8'), before, 'a replay rewrites no record')
-  assert.match(second.stdout, /0 writes, 63 already matched, 0 drifted/)
+  assert.match(second.stdout, /0 writes, 62 already matched, 0 drifted/)
   assert.deepEqual(totalDigest(second.stdout), totalDigest(first.stdout))
   assert.deepEqual(domainLines(second.stdout), domainLines(first.stdout))
 })
@@ -292,11 +292,37 @@ test('a changed lifecycle decision fails the audit and is not overwritten', () =
   const result = run('--root', store, '--tenant', tenant)
   assert.equal(result.status, 1)
   assert.match(result.stdout, /^domain decisions: source 3, rehearsal 3, digest sha256:[0-9a-f]{64} != source sha256:[0-9a-f]{64}$/m)
-  assert.match(result.stdout, /first import: 0 writes, 62 already matched, 1 drifted/)
+  assert.match(result.stdout, /first import: 0 writes, 61 already matched, 1 drifted/)
   assert.match(result.stdout, /stored record\(s\) differ from the source corpus/)
   assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
   // Reported, never repaired: the edited decision is still on disk.
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).fields.title, 'Changed outside the corpus')
+})
+
+test('changed shadow source or overlay content fails the audit and is not overwritten', () => {
+  const tenant = 'tenant-rehearsal'
+  const cases = [
+    ['source', (snapshot) => { snapshot.tables.qs_shadow_recommendations[0].description = 'Changed outside the corpus' }, 'description'],
+    ['overlay', (snapshot) => { snapshot.tables.qs_shadow_overlays[0].note = 'Changed outside the corpus' }, 'note'],
+  ]
+  for (const [label, mutate, field] of cases) {
+    const store = root()
+    assert.equal(run('--root', store, '--tenant', tenant).status, 0)
+    const file = path.join(store, 'host-shadow', 'snapshot.json')
+    const snapshot = JSON.parse(readFileSync(file, 'utf8'))
+    mutate(snapshot)
+    writeFileSync(file, JSON.stringify(snapshot))
+
+    const result = run('--root', store, '--tenant', tenant)
+    assert.equal(result.status, 1, `${label}: ${result.stdout}${result.stderr}`)
+    assert.match(result.stdout, /^domain host\.shadow: source 1, rehearsal 1, digest sha256:[0-9a-f]{64} != source sha256:[0-9a-f]{64}$/m)
+    assert.match(result.stdout, /first import: 0 writes, 61 already matched, 1 drifted/)
+    assert.match(result.stdout, /stored record\(s\) differ from the source corpus/)
+    assert.doesNotMatch(result.stdout, /NATIVE CORPUS REHEARSAL OK/)
+    const after = JSON.parse(readFileSync(file, 'utf8'))
+    const rows = label === 'source' ? after.tables.qs_shadow_recommendations : after.tables.qs_shadow_overlays
+    assert.equal(rows[0][field], 'Changed outside the corpus', `${label}: drift is reported, never repaired`)
+  }
 })
 
 test('a rogue record in the tenant fails the count and digest audit', () => {

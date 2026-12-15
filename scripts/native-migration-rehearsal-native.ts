@@ -548,22 +548,16 @@ function shadowSourceRows(): Array<{ id: string; content: unknown }> {
 async function importShadow(root: string, tenantId: string, idSuffix = ''): Promise<WriteRun> {
   const store = createHostShadowStore(shadowRoot(root))
   const id = scopedId(SHADOW_ID, idSuffix)
-  const run: WriteRun = { written: 0, unchanged: 0, drifted: 0 }
+  const expected = shadowContent({ ...SHADOW_SOURCE, source: 'human', executed: false, ...SHADOW_OVERLAY })
   const before = (await store.list(tenantId)).find((row) => row.id === id)
-  if (before === undefined) {
-    await store.create(tenantId, SHADOW_SOURCE, REHEARSAL_ACTOR, id)
-    run.written += 1
-  } else {
-    run.unchanged += 1
+  if (before !== undefined) {
+    return digest(shadowContent(before as Record<string, unknown>)) === digest(expected)
+      ? { written: 0, unchanged: 1, drifted: 0 }
+      : { written: 0, unchanged: 0, drifted: 1 }
   }
-  const row = (await store.list(tenantId)).find((candidate) => candidate.id === id)
-  if (row !== undefined && row.verdict === null) {
-    await store.updateOverlay(tenantId, id, { expectedRevision: row.revision, ...SHADOW_OVERLAY }, REHEARSAL_ACTOR)
-    run.written += 1
-  } else if (row !== undefined) {
-    run.unchanged += 1
-  }
-  return run
+  const created = await store.create(tenantId, SHADOW_SOURCE, REHEARSAL_ACTOR, id)
+  await store.updateOverlay(tenantId, id, { expectedRevision: created.revision, ...SHADOW_OVERLAY }, REHEARSAL_ACTOR)
+  return { written: 1, unchanged: 0, drifted: 0 }
 }
 
 async function readShadow(root: string, tenantId: string, idSuffix = ''): Promise<DomainResult> {
