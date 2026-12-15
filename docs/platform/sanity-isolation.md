@@ -11,10 +11,12 @@ project.
 
 After the dataset and token are configured:
 
-1. Runtime entity, decision and operator access is native. Neither the host,
-   the web app, the operator CLI nor the seed/reset scripts need a Sanity
-   project id, dataset or content token; do not set `SANITY_READ_TOKEN`,
-   `SANITY_WRITE_TOKEN` or the retired `SANITY_AUTH_TOKEN` for them.
+1. Runtime entity, decision, operator, shadow, content and Studio/seeding
+   access is native. Neither the host, the web app, the operator CLI nor the
+   seed/reset scripts need a Sanity project id, dataset or content token; do
+   not set `SANITY_READ_TOKEN`, `SANITY_WRITE_TOKEN` or the retired
+   `SANITY_AUTH_TOKEN` for them. Legacy Sanity source/store selections fail
+   closed before opening a store or writing seed data.
 2. Set `SANITY_STUDIO_PROJECT_ID` and `SANITY_STUDIO_DATASET` in the Studio's
    environment (`apps/studio/.env` for local CLI use) for optional schema
    deployment.

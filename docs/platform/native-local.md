@@ -298,8 +298,9 @@ local mode reads the same repository, so the directory, the decision detail
 adapters and the planner's actor read see one entity store. A legacy Sanity
 selection (`QUICKSILVER_READ_SOURCE=sanity`, `QUICKSILVER_ENTITY_SOURCE=sanity`,
 `QUICKSILVER_ENTITY_STORE=sanity`, `QUICKSILVER_DECISION_SOURCE=sanity`,
-`QUICKSILVER_OPERATOR_SOURCE=sanity` or `QUICKSILVER_OPERATOR_STORE=sanity`) fails
-closed before the store opens.
+`QUICKSILVER_OPERATOR_SOURCE=sanity`, `QUICKSILVER_OPERATOR_STORE=sanity`, or a
+legacy shadow, seed, content, CMS or Studio source/store selector) fails closed
+before the store opens.
 
 ## Implemented: decision writes
 
@@ -422,9 +423,10 @@ and the owner sign-off that changes the default backend. Seeding, demo/history r
 demo decision seeding now come from the CMS module (`apps/studio/seed/native.ts`,
 `apps/studio/lib/native-demo-reset.ts`, `apps/web/lib/native-plan.ts`,
 `quicksilver/cms/catalog-sections.ts`), so no seed or reset script imports a
-Sanity client, and a legacy Sanity selection is refused. Sanity remains only
-for optional Studio schema deployment and Context MCP content reads, clearly
-separate from runtime storage.
+Sanity client, GROQ query or injected store client, and every legacy Sanity
+source or store selection is refused before writing anything. Sanity remains
+only for optional Studio schema deployment and Context MCP content reads,
+clearly separate from runtime storage.
 
 ## Implemented First Increment: SMTP
 

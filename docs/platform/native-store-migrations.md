@@ -119,7 +119,10 @@ migration rule is the one `native-seed.test.ts` holds:
 - `npm run seed:processes` follows the same rule for workflows only;
 - another tenant receives its own copy and the first tenant's files do not
   change;
-- a seed root that cannot be opened as a store fails closed.
+- a seed root that cannot be opened as a store fails closed;
+- every legacy Sanity source or store selector (seed, content, CMS, Studio,
+  shadow, decision, entity, operator or read) refuses before any file is
+  written.
 
 `npm run smoke` reads that store back and checks the corpus: record counts, the
 `policy-ops-17` / `policy-emergency-4` conflict pair, the entities
@@ -143,11 +146,18 @@ tiebreak. Another tenant reads nothing, and a cross-tenant id refuses with
 
 The store root is `QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, else the operator root,
 else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No shadow module
-imports the Sanity client; `native-shadow.ts` refuses a Sanity-selected source
-with `sanity-shadow-not-native`, and `native-shadow.test.ts` checks the web
-client, the two routes, the page, the host store and the host server for a
-Sanity import, `client.fetch` or `*[_type`, and asserts the boundary ledger
-names no shadow file.
+imports the Sanity client; `native-shadow.ts` refuses a legacy Sanity-selected
+source or store with `sanity-shadow-not-native`, and `createHostShadowStore`
+refuses the same selections before opening storage. `native-shadow.test.ts`
+checks the web client, the two routes, the page, the host store and the host
+server for a Sanity import, `client.fetch` or `*[_type`, and asserts the
+boundary ledger names no shadow file.
+
+The web OIDC session, agent catalog and workflow publication stores are
+also native JSONL records: none carries a GROQ query or an injected Sanity-style
+client, and all fail closed on a legacy Sanity selection. Seeding, demo reset,
+smoke and process seed scripts refuse every legacy selector through the same
+shared guard before writing or deleting anything.
 
 ## Host domain
 

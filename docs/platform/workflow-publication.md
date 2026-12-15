@@ -23,35 +23,36 @@ bodies cannot select an actor or tenant.
 | `POST /api/workflows/publish` | `workflow:publish` | Activates the reviewed version and archives the former active version |
 | `POST /api/workflows/rollback` | `workflow:publish` | Reactivates a previously reviewed, archived version |
 
-The Sanity documents contain the graph, its canonical digest, lifecycle and
+The native records contain the graph, its canonical digest, lifecycle and
 actor metadata. Reviewer rationale is mandatory and appears in the audit
 history. The version diff compares node and edge changes and flags changes to
 impact, side-effect, evaluation, and supervisor-approval settings without
-returning configuration values. A per-workflow head document uses revision-conditional
-transactions to serialize releases, so two concurrent publishes cannot leave
-two versions active. Audit records are separate append-only documents. Reads
-recompute and verify every graph digest before returning a version.
+returning configuration values. A per-workflow head record uses revision checks
+to serialize releases, so two concurrent publishes cannot leave two versions
+active. Audit records are separate append-only records. Reads recompute and
+verify every graph digest before returning a version.
 
 The single-tenant host has its own file-backed publication store today. On
 restart it validates graph shape, version/digest bindings, audit references,
 and the one-active-version invariant; inconsistent snapshots stop startup.
 This detects accidental or partial snapshot corruption, but is not a signed or
 tamper-evident audit chain. Host publication state is not yet shared with the
-web app's Sanity-backed publication store.
+web app's native JSONL publication store.
 
 ## Storage and limits
 
-All reads and writes use the existing server-only Sanity client. The helper
-rejects the public challenge project ID and uses the configured dedicated
-Nuera Quicksilver project and tenant (`QUICKSILVER_TENANT_ID`, defaulting to
-`default`). No Sanity project, token, or dataset configuration is changed by
-this feature.
+All reads and writes use the native tenant JSONL store named by
+`QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH`, else the native data directory,
+with the tenant from `QUICKSILVER_TENANT_ID` (defaulting to `default`). Lists
+fetch one extra row to report truncation only when a cap actually cut rows.
+No web publication module imports a Sanity client, carries a GROQ query, or
+accepts an injected store client; legacy Sanity selections fail closed before
+opening the store.
 
-The new publication head, audit, and execution schemas, plus publication and
-review-note fields on `automationWorkflow`, are included in the Studio schema. Deploy those
-schemas to the dedicated project before using Sanity Studio to inspect or
-operate on publication records. The API itself still applies NQC RBAC and
-separation-of-duties checks.
+The optional Studio schema still describes publication and review-note fields
+for tooling, but runtime publication records live in the native store and need
+no Studio deployment. The API applies NQC RBAC and separation-of-duties checks
+on every write.
 
 Publication establishes durable version history and an active-version pointer.
 The live workflow runner accepts either an editable graph (development path) or
