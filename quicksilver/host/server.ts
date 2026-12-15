@@ -702,9 +702,17 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
 
       const records = await repository.list(scope, 'decision')
       const counts = Object.fromEntries(DECISION_LIST_STATUSES.map((status) => [status, 0])) as Record<DecisionListStatus, number>
+      const decisionCounts = { total: records.length, awaitingApproval: 0, approved: 0, executed: 0, blocked: 0, failed: 0 }
       for (const record of records) {
         const status = decisionStatusOf(record)
         if (status in counts) counts[status as DecisionListStatus] += 1
+        if (status === 'awaiting-approval' || status === 'proposed' || status === 'rollback-proposed') decisionCounts.awaitingApproval += 1
+        if (status === 'approved') decisionCounts.approved += 1
+        if (status === 'executed' || status === 'rolled-back') decisionCounts.executed += 1
+        const authorization = isPlainObject(record.fields.authorization) ? record.fields.authorization : undefined
+        const safetyDecision = authorization !== undefined && typeof authorization.recommendation === 'string' ? authorization.recommendation.trim() : null
+        if (status === 'rejected' || safetyDecision === 'BLOCK') decisionCounts.blocked += 1
+        if (status === 'failed') decisionCounts.failed += 1
       }
       const matching = statuses.length === 0 ? records : records.filter((record) => statuses.includes(decisionStatusOf(record)))
       const ordered = [...matching].sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id))
@@ -713,6 +721,7 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
         observedAt: repository.now().toISOString(),
         hasMore: window.length > limit,
         counts,
+        decisionCounts,
         decisions: window.slice(0, limit),
       })
     }

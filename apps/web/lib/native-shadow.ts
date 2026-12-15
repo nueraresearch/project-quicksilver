@@ -7,6 +7,7 @@
  * Sanity is refused because this surface is the native replacement, not a
  * second editor over the legacy log.
  */
+import { legacySanitySelection } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
 import { createHostShadowStore, type HostShadowRecord } from '@quicksilver/strapi-plugin-quicksilver/host/shadow-store.ts'
 import { QuicksilverRefusal } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
 import { nativeGet, nativeHostFor, NativeHostError, nativePost, readSource, type NativeCaller } from './native-host.ts'
@@ -48,6 +49,14 @@ function localStore(env: Env) {
 }
 
 function hostSettings(caller: NativeCaller, env: Env) {
+  const retired = legacySanitySelection(env)
+  if (retired !== null) {
+    throw new ShadowAdminRefusal(
+      503,
+      'sanity-shadow-not-native',
+      `The native host shadow store is not available while ${retired}=sanity is selected.`,
+    )
+  }
   const source = readSource(env)
   if (source.kind === 'native') return nativeHostFor(source, caller)
   if (source.kind === 'sanity') {

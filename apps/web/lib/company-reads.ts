@@ -6,6 +6,8 @@
  * `readRefusal`. A half-configured or unreachable native host is a refusal, not
  * a reason to quietly read Sanity or to fall back to a shared token.
  */
+import { legacySanitySelection } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
+
 import type { CompanyModelReads, ReadSourceName } from './company-model.ts'
 import { NativeHostError, nativeHostFor, readSource, type NativeCaller } from './native-host.ts'
 import { nativeCompanyReads } from './native-company-reads.ts'
@@ -24,6 +26,22 @@ export function companyModelReads(
   caller: NativeCaller,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ReadsResult {
+  // The Sanity company-model adapter is retired. Naming Sanity in any legacy
+  // source selector refuses rather than falling back to another store; the
+  // native store is the only source for the decision list and entity directory.
+  const retired = legacySanitySelection(env)
+  if (retired !== null) {
+    return {
+      ok: false,
+      status: 503,
+      body: {
+        error: retired === 'QUICKSILVER_READ_SOURCE'
+          ? 'The Sanity company-model read adapter has been retired; the decision list and entity directory are served by the native store.'
+          : `${retired}=sanity is retired; the decision list and entity directory are served by the native store.`,
+        code: 'sanity-read-retired',
+      },
+    }
+  }
   const source = readSource(env)
   if (source.kind === 'invalid') {
     return { ok: false, status: 503, body: { error: source.error, code: 'misconfigured' } }
@@ -34,9 +52,6 @@ export function companyModelReads(
   if (source.kind === 'native-local') {
     return { ok: true, reads: nativeLocalCompanyReads(caller, env) }
   }
-  // The Sanity company-model adapter is retired. Naming Sanity refuses rather
-  // than falling back to a store the decision list and entity directory no
-  // longer read; the native store is the only source for both.
   return {
     ok: false,
     status: 503,

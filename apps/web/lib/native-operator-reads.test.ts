@@ -23,7 +23,8 @@ import { FileStore as CmsFileStore } from '@quicksilver/strapi-plugin-quicksilve
 import { createRepositories } from '@quicksilver/strapi-plugin-quicksilver/cms/repositories.ts'
 import { FileStore as OntologyFileStore, TenantRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
 
-import { nativeLocalCompanyReads } from './native-decision-store.ts'
+import { nativeLocalCompanyReads, openNativeDecisionDomain } from './native-decision-store.ts'
+import { openNativeOperatorStore } from './native-operator-store.ts'
 import { nativeOperatorReads, operatorReads, operatorRefusal } from './operator-reads.ts'
 
 const roots: string[] = []
@@ -49,6 +50,9 @@ function envFor(dir: string, overrides: Record<string, string | undefined> = {})
     QUICKSILVER_NATIVE_OPERATOR_STORE_DIR: undefined,
     QUICKSILVER_TENANT_ID: TENANT,
     QUICKSILVER_READ_SOURCE: undefined,
+    QUICKSILVER_DECISION_SOURCE: undefined,
+    QUICKSILVER_OPERATOR_SOURCE: undefined,
+    QUICKSILVER_OPERATOR_STORE: undefined,
     QS_SANITY_MOCK: undefined,
     ...overrides,
   }
@@ -345,19 +349,84 @@ test('a missing principal and a named Sanity source refuse', async () => {
     /authenticated principal/i,
   )
 
-  const configured = operatorReads(
-    { principalId: 'entity-operator', principalKind: 'human' },
-    envFor(dir, { QUICKSILVER_READ_SOURCE: 'sanity' }),
-  )
-  assert.equal(configured.ok, false)
-  if (!configured.ok) {
-    assert.equal(configured.status, 503)
-    assert.equal(configured.body.code, 'sanity-read-retired')
+  for (const selector of ['QUICKSILVER_READ_SOURCE', 'QUICKSILVER_DECISION_SOURCE', 'QUICKSILVER_OPERATOR_SOURCE', 'QUICKSILVER_OPERATOR_STORE']) {
+    const configured = operatorReads(
+      { principalId: 'entity-operator', principalKind: 'human' },
+      envFor(dir, { [selector]: 'sanity' }),
+    )
+    assert.equal(configured.ok, false, selector)
+    if (!configured.ok) {
+      assert.equal(configured.status, 503, selector)
+      assert.equal(configured.body.code, 'sanity-read-retired', selector)
+      assert.match(configured.body.error, /sanity is retired|adapter has been retired/i, selector)
+    }
   }
 
   const native = operatorReads({ principalId: 'entity-operator', principalKind: 'human' }, envFor(dir))
   assert.equal(native.ok, true)
   if (native.ok) assert.equal(native.reads.source, 'native')
+})
+
+test('legacy Sanity selectors fail closed on the direct decision and operator stores', () => {
+  const dir = root()
+  for (const selector of ['QUICKSILVER_READ_SOURCE', 'QUICKSILVER_DECISION_SOURCE', 'QUICKSILVER_OPERATOR_SOURCE', 'QUICKSILVER_OPERATOR_STORE']) {
+    const env = envFor(dir, { [selector]: 'sanity' })
+    assert.throws(
+      () => openNativeOperatorStore({ principalId: 'entity-operator', principalKind: 'human' }, env),
+      /sanity is retired/,
+      `${selector} closes the operator store`,
+    )
+    assert.throws(
+      () => openNativeDecisionDomain({ principalId: 'entity-operator', principalKind: 'human' }, env),
+      /sanity is retired/,
+      `${selector} closes the decision store`,
+    )
+  }
+})
+
+test('dashboard totals, recent rows, metrics, experiments and attention keep their limits and ordering as native data grows', async () => {
+  const dir = root()
+  const { repositories } = cms(dir)
+  const actor = { actorId: 'entity-operator' }
+
+  let tick = 0
+  const seed = new TenantRepository(new OntologyFileStore(dir), { now: () => new Date(NOW + tick++ * 1_000) })
+  const scope = { tenantId: TENANT, principalId: 'entity-operator' }
+  for (let index = 0; index < 65; index++) {
+    const id = String(index).padStart(2, '0')
+    await seed.put(scope, {
+      id: `decision-${id}`,
+      type: 'decision',
+      fields: { title: `Decision ${id}`, selectedAction: `act ${id}`, status: 'proposed', riskLevel: 2, requiredApproval: true },
+    })
+  }
+  for (let index = 0; index < 12; index++) {
+    const id = String(index).padStart(2, '0')
+    await repositories.MetricRepository.create(
+      TENANT,
+      { name: `Metric ${id}`, value: index, unit: 'count', updatedAt: new Date(NOW + index * 60_000).toISOString() },
+      { ...actor, id: `metric-${id}` },
+    )
+    await repositories.ExperimentRepository.create(
+      TENANT,
+      { experimentId: `exp-${id}`, hypothesis: `Hypothesis ${id}`, status: 'running', startedAt: new Date(NOW + index * 60_000).toISOString() },
+      { ...actor, id: `experiment-${id}` },
+    )
+  }
+
+  const reads = nativeOperatorReads({ principalId: 'entity-operator', principalKind: 'human' }, envFor(dir))
+  const [overview, attention, queue] = await Promise.all([reads.overview(), reads.attention(), reads.queue(NOW)])
+
+  assert.equal(overview.decisionCounts.total, 65, 'decision counts cover every decision, not only the recent page')
+  assert.equal(overview.decisionCounts.awaitingApproval, 65)
+  assert.deepEqual(overview.recentDecisions.map((decision) => decision.id), Array.from({ length: 8 }, (_, index) => `decision-${String(64 - index).padStart(2, '0')}`))
+  assert.deepEqual(overview.metrics.map((metric) => metric.id), Array.from({ length: 8 }, (_, index) => `metric-${String(11 - index).padStart(2, '0')}`))
+  assert.deepEqual(overview.experiments.map((experiment) => experiment.id), Array.from({ length: 8 }, (_, index) => `exp-${String(11 - index).padStart(2, '0')}`))
+  assert.equal(attention.decisions.length, 60, 'attention keeps the host path 60-decision window')
+  assert.equal(attention.decisions[0]?.id, 'decision-64')
+  assert.equal(attention.decisions.at(-1)?.id, 'decision-05')
+  assert.equal(queue.buckets.needsDecision.length, 50, 'the queue keeps its 50-decision window')
+  assert.equal(queue.buckets.needsDecision[0]?.id, 'decision-64')
 })
 
 test('every operator surface reads the native store, and the routes never reach Sanity', async () => {

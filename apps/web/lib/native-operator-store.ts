@@ -4,12 +4,12 @@
  * Commitments, scheduled items, reviews, metrics and experiments live in the
  * C1 store catalog (`quicksilver/cms`), the same tenant-scoped repositories the
  * C1 acceptance suite exercises. Decisions and entities stay in the ontology
- * repository the native decision domain owns, so an operator read never has to
- * ask Sanity for a decision.
+ * repository the native decision domain owns, so an operator read stays in
+ * native storage end to end.
  *
  * The store is opened per request, never handed to a client, and tenant
- * identity comes from the call, never from a record or a request body. Sanity
- * is not a fallback: the seam in `operator-reads.ts` chooses exactly one source.
+ * identity comes from the call, never from a record or a request body. A
+ * legacy Sanity selection fails closed before the store opens.
  */
 import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,6 +18,7 @@ import { join } from 'node:path'
 import type { ReviewData, ScheduledItem, ScheduledItemKind, ScheduledItemStatus } from '@quicksilver/operator'
 import { FileStore } from '@quicksilver/strapi-plugin-quicksilver/cms/file-store.ts'
 import { createRepositories, type RepositoryMap } from '@quicksilver/strapi-plugin-quicksilver/cms/repositories.ts'
+import { assertNativeEntitySelection } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
 import { refuse } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
 
 import type { DecisionInput } from './attention.ts'
@@ -62,6 +63,7 @@ export function openNativeOperatorStore(
   caller: NativeCaller,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): NativeOperatorStore {
+  assertNativeEntitySelection(env)
   if (typeof caller?.principalId !== 'string' || caller.principalId.trim() === '') {
     refuse('unauthorized', 'An authenticated principal is required for the native operator store.')
   }
@@ -308,12 +310,13 @@ export async function listNativeAttentionDecisions(
 ): Promise<{ decisions: DecisionInput[]; fingerprints: Record<string, string> }> {
   const domain = openNativeDecisionDomain(caller, env)
   const records = (await domain.repository.list(domain.scope, 'decision'))
+    .filter((record) => ATTENTION_STATUSES.includes(text(record.fields.status) ?? 'proposed'))
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id))
+    .slice(0, 60)
   const decisions: DecisionInput[] = []
   const fingerprints: Record<string, string> = {}
   for (const record of records) {
     const status = text(record.fields.status) ?? 'proposed'
-    if (!ATTENTION_STATUSES.includes(status)) continue
     const policySnapshotVersion = text(record.fields.policySnapshotVersion)
     const pending = status === 'awaiting-approval' || status === 'proposed'
     const stale = pending && (policySnapshotVersion === null || (await nativePolicyChanged(domain, record)))
@@ -424,12 +427,18 @@ export async function listNativeMetrics(
     .sort((left, right) => (right.updatedAt ?? '').localeCompare(left.updatedAt ?? '') || left.id.localeCompare(right.id))
 }
 
+function experimentStartedAt(row: Row): string {
+  return firstText(row, 'startedAt', 'started_at', 'createdAt', 'created_at') ?? ''
+}
+
 export async function listNativeExperiments(
   caller: NativeCaller,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<ExperimentSnapshot[]> {
   const opened = openNativeOperatorStore(caller, env)
-  return (await rows(opened, 'ExperimentRepository')).map(toExperiment)
+  return (await rows(opened, 'ExperimentRepository'))
+    .sort((left, right) => experimentStartedAt(right).localeCompare(experimentStartedAt(left)) || String(left.id).localeCompare(String(right.id)))
+    .map(toExperiment)
 }
 
 /** The dashboard's decision totals, computed from every native decision. */

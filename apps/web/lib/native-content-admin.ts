@@ -8,6 +8,7 @@
  * Every call derives the tenant and actor from the authenticated caller. No
  * request body, query parameter or record supplies either one.
  */
+import { legacySanitySelection } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
 import { createHostContentStore, type ContentAdminPage, type ContentStoreDescription } from '@quicksilver/strapi-plugin-quicksilver/host/content-store.ts'
 import { QuicksilverRefusal } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
 import type { ContentSection } from '@quicksilver/strapi-plugin-quicksilver/cms/catalog-sections.ts'
@@ -56,6 +57,14 @@ function localStore(env: Env) {
 }
 
 function hostSettings(caller: NativeCaller, env: Env) {
+  const retired = legacySanitySelection(env)
+  if (retired !== null) {
+    throw new ContentAdminRefusal(
+      503,
+      'sanity-admin-not-native',
+      `The native content administration surface is not available while ${retired}=sanity is selected.`,
+    )
+  }
   const source = readSource(env)
   if (source.kind === 'native') return nativeHostFor(source, caller)
   if (source.kind === 'sanity') {

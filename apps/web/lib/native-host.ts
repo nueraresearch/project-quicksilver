@@ -5,9 +5,9 @@
  * Read paths choose exactly one source. The native store is the default: with
  * no host configured the console opens the same tenant repository the host
  * serves, in process. When the native host is configured the console reads it
- * over HTTP and never falls back to Sanity: a half-configured or unreachable
- * host is an error the page shows, not a reason to quietly read a different
- * dataset. Sanity is used only when it is named explicitly.
+ * over HTTP and never falls back to another source: a half-configured or
+ * unreachable host is an error the page shows, not a reason to quietly read a
+ * different dataset. Naming a legacy Sanity source is a refusal.
  *
  * Every host request carries a short-lived assertion for the person the console
  * already authenticated, never one shared service token. That is what makes
@@ -69,7 +69,7 @@ export function readSource(env: Readonly<Record<string, string | undefined>> = p
 
   // Sanity is never a fallback, and the retired company-model adapter is no
   // longer selected by the mock harness: only naming it selects it, and the
-  // read seam then refuses. QS_SANITY_MOCK still stubs other Sanity clients.
+  // read seam then refuses. QS_SANITY_MOCK still stubs other legacy clients.
   if (env.QUICKSILVER_READ_SOURCE?.trim().toLowerCase() === 'sanity') {
     return { kind: 'sanity' }
   }
@@ -82,7 +82,7 @@ export function readSource(env: Readonly<Record<string, string | undefined>> = p
       : `${NATIVE_HOST_URL_ENV} and ${NATIVE_HOST_ASSERTION_KEY_ENV} must be set together.`
     return {
       kind: 'invalid',
-      error: `${detail} Refusing to fall back to Sanity or to a shared token while the native host is half-configured.`,
+      error: `${detail} Refusing to fall back to another source or to a shared token while the native host is half-configured.`,
     }
   }
 

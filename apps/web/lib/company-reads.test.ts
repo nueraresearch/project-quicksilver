@@ -171,8 +171,11 @@ test('the seam refuses a half-configured host and never falls back to a shared i
 })
 
 test('the retired Sanity read source is refused rather than served from a second store', () => {
-  const retired = companyModelReads({ principalId: 'entity-founder' }, { QUICKSILVER_READ_SOURCE: 'sanity' })
-  assert.equal(retired.ok, false)
-  assert.equal(retired.ok ? 0 : retired.status, 503)
-  assert.equal(retired.ok ? '' : retired.body.code, 'sanity-read-retired')
+  for (const selector of ['QUICKSILVER_READ_SOURCE', 'QUICKSILVER_DECISION_SOURCE', 'QUICKSILVER_ENTITY_SOURCE', 'QUICKSILVER_ENTITY_STORE', 'QUICKSILVER_OPERATOR_SOURCE', 'QUICKSILVER_OPERATOR_STORE']) {
+    const retired = companyModelReads({ principalId: 'entity-founder' }, { [selector]: 'sanity' })
+    assert.equal(retired.ok, false, selector)
+    assert.equal(retired.ok ? 0 : retired.status, 503, selector)
+    assert.equal(retired.ok ? '' : retired.body.code, 'sanity-read-retired', selector)
+    assert.match(retired.ok ? '' : retired.body.error, /sanity is retired|adapter has been retired/i, selector)
+  }
 })

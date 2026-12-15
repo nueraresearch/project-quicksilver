@@ -1,9 +1,10 @@
 /**
  * The operator queue's pure assembly.
  *
- * Both read sources feed the same function, so a bucket cannot mean one thing
- * on native records and another on Sanity documents. No clock is read here
- * except the one passed in, which keeps the buckets testable.
+ * The host and in-process native read paths feed the same function, so a
+ * bucket cannot mean one thing on records from one transport and another on
+ * records from the other. No clock is read here except the one passed in,
+ * which keeps the buckets testable.
  */
 
 export interface QueueDecision {

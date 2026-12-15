@@ -58,19 +58,28 @@ const LEGACY_SANITY_SELECTORS = [
   'QUICKSILVER_ENTITY_STORE',
   'QUICKSILVER_READ_SOURCE',
   'QUICKSILVER_DECISION_SOURCE',
+  'QUICKSILVER_OPERATOR_SOURCE',
+  'QUICKSILVER_OPERATOR_STORE',
 ] as const
 
+/** The first legacy Sanity selection in the environment, or null when none is set. */
+export function legacySanitySelection(env: Readonly<Record<string, string | undefined>> = process.env): string | null {
+  for (const name of LEGACY_SANITY_SELECTORS) {
+    const value = env[name]?.trim().toLowerCase()
+    if (value === 'sanity') return name
+  }
+  return null
+}
+
 /**
- * Refuse an explicit legacy Sanity selection before opening the entity store.
+ * Refuse an explicit legacy Sanity selection before opening a native store.
  * The Sanity adapters are deleted; silently reading or writing a different
  * native store than the operator selected would hide a stale deployment config.
  */
 export function assertNativeEntitySelection(env: Readonly<Record<string, string | undefined>> = process.env): void {
-  for (const name of LEGACY_SANITY_SELECTORS) {
-    const value = env[name]?.trim().toLowerCase()
-    if (value === 'sanity') {
-      throw new Error(`${name}=sanity is retired; entities are stored only in the native entity directory.`)
-    }
+  const name = legacySanitySelection(env)
+  if (name !== null) {
+    throw new Error(`${name}=sanity is retired; entities, decisions and operator reads use native storage.`)
   }
 }
 

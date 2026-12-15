@@ -162,7 +162,7 @@ test('a native create generates an id when omitted and a direct legacy Sanity se
   assert.match(created.id, /^entity-[0-9a-f-]{36}$/)
   assert.equal((await getNativeEntity(domain, created.id))?.name, 'Generated Service')
 
-  for (const name of ['QUICKSILVER_READ_SOURCE', 'QUICKSILVER_ENTITY_SOURCE', 'QUICKSILVER_ENTITY_STORE', 'QUICKSILVER_DECISION_SOURCE']) {
+  for (const name of ['QUICKSILVER_READ_SOURCE', 'QUICKSILVER_ENTITY_SOURCE', 'QUICKSILVER_ENTITY_STORE', 'QUICKSILVER_DECISION_SOURCE', 'QUICKSILVER_OPERATOR_SOURCE', 'QUICKSILVER_OPERATOR_STORE']) {
     assert.throws(
       () => openNativeEntityDomain({ principalId: ADMIN, principalKind: 'human' }, envFor(dir, { [name]: 'sanity' })),
       /sanity is retired/,

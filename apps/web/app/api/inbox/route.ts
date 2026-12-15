@@ -2,7 +2,7 @@
  * GET /api/inbox — what needs the signed-in person.
  *
  * Computed from records and from what the person may do; no model is involved. Decisions are read
- * from the data store. Workflows, agents and traces are read through those routes' own handlers
+ * from the native tenant store. Workflows, agents and traces are read through those routes' own handlers
  * with the person's credentials, so each applies its own permission: a source the person may not
  * read is reported as skipped, and one that could not be loaded as unavailable, so a list that is
  * short because something failed never looks like a list that is short because nothing is wrong.
