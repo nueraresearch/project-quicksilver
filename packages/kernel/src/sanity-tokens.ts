@@ -13,9 +13,8 @@
  *          `SANITY_AUTH_TOKEN`, with a one-time warning.
  *
  * Pure: reads only the `env` it is given and returns the choice plus the
- * warning to print; the per-app helpers (apps/web/lib/sanity-client.ts,
- * packages/host/src/sanity-client.ts, apps/studio/lib/sanity-client.ts)
- * create the clients, print each warning once and keep the legacy challenge
+ * warning to print; the host helper (packages/host/src/sanity-client.ts)
+ * creates the clients, prints each warning once and keeps the legacy challenge
  * project refused. Never returns or logs anything about the token but its
  * variable name.
  */

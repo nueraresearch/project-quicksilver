@@ -15,8 +15,6 @@
     "@quicksilver/kernel": "*",
     "@quicksilver/operator": "*",
     "@quicksilver/strapi-plugin-quicksilver": "*",
-    "@sanity/client": "^8.13.0",
-    "@sanity/image-url": "^2.1.1",
     "jose": "^6.2.13",
     "next": "^16.4.6",
     "react": "^19.3.1",

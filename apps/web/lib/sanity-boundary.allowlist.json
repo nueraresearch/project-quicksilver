@@ -1,5 +1,5 @@
 {
-  "note": "Every apps/web file that imports the Sanity client. New imports fail the boundary test; a file removed from here must also stop importing Sanity. Shrinking this list is how the migration finishes.",
+  "note": "The web package uses native stores only and has no Sanity client imports or @sanity/* dependencies. Any new Sanity package or helper import fails the boundary test; this allowlist stays empty.",
   "maxEntries": 0,
   "entries": []
 }

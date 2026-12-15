@@ -87,15 +87,16 @@ docker compose -f deploy/docker-compose.yml up -d --build
 
 ### Sanity tokens: read and write
 
-Every Sanity client in the repository is created in one helper per app or
-package (`apps/web/lib/sanity-client.ts`, `packages/host/src/sanity-client.ts`,
-`apps/studio/lib/sanity-client.ts`), and each asks for either read or write
-access (threat model A-7):
+Every remaining Sanity client is created in the host helper
+(`packages/host/src/sanity-client.ts`), which asks for either read or write
+access (threat model A-7). The web and Studio helpers are retired: `apps/web`
+has no `@sanity/*` import or dependency, and the Studio runtime has no Sanity
+client.
 
 | Access | Variable | Sanity role | Used by |
 |---|---|---|---|
-| read | `SANITY_READ_TOKEN` | Viewer | The web decision log page and the host's Sanity stores; `npm run smoke` now reads the native store and needs no token |
-| write | `SANITY_WRITE_TOKEN` | Editor | `/api/plan`, the decision routes, evaluation records (web and host), the host's Sanity stores; `npm run seed`, `seed:processes` and `reset:history` are native and need no token |
+| read | `SANITY_READ_TOKEN` | Viewer | The host's Sanity stores; `npm run smoke` reads the native store and needs no token |
+| write | `SANITY_WRITE_TOKEN` | Editor | Evaluation records and the host's Sanity stores; `npm run seed`, `seed:processes` and `reset:history` are native and need no token |
 
 Both split tokens are created and in use (founder confirmation, 2026-10-09).
 `SANITY_AUTH_TOKEN` is no longer declared in `deploy/render.yaml` or

@@ -342,12 +342,11 @@ together, because there is no overlap window yet.
 
 Reads go through one seam (`apps/web/lib/company-reads.ts`) backed only by the
 native store (`apps/web/lib/company-reads.test.ts`). The routes do not branch on
-the source. `apps/web/lib/sanity-boundary.test.ts` compares every Sanity
-import in `apps/web` against `sanity-boundary.allowlist.json`: a new import
-fails CI, and a file that stops importing Sanity must be removed from the list,
-so the allowlist can only shrink and doubles as the cutover ledger. It stands at
-0 entries: the agent catalog, workflow publication and authorization audit stores
-were the last three retired.
+the source. `apps/web/lib/sanity-boundary.test.ts` fails on any `@sanity/*`
+import or dependency in `apps/web`, and on any import of the retired local
+`sanity-client` helper. The `sanity-boundary.allowlist.json` ledger stays at 0
+entries: the agent catalog, workflow publication and authorization audit stores
+were the last three retired, and the shared client helper is gone.
 
 Each console request proves **the signed-in person**, not a shared service
 identity. The console mints a short-lived HMAC assertion for the principal

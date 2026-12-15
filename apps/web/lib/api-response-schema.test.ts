@@ -7,9 +7,7 @@ import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import Ajv2020, { type ValidateFunction } from 'ajv/dist/2020.js'
-import { workflowDigest, type WorkflowGraph } from '@quicksilver/kernel'
-import { setSanitySeedDocuments } from './sanity-client.ts'
-import { agentDefinitionDigest } from './agent-catalog-contract.ts'
+import type { WorkflowGraph } from '@quicksilver/kernel'
 import { digestToken } from '../../../packages/kernel/src/identity/tokens.ts'
 import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
 import { createHostContentStore } from '../../../quicksilver/host/content-store.ts'
@@ -352,103 +350,6 @@ const VALID_WORKFLOW_GRAPH: WorkflowGraph = {
   ],
 }
 
-/**
- * A published workflow, so the publication routes have something to act on.
- *
- * The digest is computed by the kernel's own `workflowDigest`, never
- * hand-written: `workflow-publication-store` re-derives it on every read and
- * raises a 409 integrity fault on mismatch, so a plausible-looking fixture
- * would prove nothing. Same reasoning as the valid graph above.
- */
-/**
- * The exact object `workflow-publication-store` rebuilds from a stored document
- * before it digests it. The digest covers `version`, so each seeded version
- * needs its own — sharing one across versions is what makes the whole
- * publication list fail with a 409 integrity fault.
- */
-function seededGraph(version: number): WorkflowGraph {
-  return {
-    schemaVersion: 1 as const,
-    id: 'daily-brief',
-    version,
-    entryNodeId: VALID_WORKFLOW_GRAPH.entryNodeId,
-    nodes: VALID_WORKFLOW_GRAPH.nodes,
-    edges: VALID_WORKFLOW_GRAPH.edges,
-  }
-}
-
-const SEEDED_WORKFLOW = {
-  _type: 'automationWorkflow',
-  _id: 'workflows.automationWorkflow.daily-brief-v1',
-  _rev: 'seed-revision-1',
-  tenantId: 'acme',
-  name: 'Daily brief',
-  graphId: 'daily-brief',
-  schemaVersion: 1,
-  version: 1,
-  lifecycle: 'active',
-  entryNodeId: VALID_WORKFLOW_GRAPH.entryNodeId,
-  nodes: VALID_WORKFLOW_GRAPH.nodes,
-  edges: VALID_WORKFLOW_GRAPH.edges,
-  graphDigest: '',
-  authoredBy: 'entity-owner',
-  createdAt: '2026-01-01T00:00:00.000Z',
-  reviewedBy: 'entity-owner',
-  reviewedAt: '2026-01-02T00:00:00.000Z',
-  publishedAt: '2026-01-03T00:00:00.000Z',
-}
-
-/** A second draft, so version listing and diff have two points to compare. */
-const SEEDED_WORKFLOW_DRAFT = {
-  ...SEEDED_WORKFLOW,
-  _id: 'workflows.automationWorkflow.daily-brief-v2',
-  _rev: 'seed-revision-2',
-  version: 2,
-  lifecycle: 'draft',
-  reviewedBy: undefined,
-  reviewedAt: undefined,
-  publishedAt: undefined,
-}
-
-/** A version in review, authored by someone else so entity-owner can review or publish it. */
-const SEEDED_WORKFLOW_REVIEW = {
-  ...SEEDED_WORKFLOW,
-  _id: 'workflows.automationWorkflow.daily-brief-v3',
-  _rev: 'seed-revision-3',
-  version: 3,
-  lifecycle: 'review',
-  authoredBy: 'author-alice',
-  reviewedBy: 'reviewer-bob',
-  reviewedAt: '2026-01-02T00:00:00.000Z',
-  publishedAt: undefined,
-}
-
-/** A version in review without reviewedBy, so entity-owner can review it. */
-const SEEDED_WORKFLOW_UNREVIEWED = {
-  ...SEEDED_WORKFLOW,
-  _id: 'workflows.automationWorkflow.daily-brief-v5',
-  _rev: 'seed-revision-5',
-  version: 5,
-  lifecycle: 'review',
-  authoredBy: 'author-alice',
-  reviewedBy: undefined,
-  reviewedAt: undefined,
-  publishedAt: undefined,
-}
-
-/** A version in archived state, so rollback can target it. */
-const SEEDED_WORKFLOW_ARCHIVED = {
-  ...SEEDED_WORKFLOW,
-  _id: 'workflows.automationWorkflow.daily-brief-v4',
-  _rev: 'seed-revision-4',
-  version: 4,
-  lifecycle: 'archived',
-  authoredBy: 'author-alice',
-  reviewedBy: 'reviewer-bob',
-  reviewedAt: '2026-01-02T00:00:00.000Z',
-  publishedAt: '2026-01-03T00:00:00.000Z',
-}
-
 const CUSTOM_AGENT_MANIFEST = {
   id: 'nuera-quicksilver:custom-worker',
   version: 1,
@@ -457,147 +358,6 @@ const CUSTOM_AGENT_MANIFEST = {
   maximumImpact: 'low' as const,
   requiresEvaluation: true,
 }
-
-setSanitySeedDocuments([
-  { ...SEEDED_WORKFLOW, graphDigest: workflowDigest(seededGraph(1)) },
-  { ...SEEDED_WORKFLOW_DRAFT, graphDigest: workflowDigest(seededGraph(2)) },
-  { ...SEEDED_WORKFLOW_REVIEW, graphDigest: workflowDigest(seededGraph(3)) },
-  { ...SEEDED_WORKFLOW_ARCHIVED, graphDigest: workflowDigest(seededGraph(4)) },
-  { ...SEEDED_WORKFLOW_UNREVIEWED, graphDigest: workflowDigest(seededGraph(5)) },
-  { _type: 'workflowPublicationHead', _id: 'heads.daily-brief', _rev: 'seed-revision-h', tenantId: 'acme', graphId: 'daily-brief', activeVersion: 1 },
-  {
-    _type: 'decision',
-    _id: 'test-id',
-    _rev: 'seed-revision-d1',
-    tenantId: 'acme',
-    question: 'Test decision for schema verification',
-    selectedAction: 'act',
-    status: 'proposed',
-    riskLevel: 1,
-    requiredApproval: true,
-    policyIds: [],
-    createdAt: '2026-01-01T00:00:00.000Z',
-  },
-  {
-    _type: 'entity',
-    _id: 'entity-owner',
-    _rev: 'seed-revision-e1',
-    tenantId: 'acme',
-    name: 'Test Owner',
-    entityType: 'human',
-  },
-  {
-    _type: 'agentDefinition',
-    _id: 'agent-def-1',
-    _rev: 'seed-revision-a1',
-    tenantId: 'acme',
-    agentId: 'nuera-quicksilver:custom-worker',
-    displayName: 'Custom Worker Agent',
-    description: 'A custom worker agent defined for testing.',
-    version: 1,
-    lifecycle: 'draft',
-    manifest: CUSTOM_AGENT_MANIFEST,
-    definitionDigest: agentDefinitionDigest({
-      displayName: 'Custom Worker Agent',
-      description: 'A custom worker agent defined for testing.',
-      manifest: CUSTOM_AGENT_MANIFEST,
-    }),
-    authoredBy: 'entity-owner',
-    createdAt: '2026-01-01T00:00:00.000Z',
-  },
-  {
-    _type: 'agentDefinition',
-    _id: 'agent-def-2',
-    _rev: 'seed-revision-a2',
-    tenantId: 'acme',
-    agentId: 'nuera-quicksilver:custom-worker',
-    displayName: 'Custom Worker Agent',
-    description: 'A custom worker agent defined for testing.',
-    version: 2,
-    lifecycle: 'review',
-    manifest: { ...CUSTOM_AGENT_MANIFEST, version: 2 },
-    definitionDigest: agentDefinitionDigest({
-      displayName: 'Custom Worker Agent',
-      description: 'A custom worker agent defined for testing.',
-      manifest: { ...CUSTOM_AGENT_MANIFEST, version: 2 },
-    }),
-    authoredBy: 'author-alice',
-    createdAt: '2026-01-01T00:00:00.000Z',
-  },
-  {
-    _type: 'agentDefinition',
-    _id: 'agent-def-3',
-    _rev: 'seed-revision-a3',
-    tenantId: 'acme',
-    agentId: 'nuera-quicksilver:custom-worker',
-    displayName: 'Custom Worker Agent',
-    description: 'A custom worker agent defined for testing.',
-    version: 3,
-    lifecycle: 'review',
-    manifest: { ...CUSTOM_AGENT_MANIFEST, version: 3 },
-    definitionDigest: agentDefinitionDigest({
-      displayName: 'Custom Worker Agent',
-      description: 'A custom worker agent defined for testing.',
-      manifest: { ...CUSTOM_AGENT_MANIFEST, version: 3 },
-    }),
-    authoredBy: 'author-alice',
-    reviewedBy: 'reviewer-bob',
-    reviewedAt: '2026-01-02T00:00:00.000Z',
-    createdAt: '2026-01-01T00:00:00.000Z',
-  },
-  {
-    _type: 'agentDefinition',
-    _id: 'agent-def-4',
-    _rev: 'seed-revision-a4',
-    tenantId: 'acme',
-    agentId: 'nuera-quicksilver:custom-worker',
-    displayName: 'Custom Worker Agent',
-    description: 'A custom worker agent defined for testing.',
-    version: 4,
-    lifecycle: 'archived',
-    manifest: { ...CUSTOM_AGENT_MANIFEST, version: 4 },
-    definitionDigest: agentDefinitionDigest({
-      displayName: 'Custom Worker Agent',
-      description: 'A custom worker agent defined for testing.',
-      manifest: { ...CUSTOM_AGENT_MANIFEST, version: 4 },
-    }),
-    authoredBy: 'author-alice',
-    reviewedBy: 'reviewer-bob',
-    reviewedAt: '2026-01-02T00:00:00.000Z',
-    publishedAt: '2026-01-03T00:00:00.000Z',
-    createdAt: '2026-01-01T00:00:00.000Z',
-  },
-  {
-    _type: 'agentDefinition',
-    _id: 'agent-def-5',
-    _rev: 'seed-revision-a5',
-    tenantId: 'acme',
-    agentId: 'nuera-quicksilver:custom-worker',
-    displayName: 'Custom Worker Agent',
-    description: 'A custom worker agent defined for testing.',
-    version: 5,
-    lifecycle: 'active',
-    manifest: { ...CUSTOM_AGENT_MANIFEST, version: 5 },
-    definitionDigest: agentDefinitionDigest({
-      displayName: 'Custom Worker Agent',
-      description: 'A custom worker agent defined for testing.',
-      manifest: { ...CUSTOM_AGENT_MANIFEST, version: 5 },
-    }),
-    authoredBy: 'author-alice',
-    reviewedBy: 'reviewer-bob',
-    reviewedAt: '2026-01-02T00:00:00.000Z',
-    publishedAt: '2026-01-04T00:00:00.000Z',
-    createdAt: '2026-01-01T00:00:00.000Z',
-  },
-  {
-    _type: 'agentPublicationHead',
-    _id: 'agent-heads.custom-worker',
-    _rev: 'seed-revision-ah',
-    tenantId: 'acme',
-    agentId: 'nuera-quicksilver:custom-worker',
-    activeVersion: 5,
-  },
-])
 
 const REQUEST_FIXTURES: Record<string, { query?: Record<string, string>; body?: unknown; params?: Record<string, string> }> = {
   // workflowId: 1-128 chars, /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/
@@ -699,9 +459,8 @@ test('P-118: a successful API response validates against its declared response s
   process.env.QUICKSILVER_TENANT_ID = 'acme'
   delete process.env.QUICKSILVER_OIDC_ONLY
 
-  // The company-model read seam is native-only: the mock no longer selects the
-  // retired Sanity adapter, so the fixture seeds the local native store the
-  // decision list, detail and audit routes now read.
+  // The company-model read seam is native-only, so the fixture seeds the local
+  // native store the decision list, detail and audit routes read.
   const nativeDir = mkdtempSync(join(tmpdir(), 'qs-schema-native-'))
   process.env.QUICKSILVER_NATIVE_DATA_DIR = nativeDir
   // Native reads make the route guard append its authorization audit locally;
