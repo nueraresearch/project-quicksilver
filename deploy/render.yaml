@@ -72,12 +72,6 @@ services:
         sync: false
       - key: SANITY_CONTEXT_TOKEN
         sync: false
-      - key: NEXT_PUBLIC_SANITY_PROJECT_ID
-        sync: false
-      # Editor token for the host's Sanity writes (threat model A-7). The paired
-      # Viewer token is used by the web app's read paths, not by this service.
-      - key: SANITY_WRITE_TOKEN
-        sync: false
       - key: AZURE_API_KEY
         sync: false
       - key: AZURE_RESOURCE_NAME
