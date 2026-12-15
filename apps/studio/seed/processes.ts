@@ -16,6 +16,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { assertNativeEntitySelection } from '../../../quicksilver/engine/entityDirectory.ts'
 import { seedProcessesNatively } from './native.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -42,6 +43,7 @@ for (const envPath of findEnvFiles(__dirname)) {
 }
 
 async function main() {
+  assertNativeEntitySelection(process.env)
   const result = await seedProcessesNatively()
   console.log(`Process definitions written to tenant ${result.tenantId} at ${result.root}.`)
   console.log(`  workflows: ${result.counts.workflows}`)

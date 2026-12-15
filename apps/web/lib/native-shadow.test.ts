@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { createNativeHost } from '@quicksilver/strapi-plugin-quicksilver/host/server.ts'
+import { createHostShadowStore } from '@quicksilver/strapi-plugin-quicksilver/host/shadow-store.ts'
 import { digestToken } from '@quicksilver/strapi-plugin-quicksilver/host/config.ts'
 import {
   ShadowAdminRefusal,
@@ -83,7 +84,20 @@ test('a service caller is refused, and a Sanity-refused shadow request never fal
     )
     assert.deepEqual((await shadowOverview(caller, env)).records, [], 'the refusal wrote nothing to the native store')
     const legacySwitch = ['QUICKSILVER', 'SHADOW', 'STORE'].join('_')
-    assert.deepEqual((await shadowOverview(caller, { ...env, [legacySwitch]: 'sanity' })).records, [], 'the deleted legacy switch selects no fallback')
+    await assert.rejects(
+      () => shadowOverview(caller, { ...env, [legacySwitch]: 'sanity' }),
+      (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 503 && error.code === 'sanity-shadow-not-native',
+    )
+    await assert.rejects(
+      () => shadowOverview(caller, { ...env, QUICKSILVER_SHADOW_SOURCE: 'sanity' }),
+      (error: unknown) => error instanceof ShadowAdminRefusal && error.status === 503 && error.code === 'sanity-shadow-not-native',
+    )
+    assert.throws(
+      () => createHostShadowStore(root, { env: { ...env, [legacySwitch]: 'sanity' } }),
+      /sanity is retired/,
+      'the host shadow store refuses a legacy Sanity store selection before opening storage',
+    )
+    assert.deepEqual((await shadowOverview(caller, env)).records, [], 'legacy selectors neither fall back nor write native data')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

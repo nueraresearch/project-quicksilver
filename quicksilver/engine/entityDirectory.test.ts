@@ -170,7 +170,12 @@ test('a native create generates an id when omitted, preserves explicit ids, and 
 test('a legacy Sanity entity selection fails closed before opening the store', () => {
   assert.doesNotThrow(() => assertNativeEntitySelection({}))
   assert.doesNotThrow(() => assertNativeEntitySelection({ QUICKSILVER_READ_SOURCE: 'native' }))
-  for (const name of ['QUICKSILVER_ENTITY_SOURCE', 'QUICKSILVER_ENTITY_STORE', 'QUICKSILVER_READ_SOURCE', 'QUICKSILVER_DECISION_SOURCE', 'QUICKSILVER_OPERATOR_SOURCE', 'QUICKSILVER_OPERATOR_STORE']) {
+  for (const name of [
+    'QUICKSILVER_ENTITY_SOURCE', 'QUICKSILVER_ENTITY_STORE', 'QUICKSILVER_READ_SOURCE', 'QUICKSILVER_DECISION_SOURCE',
+    'QUICKSILVER_OPERATOR_SOURCE', 'QUICKSILVER_OPERATOR_STORE', 'QUICKSILVER_SHADOW_SOURCE', 'QUICKSILVER_SHADOW_STORE',
+    'QUICKSILVER_SEED_SOURCE', 'QUICKSILVER_SEED_STORE', 'QUICKSILVER_CONTENT_SOURCE', 'QUICKSILVER_CONTENT_STORE',
+    'QUICKSILVER_CMS_SOURCE', 'QUICKSILVER_CMS_STORE', 'QUICKSILVER_STUDIO_SOURCE', 'QUICKSILVER_STUDIO_STORE',
+  ]) {
     assert.throws(() => assertNativeEntitySelection({ [name]: 'sanity' }), /sanity is retired/)
   }
 })

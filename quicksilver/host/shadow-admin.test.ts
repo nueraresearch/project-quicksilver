@@ -134,6 +134,18 @@ test('a human owns the overlay while the source record stays read-only and stale
   }
 })
 
+test('the host shadow store fails closed on any legacy Sanity store selection', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'qs-shadow-retired-'))
+  const legacySwitch = ['QUICKSILVER', 'SHADOW', 'STORE'].join('_')
+  try {
+    assert.throws(() => createHostShadowStore(root, { env: { [legacySwitch]: 'sanity' } }), /sanity is retired/)
+    assert.throws(() => createHostShadowStore(root, { env: { QUICKSILVER_SEED_SOURCE: 'sanity' } }), /sanity is retired/)
+    assert.doesNotThrow(() => createHostShadowStore(root, { env: { [legacySwitch]: 'native' } }))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('the host shadow API derives the tenant from the credential and refuses agents and stale writes', async () => {
   const host = await hostFixture()
   try {

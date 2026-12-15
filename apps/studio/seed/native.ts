@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
 import { validateProcessDefinition } from '../../../packages/kernel/src/process.ts'
+import { assertNativeEntitySelection } from '../../../quicksilver/engine/entityDirectory.ts'
 import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
 import type { NewOntologyRecord, OntologyType } from '../../../quicksilver/utils/types.ts'
 import { refuse } from '../../../quicksilver/utils/refusal.ts'
@@ -291,6 +292,7 @@ export function seedOntologyRecords(): Array<{ name: string; type: OntologyType;
 
 function writer(options: NativeSeedOptions) {
   const env = options.env ?? process.env
+  assertNativeEntitySelection(env)
   const root = options.root ?? nativeSeedRoot(env)
   const tenantId = options.tenantId ?? nativeSeedTenant(env)
   const actorId = options.actorId ?? env.QUICKSILVER_SEED_ACTOR_ID?.trim() ?? 'seed'

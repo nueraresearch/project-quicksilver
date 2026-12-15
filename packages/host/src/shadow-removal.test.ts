@@ -38,6 +38,14 @@ const LEGACY = [
   { label: 'legacy intent-scoped host route', value: word('/api/shadow', '/:') },
 ] as const
 
+const LEGACY_SWITCH_GUARD_FILES = new Set([
+  'quicksilver/engine/entityDirectory.ts',
+  'quicksilver/engine/entityDirectory.test.ts',
+  'apps/web/lib/native-shadow.test.ts',
+  'apps/studio/lib/native-seed.test.ts',
+  'apps/studio/lib/native-demo-reset.test.ts',
+])
+
 function textFiles(dir: string): string[] {
   const out: string[] = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -66,8 +74,10 @@ test('no file- or Sanity-backed shadow writer remains anywhere in the repo', () 
   for (const path of files) {
     if (path === join(src, 'shadow-removal.test.ts')) continue
     const source = readFileSync(path, 'utf8')
+    const relativePath = relative(repo, path).replaceAll('\\', '/')
     for (const pattern of LEGACY) {
-      if (source.includes(pattern.value)) offenders.push(`${relative(repo, path)}: ${pattern.label} (${pattern.value})`)
+      if (pattern.label === 'legacy shadow env switch' && LEGACY_SWITCH_GUARD_FILES.has(relativePath)) continue
+      if (source.includes(pattern.value)) offenders.push(`${relativePath}: ${pattern.label} (${pattern.value})`)
     }
   }
   assert.deepEqual(offenders, [], `a legacy shadow read/write path reappeared:\n${offenders.join('\n')}`)

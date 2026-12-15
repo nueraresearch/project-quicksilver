@@ -60,6 +60,16 @@ const LEGACY_SANITY_SELECTORS = [
   'QUICKSILVER_DECISION_SOURCE',
   'QUICKSILVER_OPERATOR_SOURCE',
   'QUICKSILVER_OPERATOR_STORE',
+  'QUICKSILVER_SHADOW_SOURCE',
+  'QUICKSILVER_SHADOW_STORE',
+  'QUICKSILVER_SEED_SOURCE',
+  'QUICKSILVER_SEED_STORE',
+  'QUICKSILVER_CONTENT_SOURCE',
+  'QUICKSILVER_CONTENT_STORE',
+  'QUICKSILVER_CMS_SOURCE',
+  'QUICKSILVER_CMS_STORE',
+  'QUICKSILVER_STUDIO_SOURCE',
+  'QUICKSILVER_STUDIO_STORE',
 ] as const
 
 /** The first legacy Sanity selection in the environment, or null when none is set. */
@@ -79,7 +89,7 @@ export function legacySanitySelection(env: Readonly<Record<string, string | unde
 export function assertNativeEntitySelection(env: Readonly<Record<string, string | undefined>> = process.env): void {
   const name = legacySanitySelection(env)
   if (name !== null) {
-    throw new Error(`${name}=sanity is retired; entities, decisions and operator reads use native storage.`)
+    throw new Error(`${name}=sanity is retired; entities, decisions, operator, shadow, content and seed paths use native storage.`)
   }
 }
 
