@@ -41,7 +41,7 @@ strings by `native-plan.test.ts` and `clean-install-surfaces.test.ts`, and
 
 The store root is `QUICKSILVER_NATIVE_ENTITY_STORE_DIR`, else `QUICKSILVER_NATIVE_DECISION_STORE_DIR`, else `QUICKSILVER_NATIVE_DATA_DIR`. Decisions and entities share one tenant root on purpose: a decision references an entity the directory must see. The reader is `apps/web/lib/native-entity-store.ts` over `quicksilver/engine/entityDirectory.ts`.
 
-No entity module imports the Sanity client or carries a GROQ query. `company-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `assertNativeEntitySelection` fails closed on a legacy entity/decision/read Sanity selection before the host or web store opens. `company-data.test.ts` fails if the route, the store, the engine or the page grows a Sanity import, a `client.fetch`, a `*[_type` query or a `sanity` source label back. The host serves entities sorted by name then id, like the directory, and the web host path applies the same sort and 500-row cap.
+No entity module imports the Sanity client or carries a GROQ query. `company-reads.ts` refuses any legacy Sanity read, entity, decision or operator selector with `sanity-read-retired`, and `assertNativeEntitySelection` fails closed on a legacy entity/decision/read/operator selection before the host or web store opens. `company-data.test.ts` fails if the route, the store, the engine or the page grows a Sanity import, a `client.fetch`, a `*[_type` query or a `sanity` source label back. The host serves entities sorted by name then id, like the directory, and the web host path applies the same sort and 500-row cap.
 
 ## Operator domain
 
@@ -58,7 +58,7 @@ record kind and a `tenant_id` on every row.
 
 The read models are derived in code, not in a query language: the queue buckets (`operator-queue.ts`), calendar range, kind and status filtering and start order (`@quicksilver/operator`), review assembly, dashboard tallies (`business-dashboard.ts`) and the inbox attention list (`attention.ts`) all take native rows. Tenant identity comes from the call, never from a row or a request body.
 
-`QUICKSILVER_NATIVE_OPERATOR_STORE_DIR` sets the root, else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No operator module imports the Sanity client; `operator-reads.ts` refuses `QUICKSILVER_READ_SOURCE=sanity` with `sanity-read-retired`, and `native-operator-reads.test.ts` checks the six routes, the four pages, the libraries and the boundary ledger for a Sanity import, a `client.fetch` or a `*[_type` query.
+`QUICKSILVER_NATIVE_OPERATOR_STORE_DIR` sets the root, else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No operator module imports the Sanity client; `operator-reads.ts` refuses any legacy Sanity selector with `sanity-read-retired`, and `openNativeOperatorStore` and `openNativeDecisionDomain` fail closed before opening. `native-operator-reads.test.ts` and `native-dashboard-inbox-http.test.ts` check the six routes, the four pages, the libraries and the boundary ledger for Sanity imports, GROQ queries, source refusal and tenant isolation. Review inputs use the pending queue decisions (newest 50); dashboard totals count every tenant decision while keeping the 50-row page, newest 8 metrics/experiments, and the 60-item attention cap in both host and in-process reads.
 
 ## Rehearsal stores
 

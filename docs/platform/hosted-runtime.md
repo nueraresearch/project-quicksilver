@@ -84,23 +84,27 @@ docker compose -f deploy/docker-compose.yml up -d --build
 | `QUICKSILVER_LOG_LEVEL` | Overrides `log.level` |
 | Model provider keys and `SANITY_CONTEXT_MCP_URL` / `SANITY_CONTEXT_TOKEN` | Enable the read-only query agent. Without them, agent steps fail closed |
 
-### Sanity tokens: read and write
+### Runtime storage and optional Sanity tooling
 
 Host and web Sanity storage are retired. The host has no Sanity client helper, no `@sanity/client` dependency, and no
-Sanity-backed stores. Genesis records use the native file store,
+Sanity-backed stores. Decisions, entities, operator collections and dashboard
+reads use the native tenant store. Genesis records use the native file store,
 evaluation records use the native append-only JSONL store, and department
 execution uses the native C1 snapshot (`qs_departments` and
-`qs_department_execution_audits`). `QUICKSILVER_GENESIS_STORE=sanity` is refused.
-The web app is also free of Sanity storage. `npm test` checks that no runtime
-file creates a Sanity client or reads `SANITY_*_TOKEN` (`sanity-tokens.test.ts`).
+`qs_department_execution_audits`). `QUICKSILVER_GENESIS_STORE=sanity` is refused,
+and legacy Sanity source or store selections fail closed with a clear refusal.
+The web app is also free of Sanity storage. `sanity-tokens.test.ts` checks that
+no runtime file creates a Sanity client or reads `SANITY_*_TOKEN`.
 
-**Founder decision (not changed from code):** anyone with an Editor token, or
-with an Editor role in Studio, can write an `approvalRecord`, `approvedBy`, a
-policy or a capability directly, bypassing every route; Studio's read-only
-schemas are a user-interface setting, not access control. Review who holds
-Editor (or higher) on the project in sanity.io/manage → Members and reduce it
-to the people and processes that must write. Signing approval records with a
-host-held key (threat model B-6) is the code fix that follows.
+No Sanity project id, dataset or content token is needed by the host or web app.
+Sanity remains optional and separate for Studio schema deployment
+(`SANITY_DEPLOY_TOKEN` or an owner login; `SANITY_STUDIO_PROJECT_ID` and
+`SANITY_STUDIO_DATASET`) and Context MCP content reads
+(`SANITY_CONTEXT_MCP_URL`, `SANITY_CONTEXT_KB_MCP_URL`,
+`SANITY_CONTEXT_TOKEN`). Review who holds Editor or higher in optional Studio
+or Context tooling, because Studio's read-only schemas are a user-interface
+setting, not access control; signing approval records with a host-held key
+(threat model B-6) is the next code improvement.
 
 `SIGTERM` stops intake, stops the scheduler and waits for in-flight runs
 (up to 60 s, then aborts them). A second signal aborts immediately.

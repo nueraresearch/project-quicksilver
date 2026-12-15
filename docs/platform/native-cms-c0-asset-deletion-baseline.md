@@ -1,6 +1,8 @@
-# C0 asset and deletion baseline procedure (draft)
+# C0 asset and deletion baseline procedure (retired draft)
 
-- **Status:** Draft procedure for owner/security review — no production export has been run under it.
+> **Retired historical procedure.** Runtime Sanity content reads, writes and credentials are retired in host, web, CLI and seeding. Do not run this procedure or configure the legacy Sanity tokens in it. Native migration rehearsal uses `npm run native:rehearsal` over the native seed corpus. This page is kept only as the C0 planning record.
+
+- **Status:** Retired draft procedure for owner/security review — no production export was run under it, and current native storage uses no Sanity content token.
 - **Date:** 2026-11-17
 - **Scope:** The C0 baseline required by [native CMS cutover](native-cms-cutover.md#c0--baseline-inventory-and-scope-freeze): a read-only content export, a byte-for-byte asset baseline, deletion evidence, and verified manifests. The reconciliation rules come from sections 5.5 and 5.6 and [ADR 0004](adr-0004-native-cms-deletion-tombstones.md). The native-side tenancy, sharing, key, and delivery rules are in the [asset tenancy and sharing policy](native-cms-asset-tenancy-sharing-policy.md).
 - **Non-goals:** This procedure does not import into the native CMS, create native tombstones, run a C5 rehearsal, prove tenant isolation, restore a deployed system, or authorize a cutover. C0 is read-only.
