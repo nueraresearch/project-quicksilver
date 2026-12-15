@@ -87,13 +87,15 @@ replay proves its idempotency rather than reading it back.
 
 The decision artifact stores are not zeros. A deterministic fixture,
 `decision-rehearsal-lifecycle`, is proposed, approved, executed, observed with a
-deviation and has a rollback proposed, all through the same `DecisionLifecycle`
-on a fixed clock. The rehearsal therefore writes and audits one approval, six
-audit entries and one rollback proposal, plus the fixture's policy snapshot and
-both decision records. The expected rows come from a reference run against the
-in-memory store; the rehearsal writes the same sequence through the file store
-and compares the read-back, so a changed record fails the digest. A second run
-finds both records and writes nothing. The seed decision itself stays
+deviation, has a rollback proposed and approved, and executes the rollback to
+close the parent, all through the same `DecisionLifecycle` on a fixed clock. The
+parent ends `rolled-back` and the rollback records ends `executed`. The rehearsal
+therefore writes and audits two approvals, nine audit entries (six on the parent,
+three on the rollback) and one executed rollback, plus the fixture's policy
+snapshot and both decision records. The expected rows come from a reference run
+against the in-memory store; the rehearsal writes the same sequence through the
+file store and compares the read-back, so a changed record fails the digest. A
+second run finds both records and writes nothing. The seed decision itself stays
 `awaiting-approval`. Lifecycle transitions, refusals and different-human rules
 remain covered by `apps/web/lib/native-decisions.test.ts`,
 `quicksilver/engine/decisionLifecycle.test.ts` and

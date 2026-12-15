@@ -73,7 +73,7 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
     'operator.experiments',
     'host.shadow',
   ])
-  assert.equal(domains.reduce((sum, row) => sum + row.sourceCount, 0), 73)
+  assert.equal(domains.reduce((sum, row) => sum + row.sourceCount, 0), 77)
   for (const row of domains) {
     assert.match(row.digest, /^sha256:[0-9a-f]{64}$/)
     // Every source row landed: same count, same digest, no field absent.
@@ -82,12 +82,12 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
     assert.equal(row.relation, '=', `${row.domain} reports a match`)
   }
   assert.match(result.stdout, /^absent fields: none across 20 domains$/m)
-  assert.match(result.stdout, /corpus: 73 source records in 20 domains/)
+  assert.match(result.stdout, /corpus: 77 source records in 20 domains/)
   assert.match(result.stdout, /^first import: 63 writes, 0 already matched, 0 drifted$/m)
   assert.match(result.stdout, /second run: identical counts and digests \(idempotent, no duplicates\); 0 writes, 63 already matched, 0 drifted/)
   assert.match(result.stdout, /tenant isolation: second tenant matches under namespaced ids, primary unchanged; third tenant empty/)
   assert.match(result.stdout, /sanity: no Sanity client, GROQ or write token in the rehearsal or seed path/)
-  assert.match(result.stdout, /NATIVE CORPUS REHEARSAL OK: 20 domains, 73 records/)
+  assert.match(result.stdout, /NATIVE CORPUS REHEARSAL OK: 20 domains, 77 records/)
 
   // The derived decision artifacts and the shadow log are audited as stores.
   const shadows = domains.find((row) => row.domain === 'host.shadow')
@@ -96,14 +96,14 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
   const snapshots = domains.find((row) => row.domain === 'decision.policy-snapshots')
   assert.equal(snapshots.sourceCount, 3, 'the seed decision carries two policy checks and the lifecycle fixture one snapshot')
   assert.equal(snapshots.digest, snapshots.sourceDigest)
-  // The deterministic lifecycle fixture gives these stores real rows: one
-  // approval, six audit entries (five on the parent, one on the rollback) and
-  // one rollback proposal.
+  // The deterministic lifecycle fixture gives these stores real rows: two
+  // approvals (the decision and its rollback), nine audit entries (six on the
+  // parent, three on the rollback) and one executed rollback.
   const approvals = domains.find((row) => row.domain === 'decision.approvals')
-  assert.equal(approvals.sourceCount, 1)
+  assert.equal(approvals.sourceCount, 2)
   assert.equal(approvals.digest, approvals.sourceDigest)
   const audits = domains.find((row) => row.domain === 'decision.audit')
-  assert.equal(audits.sourceCount, 6)
+  assert.equal(audits.sourceCount, 9)
   assert.equal(audits.digest, audits.sourceDigest)
   const rollbacks = domains.find((row) => row.domain === 'decision.rollbacks')
   assert.equal(rollbacks.sourceCount, 1)
@@ -115,7 +115,7 @@ test('the seed and operator corpus lands natively with counts and per-domain dig
   assert.equal(process.relation, '=')
 })
 
-test('the lifecycle fixture really approves, executes, observes the deviation and proposes the rollback', () => {
+test('the lifecycle fixture really approves, executes, observes the deviation and executes the rollback', () => {
   const store = root()
   const tenant = 'tenant-rehearsal'
   const result = run('--root', store, '--tenant', tenant)
@@ -130,10 +130,10 @@ test('the lifecycle fixture really approves, executes, observes the deviation an
   const fields = parent.fields
   const rollbackFields = rollback.fields
 
-  // Final states: the parent waits on the rollback and the rollback is proposed.
-  // A digest match alone cannot prove the lifecycle reached these states.
-  assert.equal(fields.status, 'rollback-proposed')
-  assert.equal(rollbackFields.status, 'proposed')
+  // Final states: the rollback closed the parent. A digest match alone cannot
+  // prove the lifecycle reached these states.
+  assert.equal(fields.status, 'rolled-back')
+  assert.equal(rollbackFields.status, 'executed')
 
   // A human approved it, and the approval is bound to the reviewed fingerprint.
   assert.equal(fields.approvedBy, 'entity-marcus-webb')
@@ -153,21 +153,32 @@ test('the lifecycle fixture really approves, executes, observes the deviation an
   assert.equal(fields.observations[0].observedBy, 'entity-tom-bradley')
   assert.equal(fields.observations[0].deviation, true)
 
-  // A different human proposed the rollback against the deviation.
+  // A different human proposed the rollback against the deviation, another
+  // human approved it, and a human executed it to close the parent.
   assert.equal(rollbackFields.kind, 'rollback')
   assert.equal(rollbackFields.rollbackOf, parent.id)
   assert.equal(rollbackFields.proposedBy, 'entity-diego-ruiz')
   assert.equal(rollbackFields.deviation.detected, true)
   assert.match(rollbackFields.description, /deviation/i)
+  assert.equal(rollbackFields.approvedBy, 'entity-marcus-webb')
+  assert.equal(rollbackFields.approvalRecord.approvedBy, undefined)
+  assert.equal(rollbackFields.approvalRecord.supervisorId, 'entity-marcus-webb')
+  assert.match(rollbackFields.approvalRecord.actionFingerprint, /^sha256:[0-9a-f]{64}$/)
+  assert.equal(rollbackFields.executedBy, 'entity-lisa-park')
+  assert.equal(rollbackFields.executionAudit.executorId, 'entity-lisa-park')
+  assert.equal(rollbackFields.executionAudit.outcome, 'succeeded')
+  assert.equal(rollbackFields.executionAudit.completedAt, rollbackFields.executedAt)
 
   // The audit trail names every step, in order. A skipped approval, execution,
-  // observation or rollback changes this list even when both digests agree.
+  // observation, rollback, rollback approval or rollback execution changes this
+  // list even when both digests agree.
   assert.deepEqual(fields.audit.map((entry) => entry.event), [
     'proposed',
     'approved',
     'executed',
     'deviation-observed',
     'rollback-proposed',
+    'rolled-back',
   ])
   assert.equal(fields.audit.find((entry) => entry.event === 'approved').actorId, 'entity-marcus-webb')
   assert.equal(fields.audit.find((entry) => entry.event === 'executed').actorId, 'entity-lisa-park')
@@ -175,14 +186,25 @@ test('the lifecycle fixture really approves, executes, observes the deviation an
   const proposedRollback = fields.audit.find((entry) => entry.event === 'rollback-proposed')
   assert.equal(proposedRollback.actorId, 'entity-diego-ruiz')
   assert.equal(proposedRollback.detail, rollback.id)
+  const rolledBack = fields.audit.find((entry) => entry.event === 'rolled-back')
+  assert.equal(rolledBack.actorId, 'entity-lisa-park')
+  assert.equal(rolledBack.detail, rollback.id)
+  assert.equal(fields.rolledBackAt, '2026-06-01T09:00:00.000Z')
 
-  assert.deepEqual(rollbackFields.audit.map((entry) => entry.event), ['rollback-proposed'])
+  assert.deepEqual(rollbackFields.audit.map((entry) => entry.event), [
+    'rollback-proposed',
+    'approved',
+    'executed',
+  ])
   assert.equal(rollbackFields.audit[0].actorId, 'entity-diego-ruiz')
+  assert.equal(rollbackFields.audit[1].actorId, 'entity-marcus-webb')
+  assert.equal(rollbackFields.audit[2].actorId, 'entity-lisa-park')
 
   // Every entry comes from the fixed clock, so the fixture cannot depend on wall time.
   for (const entry of [...fields.audit, ...rollbackFields.audit]) {
     assert.equal(entry.at, '2026-06-01T09:00:00.000Z')
   }
+  assert.equal(rollbackFields.executedAt, '2026-06-01T09:00:00.000Z')
 })
 
 test('a second invocation over the same store reports the identical digest', () => {

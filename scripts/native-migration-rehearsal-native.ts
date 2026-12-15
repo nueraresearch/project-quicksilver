@@ -22,8 +22,9 @@
  * snapshots, approvals, audit entries, rollbacks), the decision process
  * definition, the operator collections and the host shadow log. The decision
  * artifacts are not empty: a deterministic lifecycle fixture proposes a
- * decision, has it approved and executed, observes a deviation and proposes a
- * rollback, all through `DecisionLifecycle` on a fixed clock. It then proves:
+ * decision, has it approved and executed, observes a deviation, proposes a
+ * rollback, approves the rollback and executes it, closing the parent decision,
+ * all through `DecisionLifecycle` on a fixed clock. It then proves:
  * - a second import produces identical counts and digests, writes nothing and
  *   creates no duplicates;
  * - a second tenant receives the same corpus and does not change the first;
@@ -340,9 +341,11 @@ async function readDecisionProcess(root: string, tenantId: string): Promise<Doma
  *
  * The seed decision is `awaiting-approval`, so the approval, audit and rollback
  * stores would otherwise be empty on both sides. This fixture drives one
- * decision through propose, approve, execute, observe a deviation and propose a
- * rollback through `DecisionLifecycle`, with a fixed clock so every timestamp,
- * id and digest is the same on every run and on every machine. The expected
+ * decision through propose, approve, execute, observe a deviation, propose a
+ * rollback, approve the rollback and execute it through `DecisionLifecycle`,
+ * with a fixed clock so every timestamp, id and digest is the same on every run
+ * and on every machine. The rollback closes the parent decision: the parent
+ * ends `rolled-back` and the rollback record ends `executed`. The expected
  * rows come from a reference run against the in-memory store; the rehearsal
  * writes the same sequence through the file store and compares the read-back.
  * A second run finds both records and writes nothing.
@@ -394,7 +397,7 @@ async function runLifecycleFixture(repository: TenantRepository, tenantId: strin
   const proposed = await lifecycle.propose(scope, {
     id: LIFECYCLE_FIXTURE_DECISION_ID,
     title: 'Rehearsal: raise the CNC 2 feed rate by 3%',
-    description: 'A deterministic decision approved, executed, observed with a deviation and proposed for rollback.',
+    description: 'A deterministic decision approved, executed, observed with a deviation and rolled back.',
     selectedAction: 'Raise the CNC 2 feed rate by 3%',
     actorId: 'entity-engineering-agent',
     capabilityId: 'cap-process-param',
@@ -423,6 +426,18 @@ async function runLifecycleFixture(repository: TenantRepository, tenantId: strin
     human: true,
     reason: 'The deviation put the batch outside tolerance; return to the last known-good parameter.',
     deviation: { detected: true },
+  })
+  // The rollback needs its own approval and execution. Executing it closes the
+  // parent: the parent ends rolled-back and the rollback ends executed.
+  await lifecycle.approve(scope, rollback.id, {
+    approvedBy: LIFECYCLE_FIXTURE_APPROVER,
+    human: true,
+    justification: 'Reverting restores the last known-good parameter.',
+  })
+  await lifecycle.execute(scope, rollback.id, {
+    executedBy: LIFECYCLE_FIXTURE_EXECUTOR,
+    human: true,
+    outcome: 'succeeded',
   })
   const rows: FixtureRow[] = []
   for (const id of [proposed.id, rollback.id]) {

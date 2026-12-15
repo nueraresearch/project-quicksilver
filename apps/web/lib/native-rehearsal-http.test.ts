@@ -140,7 +140,7 @@ test('each tenant lists only its own rehearsal report', async () => {
     assert.equal(reports[0]!.tenantId, tenant)
     assert.equal(reports[0]!.domainCount, 20)
     assert.equal(reports[0]!.absentFieldCount, 0)
-    assert.equal((reports[0]!.total as Json).count, 73)
+    assert.equal((reports[0]!.total as Json).count, 77)
     assert.equal(JSON.stringify(listed.body).includes(reportIds[other]!), false)
   }
 })
@@ -175,8 +175,8 @@ test('the report carries every domain count and digest the rehearsal computed', 
     evidence: 6,
     decisions: 3,
     'decision.policy-snapshots': 3,
-    'decision.approvals': 1,
-    'decision.audit': 6,
+    'decision.approvals': 2,
+    'decision.audit': 9,
     'decision.rollbacks': 1,
     'decision.process-definitions': 1,
     'operator.commitments': 1,

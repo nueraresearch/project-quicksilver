@@ -26,7 +26,7 @@ test('a fresh temporary root passes and leaves no store behind', () => {
   assert.equal(result.status, 0, result.output)
   assert.equal(result.ok, true)
   assert.match(result.output, PASS_LINE)
-  assert.match(result.output, /^NATIVE CORPUS REHEARSAL OK: 20 domains, 73 records/m)
+  assert.match(result.output, /^NATIVE CORPUS REHEARSAL OK: 20 domains, 77 records/m)
   assert.match(result.output, /^domain decisions: source 3, rehearsal 3, digest sha256:[0-9a-f]{64} = source /m)
   assert.match(result.output, /^domain decision.process-definitions: source 1, rehearsal 1, digest sha256:[0-9a-f]{64} = source /m)
   const left = readdirSync(tmpdir()).filter((name) => name.startsWith('qs-native-rehearsal-') && !before.has(name))
@@ -41,7 +41,7 @@ test('a zero exit without the pass line is refused', () => {
 
 test('a nonzero exit is a failure even when the pass line is present', () => {
   const result = rehearse({
-    spawn: () => ({ status: 1, stdout: 'NATIVE CORPUS REHEARSAL OK: 19 domains, 61 records, digest sha256:' + '0'.repeat(64) + ', absent fields: 0.\n', stderr: '' }),
+    spawn: () => ({ status: 1, stdout: 'NATIVE CORPUS REHEARSAL OK: 20 domains, 77 records, digest sha256:' + '0'.repeat(64) + ', absent fields: 0.\n', stderr: '' }),
   })
   assert.equal(result.ok, false)
 })
