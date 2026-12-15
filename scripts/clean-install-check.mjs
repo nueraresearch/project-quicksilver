@@ -296,8 +296,25 @@ async function checkNativeHost() {
     const ready = await statusOf(`${url}/readyz`)
     if (health !== 200 || ready !== 200) {
       fail(`native host answered /healthz ${health || 'nothing'} and /readyz ${ready || 'nothing'} with no configuration (expected 200)`)
+      return
+    }
+    // Readiness alone does not prove storage works. Create one native entity
+    // and read it back with the configured token; the file store reads from
+    // disk on that request, so the round trip proves native persistence.
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+    const created = await fetch(`${url}/api/entity`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ id: 'entity-clean-install-probe', fields: { name: 'Clean install probe', entityType: 'system' } }),
+    })
+    const read = await fetch(`${url}/api/entity/entity-clean-install-probe`, { headers })
+    const readBody = await read.json().catch(() => null)
+    if (created.status !== 201) {
+      fail(`native host refused a native entity write with no configuration (expected 201, got ${created.status})`)
+    } else if (read.status !== 200 || readBody?.record?.fields?.name !== 'Clean install probe') {
+      fail(`native host did not read back the native entity with no configuration (expected 200, got ${read.status})`)
     } else {
-      note('native host answers /healthz and /readyz on native storage with no provider credential or Sanity configuration')
+      note('native host answers /healthz and /readyz and writes/reads a native entity with no provider credential or Sanity configuration')
     }
   } catch (error) {
     fail(error.message)
