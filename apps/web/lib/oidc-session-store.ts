@@ -5,7 +5,14 @@ import { dirname, join } from 'node:path'
 import { nativeDataDir } from './native-store-dir.ts'
 import { tmpdir } from 'node:os'
 import type { Principal } from '@quicksilver/kernel/identity'
-import type { SanityClient } from '@sanity/client'
+
+interface OidcSanityClient {
+  create(document: Record<string, unknown>): Promise<unknown>
+  getDocument<T>(id: string): Promise<T | null>
+  fetch<T>(query: string, params?: Record<string, unknown>): Promise<T>
+  patch(id: string): { ifRevisionId(rev: string): { set(values: Record<string, unknown>): { commit(options?: { visibility?: string }): Promise<unknown> } } }
+  delete(id: string): Promise<unknown>
+}
 
 export interface OidcLoginTransaction {
   stateDigest: string
@@ -189,7 +196,7 @@ export async function oidcSessionStore(): Promise<OidcSessionStore> {
   return nativeOidcSessionStore()
 }
 
-export function sanityOidcSessionStore(client: SanityClient): OidcSessionStore {
+export function sanityOidcSessionStore(client: OidcSanityClient): OidcSessionStore {
   return {
     async createLoginTransaction(transaction) {
       await client.create({

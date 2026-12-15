@@ -127,8 +127,8 @@
         "apps/web/lib/agent-catalog-store.test.ts",
         "apps/web/lib/agent-catalog-contract.ts"
       ],
-      "gaps": "The catalog defaults to the native JSONL store, with immutable versions, independent review, digest verification and refusal when stored content no longer matches its digest. Sanity remains only as the credential-free mock harness shim (QS_SANITY_MOCK=1) that validates response schemas; it is not the served path.",
-      "r1": "Native is the default; retire the mock-harness shim when the response-contract suite can run without it."
+      "gaps": "The catalog is native-only: the JSONL store keeps immutable versions, independent review, publication heads, digest verification and refusal when stored content no longer matches its digest. No catalog runtime file imports a Sanity client; the mock harness shim has been retired.",
+      "r1": "Native is the only catalog store; no catalog module imports the Sanity client or carries GROQ."
     },
     {
       "id": "content.workflow-publication",
@@ -141,8 +141,8 @@
         "apps/web/lib/workflow-publication-store.ts",
         "apps/web/lib/workflow-publication-store.test.ts"
       ],
-      "gaps": "Publications default to the atomic native JSONL journal, with draft, independent review, publication, execution records, digest mismatch refusal and rollback. Sanity remains only as the credential-free mock harness shim (QS_SANITY_MOCK=1).",
-      "r1": "Native is the default; retire the mock-harness shim when the response-contract suite can run without it."
+      "gaps": "Publications are native-only: the atomic JSONL journal keeps draft, independent review, publication, execution records, digest mismatch refusal and rollback. No publication runtime file imports a Sanity client; the mock harness shim has been retired.",
+      "r1": "Native is the only publication store; no publication module imports the Sanity client or carries GROQ."
     },
     {
       "id": "content.operator-reads",

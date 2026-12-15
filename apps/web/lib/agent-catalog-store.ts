@@ -4,9 +4,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { nativeDataDir } from './native-store-dir.ts'
-import type { SanityClient } from '@sanity/client'
 import { BUILT_IN_AGENT_MANIFESTS, validateAgentManifest, type AgentManifest } from '@quicksilver/kernel'
-import { getSanityClient } from './sanity-client.ts'
 import { capRows } from './list-bounds.ts'
 import { AgentCatalogFault, agentDefinitionDigest, assertAgentDigest, assertCanPublish, assertCanReview, assertCanSubmit, assertHumanAgentActor, assertValidAgentDefinition, type AgentLifecycle } from './agent-catalog-contract.ts'
 
@@ -36,7 +34,16 @@ interface DefinitionDoc extends Omit<AgentDefinition, 'digest' | 'createdAt' | '
 }
 interface AuditDoc { _id: string; _type: 'agentPublicationAudit'; tenantId: string; event: AgentEvent; agentId: string; version: number; actorId: string; at: string; definitionDigest: string; detail?: string }
 interface HeadDoc { _id: string; _rev: string; _type: 'agentPublicationHead'; tenantId: string; agentId: string; activeVersion?: number }
-export interface AgentCatalogDependencies { client: SanityClient; tenantId: string }
+export interface AgentCatalogClient {
+  fetch<T = unknown>(query: string, params?: Record<string, unknown>): Promise<T>
+  transaction(): AgentCatalogTransaction
+}
+export interface AgentCatalogTransaction {
+  create(doc: object): AgentCatalogTransaction
+  patch(id: string, build: (patch: { ifRevisionId(rev: string): { set(value: Record<string, unknown>): void } }) => void): AgentCatalogTransaction
+  commit(): Promise<unknown>
+}
+export interface AgentCatalogDependencies { client: AgentCatalogClient; tenantId: string }
 const projection = '{_id,_rev,_type,tenantId,agentId,displayName,description,version,lifecycle,manifest,definitionDigest,authoredBy,createdAt,reviewedBy,reviewNote,reviewedAt,publishedAt,rollbackFromVersion,rollbackFromDigest}'
 const tenantId = () => process.env.QUICKSILVER_TENANT_ID?.trim() || 'default'
 
@@ -76,7 +83,7 @@ function persistAgentCatalogDocs(path: string, docs: Map<string, Record<string, 
   }
 }
 
-function nativeAgentCatalogClient(): SanityClient {
+function nativeAgentCatalogClient(): AgentCatalogClient {
   const path = resolveAgentCatalogStorePath()
   const client = {
     fetch: async <T = unknown>(query: string, params: Record<string, unknown> = {}): Promise<T> => {
@@ -137,7 +144,7 @@ function nativeAgentCatalogClient(): SanityClient {
       return chain
     },
   }
-  return client as unknown as SanityClient
+  return client as unknown as AgentCatalogClient
 }
 
 function dependencies(access: 'read' | 'write', provided?: AgentCatalogDependencies) {
@@ -160,12 +167,12 @@ function human(actor: AgentActor) { assertHumanAgentActor(actor) }
 function audit(tenant: string, definition: AgentDefinition, event: AgentEvent, actor: AgentActor, at: number, detail?: string): AuditDoc {
   return { _id: `agent-publication-audit-${randomUUID()}`, _type: 'agentPublicationAudit', tenantId: tenant, event, agentId: definition.agentId, version: definition.version, actorId: actor.id, at: new Date(at).toISOString(), definitionDigest: definition.digest, ...(detail ? { detail } : {}) }
 }
-async function getVersion(client: SanityClient, id: string, version: number, tenant: string): Promise<DefinitionDoc> {
+async function getVersion(client: AgentCatalogClient, id: string, version: number, tenant: string): Promise<DefinitionDoc> {
   const found = await client.fetch<DefinitionDoc | null>(`*[_type == "agentDefinition" && tenantId == $tenant && agentId == $id && version == $version][0]${projection}`, { tenant, id, version })
   if (!found) throw new AgentCatalogFault(`Agent definition ${id}@${version} was not found.`, 404)
   return found
 }
-async function auditedPatch(client: SanityClient, doc: DefinitionDoc, patch: Record<string, unknown>, record: AuditDoc) {
+async function auditedPatch(client: AgentCatalogClient, doc: DefinitionDoc, patch: Record<string, unknown>, record: AuditDoc) {
   return client.transaction().patch(doc._id, (item) => item.ifRevisionId(doc._rev).set(patch)).create(record).commit()
 }
 

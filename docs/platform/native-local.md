@@ -346,8 +346,8 @@ the source. `apps/web/lib/sanity-boundary.test.ts` compares every Sanity
 import in `apps/web` against `sanity-boundary.allowlist.json`: a new import
 fails CI, and a file that stops importing Sanity must be removed from the list,
 so the allowlist can only shrink and doubles as the cutover ledger. It stands at
-9 entries; the entity adapter (`sanity-company-reads.ts`) was the entry just
-retired.
+0 entries: the agent catalog, workflow publication and authorization audit stores
+were the last three retired.
 
 Each console request proves **the signed-in person**, not a shared service
 identity. The console mints a short-lived HMAC assertion for the principal

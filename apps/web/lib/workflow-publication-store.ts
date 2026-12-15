@@ -4,9 +4,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { nativeDataDir } from './native-store-dir.ts'
-import type { SanityClient } from '@sanity/client'
 import { validateWorkflowGraph, workflowDigest, type WorkflowGraph } from '@quicksilver/kernel'
-import { getSanityClient } from './sanity-client.ts'
 import { capRows } from './list-bounds.ts'
 
 export type PublicationStatus = 'draft' | 'in-review' | 'published' | 'deprecated'
@@ -120,6 +118,18 @@ interface ExecutionDocument extends Omit<WorkflowExecutionRecord, 'startedAt' | 
   tenantId: string
   startedAt: string
   completedAt: string
+}
+
+interface WorkflowPublicationClient {
+  fetch<T = unknown>(query: string, params?: Record<string, unknown>): Promise<T>
+  transaction(): WorkflowPublicationTransaction
+  createIfNotExists(doc: object): Promise<unknown>
+}
+interface WorkflowPublicationTransaction {
+  create(doc: object): WorkflowPublicationTransaction
+  createIfNotExists(doc: object): WorkflowPublicationTransaction
+  patch(id: string, build: (patch: { ifRevisionId(rev: string): { set(value: Record<string, unknown>): void } }) => void): WorkflowPublicationTransaction
+  commit(): Promise<unknown>
 }
 
 export class WorkflowPublicationFault extends Error {
@@ -238,7 +248,7 @@ function ensureHuman(actor: PublicationActor): void {
   if (actor.kind !== 'human' || !actor.id.trim()) throw new WorkflowPublicationFault('A signed-in human is required for workflow lifecycle actions.', 409)
 }
 
-async function versionDocument(client: SanityClient, graphId: string, version: number, tenant: string): Promise<WorkflowDocument> {
+async function versionDocument(client: WorkflowPublicationClient, graphId: string, version: number, tenant: string): Promise<WorkflowDocument> {
   const document = await client.fetch<WorkflowDocument | null>(
     `*[_type == "automationWorkflow" && tenantId == $tenant && graphId == $graphId && version == $version][0]${versionProjection}`,
     { tenant, graphId, version },
@@ -248,7 +258,7 @@ async function versionDocument(client: SanityClient, graphId: string, version: n
 }
 
 function auditedPatch(
-  client: SanityClient,
+  client: WorkflowPublicationClient,
   document: WorkflowDocument,
   update: Record<string, unknown>,
   audit: AuditDocument,
@@ -306,7 +316,7 @@ function revisionConflict(): Error {
   return Object.assign(new Error('Document revision ID mismatch'), { statusCode: 409 })
 }
 
-function nativeWorkflowPublicationClient(): SanityClient {
+function nativeWorkflowPublicationClient(): WorkflowPublicationClient {
   const path = resolveWorkflowPublicationStorePath()
   const assertConfigured = (): void => {
     const explicit = !!process.env.QUICKSILVER_WORKFLOW_PUBLICATION_STORE_PATH?.trim() || !!process.env.QUICKSILVER_DATA_DIR?.trim() || !!process.env.QUICKSILVER_NATIVE_DATA_DIR?.trim()
@@ -391,18 +401,18 @@ function nativeWorkflowPublicationClient(): SanityClient {
       return doc
     },
   }
-  return client as unknown as SanityClient
+  return client as unknown as WorkflowPublicationClient
 }
 
-function dependencies(access: 'read' | 'write', readClient?: Pick<SanityClient, 'fetch'>) {
-  if (readClient) return { client: readClient as unknown as SanityClient, tenant: tenantId() }
+function dependencies(access: 'read' | 'write', readClient?: Pick<WorkflowPublicationClient, 'fetch'>) {
+  if (readClient) return { client: readClient as unknown as WorkflowPublicationClient, tenant: tenantId() }
   return { client: nativeWorkflowPublicationClient(), tenant: tenantId() }
 }
 
 /** Version and audit history is capped; one extra row is fetched so `truncated` is true only when the cap cut something. */
 const PUBLICATION_LIST_LIMIT = 100
 
-export async function listWorkflowPublications(workflowId: string, readClient?: Pick<SanityClient, 'fetch'>): Promise<{
+export async function listWorkflowPublications(workflowId: string, readClient?: Pick<WorkflowPublicationClient, 'fetch'>): Promise<{
   versions: PublishedWorkflowVersion[]
   audit: WorkflowPublicationAuditEntry[]
   truncated: boolean
@@ -535,7 +545,7 @@ export async function recordWorkflowExecution(record: WorkflowExecutionRecord): 
   await client.createIfNotExists(document)
 }
 
-export async function listWorkflowExecutions(workflowId: string, limit = 25, readClient?: Pick<SanityClient, 'fetch'>): Promise<{ executions: WorkflowExecutionRecord[]; truncated: boolean }> {
+export async function listWorkflowExecutions(workflowId: string, limit = 25, readClient?: Pick<WorkflowPublicationClient, 'fetch'>): Promise<{ executions: WorkflowExecutionRecord[]; truncated: boolean }> {
   const { client } = dependencies('read', readClient)
   const tenant = tenantId()
   const bounded = Math.max(1, Math.min(100, Math.floor(limit)))

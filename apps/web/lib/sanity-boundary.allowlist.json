@@ -1,18 +1,5 @@
 {
   "note": "Every apps/web file that imports the Sanity client. New imports fail the boundary test; a file removed from here must also stop importing Sanity. Shrinking this list is how the migration finishes.",
-  "maxEntries": 3,
-  "entries": [
-    {
-      "path": "lib/agent-catalog-store.ts",
-      "reason": "Only the credential-free QS_SANITY_MOCK response-schema harness still builds a Sanity client; production defaults to the native JSONL store."
-    },
-    {
-      "path": "lib/authorization-audit-store.ts",
-      "reason": "The Sanity-backed audit sink remains for deployments that have not configured the local JSONL sink."
-    },
-    {
-      "path": "lib/workflow-publication-store.ts",
-      "reason": "Only the credential-free QS_SANITY_MOCK harness imports the Sanity client; publications default to the atomic native JSONL journal."
-    }
-  ]
+  "maxEntries": 0,
+  "entries": []
 }

@@ -1,13 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { SanityClient } from '@sanity/client'
 import { appendAuthorizationDecision, type AuthorizationAuditRecord } from './authorization-audit-store.ts'
 import { persistWebRouteDecision, type GuardResult } from './route-guard.ts'
 
-test('authorization audit appends unique immutable Sanity documents without credential material', async () => {
+const record: AuthorizationAuditRecord = { tenantId: 'acme', route: 'plan', permissions: ['decision:propose'], actorId: 'entity-ana', outcome: 'allow', httpStatus: 200, at: '2026-09-29T00:00:00.000Z', decisionCode: 'authorized' }
+
+test('authorization audit appends unique immutable records without credential material', async () => {
   const docs: Array<Record<string, unknown>> = []
-  const client = { create: async (doc: Record<string, unknown>) => { docs.push(doc); return doc } } as unknown as SanityClient
-  const record: AuthorizationAuditRecord = { tenantId: 'acme', route: 'plan', permissions: ['decision:propose'], actorId: 'entity-ana', outcome: 'allow', httpStatus: 200, at: '2026-09-29T00:00:00.000Z', decisionCode: 'authorized' }
+  const client = { create: async (doc: Record<string, unknown>) => { docs.push(doc); return doc } }
   const first = await appendAuthorizationDecision(record, client)
   const second = await appendAuthorizationDecision(record, client)
   assert.notEqual(first, second)
@@ -33,4 +33,15 @@ test('web route guard fails closed when its durable authorization audit append f
   const allow: GuardResult = { ok: true, principalId: 'entity-ana' }
   const result = await persistWebRouteDecision('plan', allow, {}, async () => { throw new Error('store offline') })
   assert.deepEqual(result, { ok: false, status: 503, body: { error: 'Authorization audit storage is unavailable.', code: 'authorization-audit-unavailable' } })
+})
+
+test('a Sanity-selected console refuses the audit append instead of reaching Sanity', async () => {
+  const saved = process.env.QUICKSILVER_READ_SOURCE
+  process.env.QUICKSILVER_READ_SOURCE = 'sanity'
+  try {
+    await assert.rejects(() => appendAuthorizationDecision(record), /Sanity audit sink has been retired/)
+  } finally {
+    if (saved === undefined) delete process.env.QUICKSILVER_READ_SOURCE
+    else process.env.QUICKSILVER_READ_SOURCE = saved
+  }
 })
