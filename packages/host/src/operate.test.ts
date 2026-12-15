@@ -37,7 +37,7 @@ async function operate(dir: string, args: string[], env: Record<string, string> 
   try {
     const r = await run(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, ...args], {
       cwd: repo,
-      env: { ...process.env, INIT_CWD: repo, QUICKSILVER_OPERATE_DIR: join(dir, 'operate'), QUICKSILVER_INTENT_DIR: join(dir, 'intent'), QUICKSILVER_HOST_CONFIG: join(dir, 'no-host.json'), ...env },
+      env: { ...process.env, INIT_CWD: repo, QUICKSILVER_OPERATE_DIR: join(dir, 'operate'), QUICKSILVER_INTENT_DIR: join(dir, 'intent'), QUICKSILVER_NATIVE_DATA_DIR: join(dir, 'native'), QUICKSILVER_HOST_CONFIG: join(dir, 'no-host.json'), ...env },
     })
     return { code: 0, out: r.stdout + r.stderr }
   } catch (e) {
@@ -192,12 +192,16 @@ test('departments: Operate derives a unit-economics proposal from verified evide
     assert.deepEqual(reviewed[0]!.decisions[0]!.approvedActionIds, [actionId])
     assert.equal(reviewed[0]!.portfolio.digest, stored!.portfolio.digest)
 
-    const unavailableSanity = await operate(dir, ['departments', 'apply', stored!.portfolio.proposalId], {
-      NEXT_PUBLIC_SANITY_PROJECT_ID: '', SANITY_WRITE_TOKEN: '', SANITY_AUTH_TOKEN: '',
-    })
-    assert.notEqual(unavailableSanity.code, 0)
-    assert.match(unavailableSanity.out, /No dedicated Nuera Sanity write client is configured/)
-    assert.equal((await store.departmentProposals())[0]!.decisions[0]!.digest, stored!.portfolio.digest, 'credential failure must preserve the exact approval record')
+    const applyRun = await operate(dir, ['departments', 'apply', stored!.portfolio.proposalId])
+    assert.equal(applyRun.code, 0, applyRun.out)
+    assert.match(applyRun.out, /Department proposal .*: applied; 1 department record\(s\) changed; 1 audit record\(s\) written\./)
+    const retryRun = await operate(dir, ['departments', 'apply', stored!.portfolio.proposalId])
+    assert.equal(retryRun.code, 0, retryRun.out)
+    assert.match(retryRun.out, /already-applied; 0 department record\(s\) changed; 1 audit record\(s\) verified\./)
+    const snapshot = JSON.parse(await readFile(join(dir, 'native', 'snapshot.json'), 'utf8')) as { tables: { qs_departments: unknown[]; qs_department_execution_audits: unknown[] } }
+    assert.equal(snapshot.tables.qs_departments.length, 1, 'the approved spawn is one native department row')
+    assert.equal(snapshot.tables.qs_department_execution_audits.length, 1, 'the execution audit is one native append-only row')
+    assert.equal((await store.departmentProposals())[0]!.decisions[0]!.digest, stored!.portfolio.digest, 'apply preserves the exact approval record')
 
     const agentDecision = await operate(dir, ['departments', 'decide', stored!.portfolio.proposalId, '--approve', actionId, '--note', 'Agents may not approve.'], { QUICKSILVER_OPERATE_ACTOR_KIND: 'agent' })
     assert.notEqual(agentDecision.code, 0)
