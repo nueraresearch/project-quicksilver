@@ -11,7 +11,6 @@ import {
   createIntent,
   FileIntentGraphStore,
   FileLedgerStore,
-  fromSanityIntentGraph,
   LedgerConflictError,
   LedgerIntegrityError,
   loadLedger,
@@ -19,10 +18,7 @@ import {
   MemoryLedgerStore,
   recordChange,
   replay,
-  SanityLedgerStore,
-  toSanityIntentGraph,
   type LedgerStore,
-  type SanityLikeClient,
 } from './index.ts'
 
 const T = 'tenant-a'
@@ -38,20 +34,9 @@ async function seed(store: LedgerStore): Promise<void> {
   for (const s of steps) assert.equal(s.ok, true, s.ok ? '' : s.reasons.join(' '))
 }
 
-class FakeSanity implements SanityLikeClient {
-  docs = new Map<string, Record<string, unknown> & { _id: string; _type: string }>()
-  async fetch<T>(_q: string, params: Record<string, unknown>): Promise<T> {
-    return [...this.docs.values()].filter((d) => d._type === 'intentLedgerEntry' && d.companyId === params.companyId).sort((a, b) => (a.seq as number) - (b.seq as number)) as T
-  }
-  async createIfNotExists<T extends { _id: string; _type: string }>(doc: T): Promise<T> {
-    if (!this.docs.has(doc._id)) this.docs.set(doc._id, structuredClone(doc) as never)
-    return structuredClone(this.docs.get(doc._id)) as unknown as T
-  }
-}
-
-test('memory, file and Sanity stores round-trip the ledger and keep the chain valid', async () => {
+test('memory and file stores round-trip the ledger and keep the chain valid', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'aura-ledger-'))
-  for (const store of [new MemoryLedgerStore(), new FileLedgerStore(dir), new SanityLedgerStore(new FakeSanity())]) {
+  for (const store of [new MemoryLedgerStore(), new FileLedgerStore(dir)]) {
     await seed(store)
     const ledger = await loadLedger(store, 'feed-co')
     assert.equal(ledger.entries.length, 3)
@@ -78,8 +63,7 @@ test('a ledger file edited behind Aura\'s back is refused on load', async () => 
 })
 
 test('two writers racing for the same entry: the second is refused, never overwrites', async () => {
-  const sanity = new FakeSanity()
-  const store = new SanityLedgerStore(sanity)
+  const store = new MemoryLedgerStore()
   await seed(store)
   const ledger = await loadLedger(store, 'feed-co')
   const { appendChange } = await import('./index.ts')
@@ -91,19 +75,11 @@ test('two writers racing for the same entry: the second is refused, never overwr
   assert.equal(replay(await loadLedger(store, 'feed-co')).weights['user:ana']!.trust, 0.9)
 })
 
-test('Sanity ids keep intent out of public reads and reject unsafe company ids', async () => {
-  const sanity = new FakeSanity()
-  await seed(new SanityLedgerStore(sanity))
-  assert.ok([...sanity.docs.keys()].every((id) => /^intent-ledger\.feed-co\.\d{8}$/.test(id)))
-  await assert.rejects(new SanityLedgerStore(sanity).load('bad"] | *'))
-})
-
-test('intent graphs round-trip through their Sanity document shape', async () => {
-  const { graph } = await createIntent('I have $500 and want to start a small online business in 30 days, no paid ads.', { requestedBy: 'user:ana', tenantId: 'acme', now: new Date('2026-09-26T12:00:00Z'), id: 'intent-demo' })
-  const doc = toSanityIntentGraph(graph)
-  assert.equal(doc._id, 'intent-graph.acme.intent-demo')
-  assert.equal(doc.tenantId, 'acme')
-  assert.deepEqual(fromSanityIntentGraph(JSON.parse(JSON.stringify(doc))), graph)
+test('Aura persistence holds no Sanity adapter or GROQ query', async () => {
+  const source = await readFile(new URL('./store.ts', import.meta.url), 'utf8')
+  for (const forbidden of ['SanityLedgerStore', 'SanityLikeClient', '*[_type', 'createIfNotExists']) {
+    assert.equal(source.includes(forbidden), false, `store.ts holds no ${forbidden}`)
+  }
 })
 
 test('two tenants\' intent graphs stay isolated in shared memory and file stores', async () => {

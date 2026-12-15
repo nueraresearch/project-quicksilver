@@ -5,7 +5,7 @@ import type { KeyObject } from 'node:crypto'
 import type { Principal } from '@quicksilver/kernel/identity'
 
 import { appendChange, verifyLedger, type AppendOptions, type IntentChange, type IntentLedger, type LedgerEntry } from './ledger.ts'
-import type { GraphVariable, IntentGraph } from './types.ts'
+import type { IntentGraph } from './types.ts'
 
 /**
  * Persistence for the intent ledger and intent graphs.
@@ -18,11 +18,6 @@ import type { GraphVariable, IntentGraph } from './types.ts'
  * Stores:
  *   - MemoryLedgerStore: tests and short-lived runs.
  *   - FileLedgerStore:   one JSON-lines file per company (the local host).
- *   - SanityLedgerStore: one document per entry in the company's Content
- *     Lake. Ids contain a dot ("intent-ledger.<company>.<seq>"), which keeps
- *     them out of unauthenticated reads, since intent is private to the
- *     company. Writes use createIfNotExists, so an existing entry is never
- *     overwritten.
  */
 
 export interface LedgerStore {
@@ -136,158 +131,6 @@ export class FileLedgerStore implements LedgerStore {
     const path = this.path(companyId)
     await mkdir(dirname(path), { recursive: true })
     await appendFile(path, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 })
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Sanity
-
-/** The small part of @sanity/client the store needs, so Aura carries no Sanity dependency. */
-export interface SanityLikeClient {
-  fetch<T>(query: string, params: Record<string, unknown>): Promise<T>
-  createIfNotExists<T extends { _id: string; _type: string }>(doc: T): Promise<T>
-}
-
-export interface SanityLedgerDocument {
-  _id: string
-  _type: 'intentLedgerEntry'
-  companyId: string
-  seq: number
-  at: string
-  actorId: string
-  actorRole: LedgerEntry['actor']['role']
-  changeType: IntentChange['type']
-  /** The change, exactly as hashed, as JSON. */
-  changeJson: string
-  previousJson?: string
-  reason?: string
-  prevHash: string
-  hash: string
-  signature?: string
-}
-
-export function ledgerDocumentId(companyId: string, seq: number): string {
-  checkCompanyId(companyId)
-  return `intent-ledger.${companyId}.${String(seq).padStart(8, '0')}`
-}
-
-export function toSanityLedgerDocument(companyId: string, entry: LedgerEntry): SanityLedgerDocument {
-  return {
-    _id: ledgerDocumentId(companyId, entry.seq),
-    _type: 'intentLedgerEntry',
-    companyId,
-    seq: entry.seq,
-    at: entry.at,
-    actorId: entry.actor.id,
-    actorRole: entry.actor.role,
-    changeType: entry.change.type,
-    changeJson: JSON.stringify(entry.change),
-    ...(entry.previous !== undefined ? { previousJson: JSON.stringify(entry.previous) } : {}),
-    ...(entry.reason ? { reason: entry.reason } : {}),
-    prevHash: entry.prevHash,
-    hash: entry.hash,
-    ...(entry.signature ? { signature: entry.signature } : {}),
-  }
-}
-
-export function fromSanityLedgerDocument(doc: SanityLedgerDocument): LedgerEntry {
-  return {
-    seq: doc.seq,
-    at: doc.at,
-    actor: { id: doc.actorId, role: doc.actorRole },
-    change: JSON.parse(doc.changeJson) as IntentChange,
-    ...(doc.previousJson !== undefined ? { previous: JSON.parse(doc.previousJson) as unknown } : {}),
-    ...(doc.reason ? { reason: doc.reason } : {}),
-    prevHash: doc.prevHash,
-    hash: doc.hash,
-    ...(doc.signature ? { signature: doc.signature } : {}),
-  }
-}
-
-export class SanityLedgerStore implements LedgerStore {
-  private readonly client: SanityLikeClient
-  constructor(client: SanityLikeClient) {
-    this.client = client
-  }
-  async load(companyId: string): Promise<LedgerEntry[]> {
-    checkCompanyId(companyId)
-    const docs = await this.client.fetch<SanityLedgerDocument[]>(
-      '*[_type == "intentLedgerEntry" && companyId == $companyId && !(_id in path("drafts.**"))] | order(seq asc)',
-      { companyId },
-    )
-    return docs.map(fromSanityLedgerDocument)
-  }
-  async append(companyId: string, entry: LedgerEntry): Promise<void> {
-    const doc = toSanityLedgerDocument(companyId, entry)
-    const stored = await this.client.createIfNotExists(doc)
-    if (stored.hash !== entry.hash) throw new LedgerConflictError(companyId, entry.seq)
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Intent graphs (Sanity)
-
-export interface SanityIntentGraphDocument {
-  _id: string
-  _type: 'intentGraph'
-  graphId: string
-  tenantId: string
-  objective: string
-  mode: IntentGraph['mode']
-  autonomyDepth: IntentGraph['autonomyDepth']
-  requestedBy: string
-  createdAt: string
-  variables: Array<Omit<GraphVariable, 'value' | 'sources'> & { _key: string; valueJson?: string; sourcesJson: string }>
-  edges: Array<IntentGraph['edges'][number] & { _key: string }>
-  historyJson: string
-  questionFeedbackJson?: string
-}
-
-export function toSanityIntentGraph(graph: IntentGraph): SanityIntentGraphDocument {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(graph.id)) throw new Error(`Invalid graph id "${graph.id}".`)
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(graph.tenantId)) throw new Error(`Invalid tenantId "${graph.tenantId}".`)
-  return {
-    // Namespaced by tenant so two tenants' graphs can never collide on one id.
-    _id: `intent-graph.${graph.tenantId}.${graph.id}`,
-    _type: 'intentGraph',
-    graphId: graph.id,
-    tenantId: graph.tenantId,
-    objective: graph.objective,
-    mode: graph.mode,
-    autonomyDepth: graph.autonomyDepth,
-    requestedBy: graph.requestedBy,
-    createdAt: graph.createdAt,
-    variables: graph.variables.map(({ value, sources, ...rest }, i) => ({
-      _key: `v${i}`,
-      ...rest,
-      ...(value !== undefined ? { valueJson: JSON.stringify(value) } : {}),
-      sourcesJson: JSON.stringify(sources),
-    })),
-    edges: graph.edges.map((e, i) => ({ _key: `e${i}`, ...e })),
-    historyJson: JSON.stringify(graph.history),
-    ...(graph.questionFeedback?.length ? { questionFeedbackJson: JSON.stringify(graph.questionFeedback) } : {}),
-  }
-}
-
-export function fromSanityIntentGraph(doc: SanityIntentGraphDocument): IntentGraph {
-  return {
-    id: doc.graphId,
-    tenantId: doc.tenantId,
-    objective: doc.objective,
-    mode: doc.mode,
-    autonomyDepth: doc.autonomyDepth,
-    requestedBy: doc.requestedBy,
-    createdAt: doc.createdAt,
-    variables: doc.variables.map(({ _key, valueJson, sourcesJson, ...rest }) => {
-      void _key
-      return { ...rest, ...(valueJson !== undefined ? { value: JSON.parse(valueJson) as GraphVariable['value'] } : {}), sources: JSON.parse(sourcesJson) as GraphVariable['sources'] }
-    }),
-    edges: doc.edges.map(({ _key, ...e }) => {
-      void _key
-      return e
-    }),
-    history: JSON.parse(doc.historyJson) as IntentGraph['history'],
-    ...(doc.questionFeedbackJson ? { questionFeedback: JSON.parse(doc.questionFeedbackJson) as IntentGraph['questionFeedback'] } : {}),
   }
 }
 
