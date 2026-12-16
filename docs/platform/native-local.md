@@ -142,7 +142,8 @@ kinds its readers require, its replay rule, and a test that drives the real file
 with environment configuration only. See
 [native store migrations](native-store-migrations.md).
 
-Recorded on an empty root (`core 19 native, 2 partial, 5 absent` matrix):
+Recorded on an empty root from a fresh clone at `804fe3f` on 2026-12-16
+(matrix core 26: 25 native, 0 partial, 1 absent):
 
 | Domain | Records | Content digest (SHA-256) |
 |---|---:|---|
@@ -154,13 +155,19 @@ Recorded on an empty root (`core 19 native, 2 partial, 5 absent` matrix):
 | `objectives` | 3 | `47fed1fd8caf0ca9fa7fe24bf8de241b5574a6effaba6f905688c014b4e6a869` |
 | `workflows` | 2 | `813756b46ccc1c1f149a47f19b6bf2a8955e6e0e4c45ccc85a6ad1c1721762d7` |
 | `evidence` | 6 | `64b4cc4898feb2f123283af74a2d97b16fbf19b810a6a351b021dafa770de454` |
-| `decisions` | 1 | `ed40d6925e111ee06f20158cd1e17ee36e57c72dca294336e7b82a89dbb8f73f` |
+| `decisions` | 3 | `8c145bb7dd287aea82ccc566658332c6a312bf89fbcd7eb46a36d49c8d93b20b` |
+| `decision.policy-snapshots` | 3 | `31b6957f5132538b635dc9492311ce7986daeb61ec319b92075920f51b47ba08` |
+| `decision.approvals` | 2 | `66cdca51447f64f8680e8bf2525451cdd737da4f6626f47d3c19b7f25fc169c0` |
+| `decision.audit` | 9 | `acad40000959a1d61041716f5ac8c2912d8d0f21c88c6760aa7b2e0fdef78696` |
+| `decision.rollbacks` | 1 | `9aa28721614076530feb2cce1a55f7ea577aece7ea0ab274df508c2958400963` |
+| `decision.process-definitions` | 1 | `eece0afc03bb2cf0d4532943721f452dd3694df8d9c3804c7735021c3bccf5c2` |
 | `operator.commitments` | 1 | `5e7758c48a46eac21b69a1bff13ce17059f4363c8c552f2a513b1ba7630077e3` |
 | `operator.scheduled-items` | 1 | `ed0b5d677805ae7b6bcaf38ada7acdcab645b839812bb6b32b086ebe4551d909` |
 | `operator.reviews` | 1 | `d434629b6741639c82f78554b01e48368ed566fe3b5bd8a5af8ad7cab1e0e1e6` |
 | `operator.metrics` | 1 | `9ec2966a2386652d4afb7802e363d6bc3c22d44aa6c0daab5f41a05e3524a21a` |
 | `operator.experiments` | 1 | `a9c1c0ec3eec42899245d78fc71b2c8b1780e2f6019688bf067be7a50bf99d70` |
-| **total** | **58** | `1064bb4b64b9d575c02a9b47dd74135cc03aec693ac724889ce065fa449ed9b6` |
+| `host.shadow` | 1 | `ff937e59bc8581dd97dfa8d97ef7b52518be890dfc5d90fafc52ffb3fd8a0340` |
+| **total** | **77** | `36220d9aa3e8bd136673e2c93ac9b603d3aa77663e9c623d2ae52985f98bf061` |
 
 The digest is over ids and canonical business fields, excluding storage
 timestamps, revision counters and the tenant column, so it is stable across
@@ -171,11 +178,13 @@ third tenant stays empty; and that the rehearsal and seed sources contain no
 Sanity client, GROQ or write token. A rogue record fails the audit, which the
 suite pins.
 
-What it still does not prove: a real Sanity export, asset or tombstone handling,
-a deployed restart/restore, or owner sign-off. The row is nevertheless **native**
-because the served rehearsal and its report are product-owned and fail closed;
-those four residuals are stated in its gap text and are cutover conditions, not
-gaps in the native path.
+What it still does not prove: a real Sanity export, production asset or
+tombstone evidence, a deployed restart/restore, or owner sign-off. The local
+asset manifest and tombstone reconciliation tools are exercised in the
+fresh-clone [clean-install and rehearsal evidence](../ci-status/2026-12-16-clean-install-main.md).
+The row is nevertheless **native** because the served rehearsal and its report
+are product-owned and fail closed; those residuals are stated in its gap text
+and are cutover conditions, not gaps in the native path.
 
 ### Backup and restore
 
@@ -561,26 +570,27 @@ resume path, not the publishers' bytes. The runtime is not extracted or executed
 and no inference smoke run happens here (local planning keeps its dated P-017
 evidence); detection covers CPU, memory and disk, not GPU/VRAM.
 
-## Verified on a fresh clone (2026-12-13)
+## Verified on a fresh clone (2026-12-16)
 
-A clean sandbox cloned main at `920c85f` into an empty directory, installed from
-the lockfile (`npm ci`, exit 0) and ran the native corpus rehearsal against an
-empty native database (`--root` pointed at a directory with zero files):
+A clean sandbox cloned `origin/main` at `804fe3f` into an empty directory,
+installed from the lockfile (`npm ci` with a fresh npm cache, exit 0), and ran
+the native corpus rehearsal against an empty native database (`--root` pointed
+at a directory with zero files):
 
 ```sh
 npm ci
-node --experimental-strip-types --no-warnings \
-  scripts/native-migration-rehearsal-native.ts --root <empty-dir> --tenant default --report <dir>
+npm run native:rehearsal -- --root <empty-dir> --tenant default --report <dir>
 ```
 
-The run printed 58 source records in 14 domains, every domain `=` its source
+The run printed 77 source records in 20 domains, every domain `=` its source
 digest, no absent fields, the total digest
-`sha256:1064bb4b64b9d575c02a9b47dd74135cc03aec693ac724889ce065fa449ed9b6`,
+`sha256:36220d9aa3e8bd136673e2c93ac9b603d3aa77663e9c623d2ae52985f98bf061`,
 an identical second run and passing tenant isolation, then wrote
-`rehearsal-778a9f1650b26d3a`. Those numbers are the ones the console's
-`/rehearsal` page reported for a populated database (1 report, 58 records, 14
-domains, 0 absent fields, the same total digest), so the fresh empty database and
-the populated one agree. The empty directory held 0 files before the run and 107
-after it: the 58 C1 tables plus their revisions and the ontology record files.
+`rehearsal-ce7f337053b2ea10`. The empty directory held 0 files before the run
+and 114 after it. `npm run check:clean-install`, `npm run typecheck`,
+`npm run build --workspace=@quicksilver/web`, `npm run audit:deps` and
+`npm run verify` (1980/1980 tests) also passed in that clone. The same evidence
+includes the local asset manifest and tombstone reconciliation runs; see
+[clean-install and rehearsal evidence](../ci-status/2026-12-16-clean-install-main.md).
 
 See [current status](../CURRENT-STATUS.md) for the existing operational gaps.

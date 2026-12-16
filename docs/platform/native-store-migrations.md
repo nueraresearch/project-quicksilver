@@ -155,7 +155,8 @@ time and digest agreement), changed records, unexplained extras, creation
 gaps, scope changes (`scope_excluded`, with `--scope` and `--current-scope`
 required together) and cross-tenant tombstones. Deletion records before the
 baseline export start are counted as pre-baseline reference only and are
-excluded from reconciliation.
+excluded from reconciliation. The fresh-clone run on main at `804fe3f`
+exercised both tools and recorded their counts and digests in [clean-install and rehearsal evidence](../ci-status/2026-12-16-clean-install-main.md).
 
 ## Seed corpus
 
