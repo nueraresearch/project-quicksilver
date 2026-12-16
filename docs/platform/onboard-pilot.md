@@ -141,9 +141,9 @@ confirmed decision principles (`npm run onboard -- principles import`). They
 are read from the ledger on every generate, so a retired principle stops
 applying at once.
 
-The Studio schemas `shadowRecommendation` and `auraVerdictLearner` remain
-read-only for importing pre-native records. No host or web process writes
-them.
+The native shadow rows live in the tenant-scoped host shadow store
+(`qs_shadow_recommendations` and `qs_shadow_overlays`); the legacy Sanity
+Studio schemas are deleted and no host or web process writes Sanity records.
 
 ## Feeding Aura
 

@@ -392,9 +392,9 @@ kernel returns `execute-autonomously`; any other answer refuses and leaves it
 `proposed`. The host route of the same name keeps its other meaning: withdrawing
 a proposed rollback. The Sanity decision path is retired: naming
 `QUICKSILVER_DECISION_SOURCE=sanity` or the old Sanity-mock harness does not
-select an adapter, and the entity seam fails closed on that selection. Still
-labelled as not served natively in the UI: measured evidence titles, the audit
-export, the kernel's stored explanation, and Studio record editing.
+select an adapter, and the entity seam fails closed on that selection. Measured
+evidence titles, the audit export, the kernel's stored explanation and record
+editing all resolve from the native store through the Content workspace.
 
 The operator read models have their own seam (`apps/web/lib/operator-reads.ts`).
 The queue, calendar, reviews and business dashboard read native decisions,
@@ -425,17 +425,18 @@ company-data and operator views (agent catalog, workflows, monitoring, memory)
 still read their existing sources.
 
 This is the native domain layer with a local HTTP surface, not the chassis.
-Still missing from the stages above: the remaining Studio workflows in the
-native admin (typed forms, preview, validation and relation editing), a Strapi
-chassis if one is chosen, data migration and parity rehearsal, local identity,
-and the owner sign-off that changes the default backend. Seeding, demo/history reset and
-demo decision seeding now come from the CMS module (`apps/studio/seed/native.ts`,
+Still missing from the stages above: the remaining native admin workflows
+(typed forms, preview, validation and relation editing), a Strapi chassis if
+one is chosen, data migration and parity rehearsal, local identity, and the
+owner sign-off that changes the default backend. Seeding, demo/history reset and
+demo decision seeding come from the CMS module (`apps/studio/seed/native.ts`,
 `apps/studio/lib/native-demo-reset.ts`, `apps/web/lib/native-plan.ts`,
-`quicksilver/cms/catalog-sections.ts`), so no seed or reset script imports a
-Sanity client, GROQ query or injected store client, and every legacy Sanity
-source or store selection is refused before writing anything. Sanity remains
-only for optional Studio schema deployment and Context MCP content reads,
-clearly separate from runtime storage.
+`quicksilver/cms/catalog-sections.ts`), resolving their root through
+`quicksilver/utils/store-root.ts`; no seed or reset script imports a Sanity
+client, GROQ query, token or write API, and every legacy Sanity source or store
+selection is refused before writing anything. The legacy Sanity Studio authoring
+app, schemas, config, CLI and schema deploy wrapper are deleted; optional Context
+MCP content reads remain clearly separate from runtime storage.
 
 ## Implemented First Increment: SMTP
 

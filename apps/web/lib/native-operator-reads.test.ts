@@ -472,7 +472,7 @@ test('every operator surface reads the native store, and the routes never reach 
   ]) {
     const route = readFileSync(new URL(path, import.meta.url), 'utf8')
     assert.doesNotMatch(route, /sanity-client|sanity-operator-reads/, `${path} does not reach Sanity`)
-    for (const forbidden of ['@sanity/client', 'getSanityClient', 'sanity-client', 'client.fetch(', '*[_type']) {
+    for (const forbidden of ['@sanity/client', '@sanity/', "from 'sanity'", 'getSanityClient', 'requireStudioSanityClient', 'sanity-client', 'client.fetch(', '*[_type', 'createOrReplace', 'createIfNotExists', 'SANITY_READ_TOKEN', 'SANITY_WRITE_TOKEN', 'SANITY_AUTH_TOKEN', 'SANITY_DEPLOY_TOKEN']) {
       assert.equal(route.includes(forbidden), false, `${path} holds no ${forbidden}`)
     }
   }
@@ -484,7 +484,7 @@ test('every operator surface reads the native store, and the routes never reach 
     '../app/page.tsx',
   ]) {
     const page = readFileSync(new URL(path, import.meta.url), 'utf8')
-    for (const forbidden of ['@sanity/client', 'getSanityClient', 'sanity-client', 'client.fetch(', '*[_type']) {
+    for (const forbidden of ['@sanity/client', '@sanity/', "from 'sanity'", 'getSanityClient', 'requireStudioSanityClient', 'sanity-client', 'client.fetch(', '*[_type', 'createOrReplace', 'createIfNotExists', 'SANITY_READ_TOKEN', 'SANITY_WRITE_TOKEN', 'SANITY_AUTH_TOKEN', 'SANITY_DEPLOY_TOKEN']) {
       assert.equal(page.includes(forbidden), false, `${path} holds no ${forbidden}`)
     }
   }
@@ -499,9 +499,13 @@ test('every operator surface reads the native store, and the routes never reach 
     './business-dashboard.ts',
     './attention.ts',
     './native-finance-store.ts',
+    './native-decision-store.ts',
+    './native-entity-store.ts',
+    './company-reads.ts',
+    './native-reads.ts',
   ]) {
     const lib = readFileSync(new URL(path, import.meta.url), 'utf8')
-    for (const forbidden of ['@sanity/client', 'getSanityClient', 'sanity-client', 'client.fetch(', '*[_type']) {
+    for (const forbidden of ['@sanity/client', '@sanity/', "from 'sanity'", 'getSanityClient', 'requireStudioSanityClient', 'sanity-client', 'client.fetch(', '*[_type', 'createOrReplace', 'createIfNotExists', 'SANITY_READ_TOKEN', 'SANITY_WRITE_TOKEN', 'SANITY_AUTH_TOKEN', 'SANITY_DEPLOY_TOKEN']) {
       assert.equal(lib.includes(forbidden), false, `${path} holds no ${forbidden}`)
     }
   }

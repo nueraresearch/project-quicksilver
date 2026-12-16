@@ -9,18 +9,23 @@ import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-export const NATIVE_DATA_DIR_ENV = 'QUICKSILVER_NATIVE_DATA_DIR'
+import {
+  NATIVE_DATA_DIR_ENV as SHARED_NATIVE_DATA_DIR_ENV,
+  resolveNativeStoreDir,
+} from '@quicksilver/strapi-plugin-quicksilver/utils/store-root.ts'
+
+export const NATIVE_DATA_DIR_ENV = SHARED_NATIVE_DATA_DIR_ENV
 
 export function nativeDataDir(
   env: Readonly<Record<string, string | undefined>> = process.env,
   testPrefix = 'quicksilver-web-native',
 ): string {
-  const configured = env[NATIVE_DATA_DIR_ENV]?.trim() || env.QUICKSILVER_DATA_DIR?.trim()
-  if (configured) return configured
-  if (env.NODE_TEST_CONTEXT) {
-    const dir = join(tmpdir(), `${testPrefix}-${process.pid}`)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    return dir
+  const fallback = env.NODE_TEST_CONTEXT
+    ? join(tmpdir(), `${testPrefix}-${process.pid}`)
+    : join(process.cwd(), 'data', 'native')
+  const root = resolveNativeStoreDir(env, [], fallback)
+  if (env.NODE_TEST_CONTEXT && root === fallback) {
+    mkdirSync(root, { recursive: true, mode: 0o700 })
   }
-  return join(process.cwd(), 'data', 'native')
+  return root
 }

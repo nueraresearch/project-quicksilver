@@ -64,8 +64,8 @@ validation; no effectful provider workflow has been operated, and it is not a
 multi-tenant production service. The credential-free verification path covers
 the kernel, agents, host, Aura, operator layer, web/security helpers, and
 TypeScript packages; the latest CI signal is called out below. The web app uses the native tenant store and needs no Sanity configuration.
-Studio schema tooling is optional and needs its own project configuration,
-while live-agent paths also need model credentials.
+The legacy Sanity Studio authoring app is retired; optional Context MCP content
+reads and live-agent paths keep their own configuration.
 
 | Area | Status | Evidence or next dependency |
 |---|---|---|
@@ -76,7 +76,7 @@ while live-agent paths also need model credentials.
 | Governed agent profiles and host memory API | Implemented and regression-tested; still partial for production resources and full memory recall | [Agent profiles](./docs/platform/agent-profiles.md), parity items P-017/P-018 |
 | Aura intent and provenance layer | Built foundation and tested | `npm run aura:test` |
 | Web console and API routes | Builds, auth/session flows are covered, and security/route regressions exist | `npm run build --workspace=@quicksilver/web` and seed/web route suites |
-| Sanity Studio and schema deployment | Requires dedicated project configuration | `SANITY_STUDIO_PROJECT_ID` and Sanity auth |
+| Native content workspace | Creates, edits, publishes, archives, restores and shows revisions through the native C1 store | `npm run seed:test`, `npm run verify` |
 | Native seed data | Writes the seed dataset and process definitions through the Quicksilver CMS store; no Sanity client, GROQ or write token | `npm run seed`, `npm run seed:processes`, `npm run seed:test` |
 | Live Context MCP and model-backed planning | Requires external credentials | `npm run verify:mcp` and `npm run verify:llm` |
 | Public hosting, browser OIDC and multi-tenant hosting | Render has narrow health/persistence evidence; browser OIDC sign-in and sessions are covered (P-108); multi-tenant hosting remains incomplete | [Current status](./docs/CURRENT-STATUS.md), parity items P-014, P-107 and P-108 |
@@ -124,7 +124,7 @@ are defined in the [glossary](./docs/GLOSSARY.md).
 
 ---
 
-Give Nuera Quicksilver an objective like *"Reduce production downtime by 20% without increasing OPEX."* Today, a **Nuera Quicksilver Agent** reads a structured company model stored in the native tenant store and proposes a plan. The **NQC Kernel** applies deterministic evaluation and decides what may happen. Each proposed action is auto-approved, sent to a human, or hard-blocked. Decisions, entities, operator reads and console data come from native storage; legacy Sanity selections fail closed instead of falling back. Sanity remains only for optional Studio schema deployment and Context MCP content reads.
+Give Nuera Quicksilver an objective like *"Reduce production downtime by 20% without increasing OPEX."* Today, a **Nuera Quicksilver Agent** reads a structured company model stored in the native tenant store and proposes a plan. The **NQC Kernel** applies deterministic evaluation and decides what may happen. Each proposed action is auto-approved, sent to a human, or hard-blocked. Decisions, entities, operator reads, content and console data come from native storage; legacy Sanity selections fail closed instead of falling back. The legacy Sanity Studio authoring app and schema deploy tooling are deleted; only optional Context MCP content reads remain separate.
 
 > **Nuera Quicksilver Agents propose. The NQC Kernel authorizes. The company's playbook is content, and the kernel runs it.**
 
@@ -135,11 +135,11 @@ statement of where this repository is headed. It describes the target, not
 current capability.
 
 **Infrastructure direction:** the built-in console, host, CLI, decisions,
-entities, operator reads and seeding use the Quicksilver native tenant store.
-Sanity remains optional Studio schema/deploy tooling and Context MCP content
-access, clearly separate from runtime storage. The customized Strapi chassis
-remains an optional adapter path, not a runtime requirement. See the
-[migration and parity plan](./docs/platform/native-local.md).
+entities, operator reads, content administration and seeding use the Quicksilver
+native tenant store. The legacy Sanity Studio authoring app is deleted; optional
+Context MCP content access remains clearly separate from runtime storage. The
+customized Strapi chassis remains an optional adapter path, not a runtime
+requirement. See the [migration and parity plan](./docs/platform/native-local.md).
 
 ## Quicksilver CMS Module
 
@@ -148,8 +148,8 @@ Project Quicksilver runs on its native Quicksilver CMS module under
 contradiction/decision engine and deterministic context layer written as direct
 native repositories. The Strapi chassis remains an optional adapter scaffold,
 not a runtime dependency. A clean Quicksilver installation works without an
-external Sanity project or Strapi service; Sanity stays limited to optional
-Studio schema deployment and Context MCP content configuration.
+external Sanity project or Strapi service; the legacy Sanity Studio authoring
+app is deleted and only optional Context MCP content configuration remains.
 
 Nuera Quicksilver is being built as an **intent-driven company operating
 system**. A human states an objective and whatever constraints they know, from
@@ -264,7 +264,7 @@ stateDiagram-v2
     rolled_back --> [*]
 ```
 
-- **Tighten the autonomy ceiling in Studio** by changing one number, and the next decision follows it, with no redeploy.
+- **Tighten the autonomy ceiling in the native Content workspace** by changing one number, and the next decision follows it, with no redeploy.
 - **Illegal jumps are refused** with a plain-English reason. Approve, reject and rollback always need a human click; the kernel and executor can never take them. (Per-person supervisor credentials and kernel RBAC are enforced when `QUICKSILVER_PRINCIPALS` is configured; otherwise a local instance falls back to a single supervisor token. SSO and browser sessions are on the roadmap.)
 - **Every step is stamped** with the definition's version and `_rev`, so you can see exactly which rules were in force.
 - **A broken definition stops the line.** If a state is unreachable or a guard is malformed, the kernel moves nothing rather than bypassing its own playbook.
@@ -281,7 +281,7 @@ The live app is https://project-quicksilver.vercel.app. It signs the team in thr
 5. Open `/decisions` to see every transition, who took it (kernel, human or executor) and when. Open `/workflows` for the draft workflow builder.
 6. Open `/operator/queue`, `/operator/review`, or `/operator/calendar` to inspect the Operator Organization Layer that now sits alongside the core decision and workflow surfaces.
 
-Local console, operator, decision and entity runs use the native store and need no Sanity credentials; model-backed planning needs model credentials. Optional Studio schema deployment and Context MCP use their own separate configuration. The earlier challenge build, with its own demo, lives in a separate repository:
+Local console, operator, decision, content and entity runs use the native store and need no Sanity credentials; model-backed planning needs model credentials. Optional Context MCP content reads use their own separate configuration. The earlier challenge build, with its own demo, lives in a separate repository:
 [nuerainc/quicksilver-sanity-challenge](https://github.com/nuerainc/quicksilver-sanity-challenge).
 
 ## Tests
@@ -326,7 +326,7 @@ The challenge-era stress test found real bugs: a risk formula that scored nearly
 | Layer | Choice |
 |---|---|
 | App | Next.js 16 (App Router), TypeScript 7, Tailwind; the public app is deployed to Vercel with controlled access |
-| Content & state | Native Quicksilver tenant store (decisions, entities, operator models, console data); no Sanity runtime project required. Optional Studio schema tooling uses project `f87t11g1` separately |
+| Content & state | Native Quicksilver tenant store (decisions, entities, operator models, content records, console data); no Sanity project required |
 | Agent read path | Optional Sanity **Context MCP**, in both GROQ mode (live dataset) and Knowledge Base mode (cited, with contradiction detection) |
 | Agent harness | AI SDK 6 + `@ai-sdk/mcp`, role-based models (planner + independent reviewer; Azure OpenAI in production) |
 | Authority | **NQC Kernel**: deterministic TypeScript with no LLM, fail-closed |
@@ -349,7 +349,7 @@ project-quicksilver/
 │   ├── web/            Next.js app: Operator attention queue, in-app calendar, reviews, decision log, API routes
 │   │   ├── app/operator/ queue · review · calendar
 │   │   └── app/api/    plan · query · operator/{queue,reviews,calendar} · decisions/[id]/{action,audit,execute,observe,rollback,resume}
-│   └── studio/         Nuera Quicksilver Studio: core schemas, graph schema, operator schemas, guarded seed scripts
+│   └── studio/         Native seed, smoke and demo tooling; no Sanity authoring app
 ├── packages/
 │   ├── kernel/         Deterministic authority, NQC, workflows, run runtime (no LLM)
 │   ├── agent/          Planner, reviewer, query agent, MCP bindings, model roles
@@ -374,15 +374,13 @@ npm ci
 npm run verify             # no external credentials required
 cp .env.example .env
 # The console uses the native store; no Sanity runtime token is needed.
-# Optional Studio schema deployment and Context MCP endpoints use their own settings.
-npm run dev:studio
+# Optional Context MCP endpoints use their own settings.
 npm run dev:web
 ```
 
-The console, operator reads, decisions and entities use the native tenant
-store. Optional Studio schema tooling uses project `f87t11g1`; configure
-`SANITY_STUDIO_PROJECT_ID` and `SANITY_STUDIO_DATASET` only for that tooling.
-Context MCP content reads use `SANITY_CONTEXT_MCP_URL` and
+The console, operator reads, decisions, content and entities use the native
+tenant store. The legacy Sanity Studio authoring app and schema deploy tooling
+are deleted. Context MCP content reads use `SANITY_CONTEXT_MCP_URL` and
 `SANITY_CONTEXT_TOKEN` when configured. Set
 `QUICKSILVER_PROCESS_ENGINE=on` to run the existing Decision Lifecycle process
 engine from the native process definitions.

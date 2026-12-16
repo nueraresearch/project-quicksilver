@@ -3,13 +3,8 @@
   "version": "0.8.0",
   "private": true,
   "license": "MIT",
-  "description": "Quicksilver — Sanity Studio (schema authoring)",
+  "description": "Quicksilver — native seeding, smoke and demo tooling",
   "scripts": {
-    "dev": "tsx scripts/dev-preflight.ts && sanity dev",
-    "start": "sanity start",
-    "build": "sanity build",
-    "deploy": "sanity deploy",
-    "schema:deploy": "tsx scripts/deploy-schema.ts",
     "smoke": "tsx scripts/smoke-test.ts",
     "seed": "tsx seed/loader.ts",
     "seed:processes": "tsx seed/processes.ts",
@@ -21,17 +16,7 @@
     "demo:email-proof": "tsx scripts/demo-email-proof.ts",
     "demo:post-check": "tsx scripts/demo-post-check.ts"
   },
-  "dependencies": {
-    "@sanity/vision": "6.23.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "sanity": "6.23.0",
-    "sanity-plugin-workflow": "^3.0.52",
-    "styled-components": "^6.6.0"
-  },
   "devDependencies": {
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
     "tsx": "^4.19.2",
     "typescript": "^7.0.2"
   }

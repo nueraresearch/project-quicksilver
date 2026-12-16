@@ -15,8 +15,7 @@
  *               console, so it must not print that it did.
  *   3. live   - start `npm run dev` with every provider credential removed and
  *               require the console to answer. Start the native host and the
- *               operator CLI from the same scrubbed environment, then check
- *               Studio's refusal.
+ *               operator CLI from the same scrubbed environment.
  *
  * Credential-free: no provider calls, no keys, no accounts.
  */
@@ -39,9 +38,6 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
 const readJson = (relative) => JSON.parse(readFileSync(join(root, relative), 'utf8'))
 const rootPackage = readJson('package.json')
-
-/** Workspaces whose dev script cannot start without configuration, and what it needs. */
-const CONFIG_REQUIRED = new Map([['@quicksilver/studio', 'SANITY_STUDIO_PROJECT_ID']])
 
 /** Anything that would make a "zero configuration" run secretly configured. */
 const CREDENTIAL_PREFIXES = [
@@ -115,11 +111,6 @@ if (started.size === 0) fail('`npm run dev` does not start any workspace')
 if (!started.has('@quicksilver/web')) fail('`npm run dev` must start the web console')
 for (const name of started) {
   if (!workspaces.has(name)) fail(`\`npm run dev\` starts an unknown workspace: ${name}`)
-}
-for (const [name, requirement] of CONFIG_REQUIRED) {
-  if (started.has(name)) {
-    fail(`\`npm run dev\` starts ${name}, which needs ${requirement}. It belongs to \`npm run dev:all\`.`)
-  }
 }
 if (failures.length === 0) note(`\`npm run dev\` starts only ${[...started].join(', ')}`)
 
@@ -357,40 +348,12 @@ async function checkOperatorCli() {
   else note('Operator CLI answers --queue with no provider credential or Sanity configuration')
 }
 
-// ── 4. Studio refuses and explains, rather than failing inside the CLI ────
-
-async function checkStudioRefusal() {
-  const child = spawn(npm, ['run', 'dev', '--workspace=@quicksilver/studio'], {
-    cwd: root,
-    env: scrubbedEnv(),
-    shell,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  let output = ''
-  child.stdout.on('data', (chunk) => { output += String(chunk) })
-  child.stderr.on('data', (chunk) => { output += String(chunk) })
-  const code = await new Promise((done) => {
-    const timer = setTimeout(() => {
-      try { child.kill('SIGKILL') } catch { /* already gone */ }
-      done('timeout')
-    }, 90_000)
-    child.on('exit', (value) => {
-      clearTimeout(timer)
-      done(value)
-    })
-  })
-  if (code === 0) fail('Studio started without SANITY_STUDIO_PROJECT_ID; it must refuse and explain what it needs')
-  else if (!output.includes('Zero-config console')) fail(`Studio refused without naming the zero-config path\n${tail(output)}`)
-  else note('Studio refuses without its project and names the zero-config console instead')
-}
-
 async function main() {
   if (present.length === 0) {
     await checkConsole()
     await checkNativeHost()
     await checkOperatorCli()
   }
-  await checkStudioRefusal()
 
   for (const message of notes) console.log(`  ok    ${message}`)
   for (const message of skipped) console.error(`  SKIP  ${message}`)

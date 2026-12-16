@@ -71,7 +71,7 @@ function fixture({ withEnv, withDev = true, withServer = false, withNativeHost =
     join(dir, 'apps', 'web', 'package.json'),
     JSON.stringify({ name: '@quicksilver/web', scripts: { dev: 'next dev' } }),
   )
-  if (withEnv) writeFileSync(join(dir, '.env'), 'SANITY_STUDIO_PROJECT_ID=example\n')
+  if (withEnv) writeFileSync(join(dir, '.env'), 'OPENAI_API_KEY=example\n')
 
   const npm = join(dir, 'bin', 'npm')
   const serverLines = withServer
@@ -98,10 +98,6 @@ function fixture({ withEnv, withDev = true, withServer = false, withNativeHost =
     [
       '#!/usr/bin/env node',
       "const args = process.argv.slice(2).join(' ')",
-      "if (args.includes('--workspace=@quicksilver/studio')) {",
-      "  console.log('Zero-config console: run npm run dev at the repository root.')",
-      '  process.exit(1)',
-      '}',
       ...serverLines,
       withServer ? "if (!args.includes('dev')) process.exit(1)" : 'process.exit(1)',
       '',
@@ -140,7 +136,6 @@ test('a console that starts with no configuration passes and exits 0', { skip: p
     assert.equal(result.status, 0, `a clean start must pass:\n${output}`)
     assert.match(output, /CLEAN INSTALL CHECK PASSED/, 'a clean start names itself as passed')
     assert.match(output, /console answered 200/, 'the live console pages are reported')
-    assert.match(output, /Studio refuses without its project and names the zero-config console instead/)
   } finally {
     rmSync(fixtureDir.dir, { recursive: true, force: true })
   }

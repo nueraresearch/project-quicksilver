@@ -19,7 +19,7 @@ import { after, test } from 'node:test'
 
 import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
 import { seed } from '../seed/index.ts'
-import { seedNatively, seedProcessesNatively } from '../seed/native.ts'
+import { nativeSeedRoot, seedNatively, seedProcessesNatively } from '../seed/native.ts'
 
 const TENANT = 'tenant-native-seed'
 const OTHER = 'tenant-native-seed-other'
@@ -122,6 +122,32 @@ test('a second seed writes nothing and leaves every file byte-identical', async 
   assert.deepEqual(filesUnder(directory, TENANT), afterProcesses)
 })
 
+test('the seed root follows the shared ontology resolver and writes where decisions and entities live', async () => {
+  const entityRoot = root()
+  const decisionRoot = root()
+  const dataRoot = root()
+  const sharedRoot = root()
+  const env = {
+    QUICKSILVER_NATIVE_ENTITY_STORE_DIR: entityRoot,
+    QUICKSILVER_NATIVE_DECISION_STORE_DIR: decisionRoot,
+    QUICKSILVER_NATIVE_DATA_DIR: dataRoot,
+    QUICKSILVER_DATA_DIR: sharedRoot,
+  }
+  assert.equal(nativeSeedRoot(env), entityRoot, 'the entity override wins')
+  assert.equal(nativeSeedRoot({ ...env, QUICKSILVER_NATIVE_ENTITY_STORE_DIR: undefined }), decisionRoot, 'the decision override is shared')
+  assert.equal(nativeSeedRoot({ QUICKSILVER_NATIVE_DATA_DIR: dataRoot, QUICKSILVER_DATA_DIR: sharedRoot }), dataRoot)
+  assert.equal(nativeSeedRoot({ QUICKSILVER_DATA_DIR: sharedRoot }), sharedRoot)
+  assert.match(nativeSeedRoot({}), /data[\\/]native$/)
+
+  const seeded = await seedNatively({ tenantId: TENANT, actorId: 'seed-test', env: { QUICKSILVER_NATIVE_DECISION_STORE_DIR: decisionRoot } })
+  assert.equal(seeded.root, decisionRoot)
+  const repository = repositoryAt(decisionRoot)
+  const scope = { tenantId: TENANT, principalId: 'seed-test' }
+  assert.equal((await repository.list(scope, 'entity')).length, seed.entities.length)
+  assert.equal((await repository.list(scope, 'decision')).length, seed.decisions.length)
+  assert.equal(existsSync(join(entityRoot, TENANT)), false, 'the unused override received no files')
+})
+
 test('a seed root that cannot be opened as a store fails closed', async () => {
   const directory = root()
   const notADirectory = join(directory, 'not-a-store')
@@ -188,7 +214,7 @@ test('native seeding refuses every legacy Sanity selector before writing anythin
 test('the seed path has no Sanity client, GROQ or write token', () => {
   for (const file of ['../seed/loader.ts', '../seed/processes.ts', '../seed/native.ts']) {
     const source = readFileSync(new URL(file, import.meta.url), 'utf8')
-    for (const forbidden of ['@sanity/client', 'getSanityClient', 'requireStudioSanityClient', 'SANITY_WRITE_TOKEN', 'createOrReplace', 'client.fetch(', '*[_type']) {
+    for (const forbidden of ['@sanity/client', '@sanity/', "from 'sanity'", 'getSanityClient', 'requireStudioSanityClient', 'sanity-client', 'SANITY_READ_TOKEN', 'SANITY_WRITE_TOKEN', 'SANITY_AUTH_TOKEN', 'SANITY_DEPLOY_TOKEN', 'SANITY_STUDIO_PROJECT_ID', 'createOrReplace', 'createIfNotExists', 'client.fetch(', '*[_type']) {
       assert.equal(source.includes(forbidden), false, `${file} still references ${forbidden}`)
     }
   }

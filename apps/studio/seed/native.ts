@@ -19,6 +19,7 @@ import { assertNativeEntitySelection } from '../../../quicksilver/engine/entityD
 import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
 import type { NewOntologyRecord, OntologyType } from '../../../quicksilver/utils/types.ts'
 import { refuse } from '../../../quicksilver/utils/refusal.ts'
+import { resolveNativeOntologyStoreDir } from '../../../quicksilver/utils/store-root.ts'
 import { organization } from './organization.ts'
 import { departments } from './departments.ts'
 import { capabilities } from './capabilities.ts'
@@ -42,11 +43,13 @@ import type {
 
 const seed = { organization, departments, capabilities, entities, policies, objectives, workflows, evidence, decisions }
 
-/** The repo-root native data directory, so `npm run seed` and the host agree. */
+/**
+ * The repo-root native data directory, so `npm run seed` and the host agree.
+ * It resolves through the shared ontology resolver: entity/decision store
+ * overrides, then `QUICKSILVER_NATIVE_DATA_DIR`, then `QUICKSILVER_DATA_DIR`.
+ */
 export function nativeSeedRoot(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  return env.QUICKSILVER_NATIVE_DATA_DIR?.trim()
-    || env.QUICKSILVER_DATA_DIR?.trim()
-    || fileURLToPath(new URL('../../../data/native', import.meta.url))
+  return resolveNativeOntologyStoreDir(env, fileURLToPath(new URL('../../../data/native', import.meta.url)))
 }
 
 export function nativeSeedTenant(env: Readonly<Record<string, string | undefined>> = process.env): string {

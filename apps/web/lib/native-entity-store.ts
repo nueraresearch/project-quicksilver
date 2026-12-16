@@ -18,11 +18,12 @@ import { FileStore, TenantRepository, type OntologyRepository } from '@quicksilv
 import type { OntologyRecord, TenantScope } from '@quicksilver/strapi-plugin-quicksilver/utils/types.ts'
 
 import { ENTITY_DIRECTORY_LIMIT, type CapabilityRow, type Company } from './company-model.ts'
+import { resolveNativeOntologyStoreDir } from '@quicksilver/strapi-plugin-quicksilver/utils/store-root.ts'
 import type { NativeCaller } from './native-host.ts'
 import { nativeDataDir } from './native-store-dir.ts'
 import { resolveCallerTenant } from './native-tenant.ts'
 
-export const NATIVE_ENTITY_STORE_ENV = 'QUICKSILVER_NATIVE_ENTITY_STORE_DIR'
+export { NATIVE_ENTITY_STORE_ENV } from '@quicksilver/strapi-plugin-quicksilver/utils/store-root.ts'
 
 /**
  * The tenant's native entity directory, sharing the console's data root.
@@ -33,9 +34,7 @@ export const NATIVE_ENTITY_STORE_ENV = 'QUICKSILVER_NATIVE_ENTITY_STORE_DIR'
  * cannot see.
  */
 export function nativeEntityStoreDir(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  return env[NATIVE_ENTITY_STORE_ENV]?.trim()
-    || env.QUICKSILVER_NATIVE_DECISION_STORE_DIR?.trim()
-    || nativeDataDir(env, 'quicksilver-web-entities')
+  return resolveNativeOntologyStoreDir(env, nativeDataDir(env, 'quicksilver-web-entities'))
 }
 
 export interface NativeEntityDomain {

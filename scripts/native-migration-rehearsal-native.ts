@@ -697,7 +697,23 @@ function assertNoSanity(problems: string[]): void {
     'apps/web/app/api/rehearsal/[id]/route.ts',
   ]
   // Split so this checker's own list does not trip its scan.
-  const forbidden = ['@sanity' + '/client', 'getSanity' + 'Client', 'requireStudio' + 'SanityClient', 'SANITY_' + 'WRITE_TOKEN', 'client.' + 'fetch(', '*[_' + 'type']
+  const forbidden = [
+    '@sanity' + '/client',
+    '@sanity' + '/',
+    'from ' + "'sanity'",
+    'getSanity' + 'Client',
+    'requireStudio' + 'SanityClient',
+    'sanity' + '-client',
+    'SANITY_' + 'READ_TOKEN',
+    'SANITY_' + 'WRITE_TOKEN',
+    'SANITY_' + 'AUTH_TOKEN',
+    'SANITY_' + 'DEPLOY_TOKEN',
+    'SANITY_' + 'STUDIO_PROJECT_ID',
+    'client.' + 'fetch(',
+    '*[_' + 'type',
+    'createOr' + 'Replace',
+    'createIf' + 'NotExists',
+  ]
   for (const file of files) {
     const source = readFileSync(path.resolve(file), 'utf8')
     for (const token of forbidden) {

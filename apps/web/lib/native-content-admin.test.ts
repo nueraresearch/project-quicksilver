@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { createNativeHost } from '@quicksilver/strapi-plugin-quicksilver/host/server.ts'
+import { createHostContentStore } from '@quicksilver/strapi-plugin-quicksilver/host/content-store.ts'
 import { digestToken } from '@quicksilver/strapi-plugin-quicksilver/host/config.ts'
 import {
   ContentAdminRefusal,
@@ -17,6 +19,7 @@ import {
   contentAdminUpdate,
   nativeContentStoreDir,
 } from './native-content-admin.ts'
+import { nativeOperatorStoreDir } from './native-operator-store.ts'
 
 const caller = { principalId: 'entity-content-admin', principalKind: 'human' as const }
 
@@ -70,6 +73,32 @@ test('the native content admin creates, edits, publishes, archives, deletes and 
       () => contentAdminGet(caller, 'qs_policies', 'policy-native', tenantB),
       (error: unknown) => error instanceof ContentAdminRefusal && error.status === 403 && error.code === 'tenant-mismatch',
     )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the content root follows the shared native priority and matches the operator root', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'qs-content-admin-root-'))
+  try {
+    const testEnv = { NODE_TEST_CONTEXT: '1' }
+    assert.equal(nativeContentStoreDir(testEnv), nativeOperatorStoreDir(testEnv), 'the in-process fallback is the operator root')
+    for (const key of ['QUICKSILVER_NATIVE_OPERATOR_STORE_DIR', 'QUICKSILVER_NATIVE_DATA_DIR', 'QUICKSILVER_DATA_DIR'] as const) {
+      const configured = { ...testEnv, [key]: root }
+      assert.equal(nativeContentStoreDir(configured), root, `${key} sets the content root`)
+      assert.equal(nativeContentStoreDir(configured), nativeOperatorStoreDir(configured), `${key} is shared with the operator store`)
+    }
+    const override = {
+      ...testEnv,
+      QUICKSILVER_NATIVE_CONTENT_STORE_DIR: join(root, 'content'),
+      QUICKSILVER_NATIVE_OPERATOR_STORE_DIR: join(root, 'operator'),
+    }
+    assert.equal(nativeContentStoreDir(override), join(root, 'content'), 'the content override wins over the operator root')
+
+    const env = { QUICKSILVER_NATIVE_OPERATOR_STORE_DIR: root, QUICKSILVER_TENANT_ID: 'tenant-a' }
+    await contentAdminCreate(caller, 'qs_policies', { name: 'Shared root policy' }, 'policy-shared-root', env)
+    const fromOperatorRoot = createHostContentStore(root)
+    assert.equal((await fromOperatorRoot.get('tenant-a', 'qs_policies', 'policy-shared-root')).name, 'Shared root policy')
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -132,5 +161,57 @@ test('the content admin uses the native host when one is configured', async () =
   } finally {
     await host.close()
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('no content runtime reaches Sanity, a token or a write API, and the boundary ledger names none', () => {
+  const runtime = [
+    './native-content-admin.ts',
+    './content-admin-http.ts',
+    './native-rehearsal-admin.ts',
+    './native-host.ts',
+    '../app/content/page.tsx',
+    '../app/api/content/route.ts',
+    '../app/api/content/[store]/route.ts',
+    '../app/api/content/[store]/[id]/route.ts',
+    '../app/api/content/[store]/[id]/publish/route.ts',
+    '../app/api/content/[store]/[id]/archive/route.ts',
+    '../app/api/content/[store]/[id]/delete/route.ts',
+    '../app/api/content/[store]/[id]/restore/route.ts',
+    '../app/api/content/[store]/[id]/revisions/route.ts',
+    '../../../quicksilver/host/content-store.ts',
+    '../../../quicksilver/host/server.ts',
+    '../../../quicksilver/host/main.ts',
+    '../../../quicksilver/host/plugin.ts',
+    '../../../quicksilver/cms/catalog.ts',
+    '../../../quicksilver/cms/catalog-sections.ts',
+    '../../../quicksilver/utils/store-root.ts',
+  ]
+  const forbidden = [
+    '@sanity/client',
+    '@sanity/',
+    "from 'sanity'",
+    'getSanityClient',
+    'requireStudioSanityClient',
+    'sanity-client',
+    'client.fetch(',
+    '*[_type',
+    'createOrReplace',
+    'createIfNotExists',
+    'SANITY_READ_TOKEN',
+    'SANITY_WRITE_TOKEN',
+    'SANITY_AUTH_TOKEN',
+    'SANITY_DEPLOY_TOKEN',
+    'SANITY_STUDIO_PROJECT_ID',
+  ]
+  for (const path of runtime) {
+    const source = readFileSync(new URL(path, import.meta.url), 'utf8')
+    for (const token of forbidden) {
+      assert.equal(source.includes(token), false, `${path} holds no ${token}`)
+    }
+  }
+  const allowlist = JSON.parse(readFileSync(new URL('./sanity-boundary.allowlist.json', import.meta.url), 'utf8')) as { entries: Array<{ path: string }> }
+  for (const entry of allowlist.entries) {
+    assert.doesNotMatch(entry.path, /content|studio|seed/, `${entry.path} is not a content or Studio module`)
   }
 })

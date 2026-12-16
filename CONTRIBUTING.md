@@ -1,6 +1,6 @@
 # Contributing to Nuera Quicksilver
 
-Thanks for contributing. Nuera Quicksilver is a TypeScript monorepo for a governed automation platform. The repository contains a web console, Sanity Studio, a deterministic kernel, agent adapters, a single-tenant host, and internal SDK foundations.
+Thanks for contributing. Nuera Quicksilver is a TypeScript monorepo for a governed automation platform. The repository contains a web console, native content/seed tooling, a deterministic kernel, agent adapters, a single-tenant host, and internal SDK foundations.
 
 ## Before you start
 
@@ -19,7 +19,7 @@ npm run verify
 npm run build --workspace=@quicksilver/web
 ```
 
-`npm run verify` runs the credential-free regression suites and TypeScript checks. It does not deploy schemas, seed Sanity, call an LLM provider, or build the Sanity Studio.
+`npm run verify` runs the credential-free regression suites and TypeScript checks. It does not seed Sanity or call an LLM provider; the legacy Sanity Studio authoring app is retired.
 
 **Run the web build too.** `verify` type-checks but never bundles, so a change can pass every test and still fail to deploy. CI runs `web-build` as a required check for exactly this reason; reproduce it locally before opening a pull request:
 
@@ -27,13 +27,11 @@ npm run build --workspace=@quicksilver/web
 npm run build --workspace=@quicksilver/web
 ```
 
-That build is credential-free. The full workspace build is not, because Studio needs a configured dedicated Sanity project:
+That build is credential-free. The full workspace build runs every workspace that declares a build script and no longer needs a Sanity project; the legacy Studio authoring app is deleted:
 
 ```bash
 npm run build
 ```
-
-The web application can build without live credentials. The Studio build requires a valid `SANITY_STUDIO_PROJECT_ID` for the dedicated Nuera Quicksilver project.
 
 ## Useful commands
 
@@ -41,11 +39,9 @@ The web application can build without live credentials. The Studio build require
 |---|---|---:|
 | `npm run verify` | Regression suites and type checks | No |
 | `npm run build --workspace=@quicksilver/web` | Build the web console (CI's `web-build`) | No |
-| `npm run build` | Build all workspaces | Dedicated Sanity project for Studio |
+| `npm run build` | Build all workspaces with a build script | No |
 | `npm run dev:web` | Start the Next.js console | Usually yes for live routes |
-| `npm run dev:studio` | Start Sanity Studio | Dedicated Sanity project |
-| `npm run schema:deploy` | Deploy Studio schemas | Sanity auth |
-| `npm run seed` | Seed the dedicated Sanity dataset | Sanity auth and write token |
+| `npm run seed` | Seed the native ontology store | No |
 | `npm run verify:mcp` | Check Sanity Context MCP | Context MCP credentials |
 | `npm run verify:llm` | Check configured model providers | Model credentials |
 | `npm run host:test` | Test the hosted runtime | No |
@@ -68,7 +64,7 @@ npm run typecheck
 - `packages/host` contains the single-tenant worker process, management API, vault, logs, metrics, and CLI surfaces.
 - `packages/aura` contains the intent and provenance layer. It may update agent-inferred beliefs only through governed paths.
 - `apps/web` contains the console and API routes.
-- `apps/studio` contains Sanity schemas and seed tooling.
+- `apps/studio` contains native seed, smoke and demo tooling; it has no Sanity client, token or authoring app.
 
 ## Non-negotiable design rules
 

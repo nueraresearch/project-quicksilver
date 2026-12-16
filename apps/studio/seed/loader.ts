@@ -4,8 +4,9 @@
  * Run with:
  *   npm run seed
  *
- * Where it writes:
- *   QUICKSILVER_NATIVE_DATA_DIR  (or QUICKSILVER_DATA_DIR, or ./data/native)
+ * Where it writes (shared ontology root resolver):
+ *   QUICKSILVER_NATIVE_ENTITY_STORE_DIR / QUICKSILVER_NATIVE_DECISION_STORE_DIR
+ *   QUICKSILVER_NATIVE_DATA_DIR / QUICKSILVER_DATA_DIR / <repo>/data/native
  *   QUICKSILVER_TENANT_ID        (default: `default`)
  *
  * There is no Sanity client, no GROQ and no write token in this path: the

@@ -28,7 +28,7 @@ import { resolveCallerTenant } from './native-tenant.ts'
 import type { CompanyModelReads, DecisionDetail, DecisionList, DecisionRow } from './company-model.ts'
 import type { NativeCaller } from './native-host.ts'
 
-export const NATIVE_DECISION_STORE_ENV = 'QUICKSILVER_NATIVE_DECISION_STORE_DIR'
+export { NATIVE_DECISION_STORE_ENV } from '@quicksilver/strapi-plugin-quicksilver/utils/store-root.ts'
 
 /** The canonical lifecycle definition, re-exported so decision callers keep one import. */
 export { DECISION_LIFECYCLE_PROCESS }

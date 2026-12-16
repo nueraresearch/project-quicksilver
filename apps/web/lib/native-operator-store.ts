@@ -20,6 +20,7 @@ import { FileStore } from '@quicksilver/strapi-plugin-quicksilver/cms/file-store
 import { createRepositories, type RepositoryMap } from '@quicksilver/strapi-plugin-quicksilver/cms/repositories.ts'
 import { assertNativeEntitySelection } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
 import { refuse } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
+import { resolveNativeOperatorStoreDir } from '@quicksilver/strapi-plugin-quicksilver/utils/store-root.ts'
 
 import type { DecisionInput } from './attention.ts'
 import { summarizeDecisions, type BusinessOverview, type DecisionSnapshot, type ExperimentSnapshot, type OperatingMetric } from './business-dashboard.ts'
@@ -27,7 +28,7 @@ import { expectedActionFingerprint, openNativeDecisionDomain, type NativeDecisio
 import type { NativeCaller } from './native-host.ts'
 import { resolveCallerTenant } from './native-tenant.ts'
 
-export const NATIVE_OPERATOR_STORE_ENV = 'QUICKSILVER_NATIVE_OPERATOR_STORE_DIR'
+export { NATIVE_OPERATOR_STORE_ENV } from '@quicksilver/strapi-plugin-quicksilver/utils/store-root.ts'
 
 const OPERATOR_PAGE_LIMIT = 100
 const ATTENTION_STATUSES = ['awaiting-approval', 'proposed', 'rollback-proposed']
@@ -37,14 +38,14 @@ const SCHEDULED_STATUSES: readonly ScheduledItemStatus[] = ['upcoming', 'done', 
 
 /** Where the native operator records live. */
 export function nativeOperatorStoreDir(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  const configured = env[NATIVE_OPERATOR_STORE_ENV]?.trim() || env.QUICKSILVER_NATIVE_DATA_DIR?.trim() || env.QUICKSILVER_DATA_DIR?.trim()
-  if (configured) return configured
-  if (env.NODE_TEST_CONTEXT) {
-    const dir = join(tmpdir(), `quicksilver-web-operator-${process.pid}`)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    return dir
+  const fallback = env.NODE_TEST_CONTEXT
+    ? join(tmpdir(), `quicksilver-web-operator-${process.pid}`)
+    : join(process.cwd(), 'data', 'native')
+  const root = resolveNativeOperatorStoreDir(env, fallback)
+  if (env.NODE_TEST_CONTEXT && root === fallback) {
+    mkdirSync(root, { recursive: true, mode: 0o700 })
   }
-  return join(process.cwd(), 'data', 'native')
+  return root
 }
 
 function tenantId(caller: NativeCaller, env: Readonly<Record<string, string | undefined>>): string {

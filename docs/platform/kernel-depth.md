@@ -357,10 +357,10 @@ elsewhere in the graph don't block unrelated capabilities.
 
 ## Wiring notes
 
-- The Studio schemas have the new fields:
+- Native policy and capability records carry the new fields:
   - policy: `lineageId`, `version`
   - capability: `inherits`, `requires`, `conflictsWith`, `riskMultiplier`
-- Run `npm run schema:deploy` to publish them.
+- Seed writes them directly through the native ontology store; the legacy Sanity schema deploy is deleted.
 - The web plan route (`apps/web/app/api/plan/route.ts`) passes all of this to
   `authorize()`. Its queries and document mapping live in
   `packages/kernel/src/model-document.ts` and are all parameterized:

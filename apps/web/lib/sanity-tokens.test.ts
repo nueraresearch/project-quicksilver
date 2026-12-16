@@ -16,7 +16,6 @@ const REPO = fileURLToPath(new URL('../../../', import.meta.url))
 /** The only files allowed to call @sanity/client's createClient or read the Sanity token variables, and why. */
 const CLIENT_HELPERS = new Map([
   ['packages/kernel/src/sanity-tokens.ts', 'the shared read/write token choice (reads env, creates no client)'],
-  ['apps/studio/scripts/deploy-schema.ts', 'schema deploys: clears SANITY_AUTH_TOKEN so the Sanity CLI uses SANITY_DEPLOY_TOKEN or a login session; creates no client'],
 ])
 
 function sourceFiles(dir: string): string[] {

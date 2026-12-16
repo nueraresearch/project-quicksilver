@@ -120,7 +120,7 @@ test('a planned decision is stored natively with a policy snapshot and audit ent
 test('the plan and decision stores hold no Sanity client or query', () => {
   for (const file of ['native-plan.ts', 'native-decision-store.ts']) {
     const source = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8')
-    for (const forbidden of ['@sanity/client', 'getSanityClient', 'client.fetch(', '*[_type']) {
+    for (const forbidden of ['@sanity/client', '@sanity/', "from 'sanity'", 'getSanityClient', 'requireStudioSanityClient', 'sanity-client', 'client.fetch(', '*[_type', 'createOrReplace', 'createIfNotExists', 'SANITY_READ_TOKEN', 'SANITY_WRITE_TOKEN', 'SANITY_AUTH_TOKEN', 'SANITY_DEPLOY_TOKEN']) {
       assert.equal(source.includes(forbidden), false, `${file} still references ${forbidden}`)
     }
   }

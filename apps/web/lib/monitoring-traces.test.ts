@@ -4,7 +4,7 @@ import { test } from 'node:test'
 
 const page = readFileSync(new URL('../app/monitoring/traces/page.tsx', import.meta.url), 'utf8')
 const route = readFileSync(new URL('../app/api/monitoring/traces/route.ts', import.meta.url), 'utf8')
-const schema = readFileSync(new URL('../../studio/schemas/telemetry-trace-span.ts', import.meta.url), 'utf8')
+const store = readFileSync(new URL('./telemetry-store.ts', import.meta.url), 'utf8')
 const docs = readFileSync(new URL('../../../docs/platform/observability.md', import.meta.url), 'utf8')
 
 test('trace dashboard is discoverable, filterable, refreshable, and responsive', () => {
@@ -25,6 +25,6 @@ test('trace API is authenticated, tenant-scoped, bounded, and excludes payload d
   assert.match(route, /z\.coerce\.number\(\)\.int\(\)\.min\(1\)\.max\(500\)/)
   assert.match(route, /cache-control': 'no-store'/)
   assert.doesNotMatch(route, /request\.json|toolArguments|agentOutput/)
-  assert.doesNotMatch(schema, /defineField\(\{\s*name:\s*['"](?:prompt|agentOutput|toolArguments|secret|reasoningTrace)['"]/i)
+  assert.doesNotMatch(store, /prompt:|agentOutput:|toolArguments:|reasoningTrace:/)
   assert.match(docs, /It is not provider billing/)
 })

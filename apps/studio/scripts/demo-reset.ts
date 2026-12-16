@@ -15,6 +15,7 @@
 import { legacySanitySelection } from '../../../quicksilver/engine/entityDirectory.ts'
 import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
 import { ONTOLOGY_TYPES } from '../../../quicksilver/utils/types.ts'
+import { resolveNativeOntologyStoreDir } from '../../../quicksilver/utils/store-root.ts'
 import { demoModeOn } from '../../web/lib/demo-mode.ts'
 import { resetDemoNatively } from '../lib/native-demo-reset.ts'
 
@@ -31,8 +32,12 @@ async function main(): Promise<void> {
     fail(`${retired}=sanity is retired; the demo reset is native only.`)
   }
   if (!demoModeOn(process.env)) fail('NEXT_PUBLIC_QUICKSILVER_DEMO_MODE=on is required; this resets a public demo tenant only.')
-  const root = (process.env.QUICKSILVER_NATIVE_DATA_DIR ?? process.env.QUICKSILVER_DATA_DIR ?? '').trim()
-  if (root === '') fail('QUICKSILVER_NATIVE_DATA_DIR must name the demo data directory; there is no default on purpose.')
+  const root = resolveNativeOntologyStoreDir(process.env, '')
+  if (root === '') {
+    fail(
+      'QUICKSILVER_NATIVE_ENTITY_STORE_DIR, QUICKSILVER_NATIVE_DECISION_STORE_DIR, QUICKSILVER_NATIVE_DATA_DIR or QUICKSILVER_DATA_DIR must name the demo data directory; there is no default on purpose.',
+    )
+  }
   const tenantId = (process.env.QUICKSILVER_TENANT_ID ?? '').trim()
   if (!/^demo[a-z0-9._-]*$/i.test(tenantId)) fail('QUICKSILVER_TENANT_ID must start with "demo"; a private tenant is never reset.')
 

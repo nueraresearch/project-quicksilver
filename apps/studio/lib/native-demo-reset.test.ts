@@ -63,7 +63,7 @@ test('the native reset refuses legacy Sanity selectors before deleting or seedin
 
 test('the native reset source has no Sanity client, GROQ or write token', () => {
   const source = readFileSync(new URL('./native-demo-reset.ts', import.meta.url), 'utf8')
-  for (const forbidden of ['@sanity/client', 'getSanityClient', 'requireStudioSanityClient', 'SANITY_WRITE_TOKEN', 'client.fetch(', '*[_type']) {
+  for (const forbidden of ['@sanity/client', '@sanity/', "from 'sanity'", 'getSanityClient', 'requireStudioSanityClient', 'sanity-client', 'SANITY_READ_TOKEN', 'SANITY_WRITE_TOKEN', 'SANITY_AUTH_TOKEN', 'SANITY_DEPLOY_TOKEN', 'SANITY_STUDIO_PROJECT_ID', 'createOrReplace', 'createIfNotExists', 'client.fetch(', '*[_type']) {
     assert.equal(source.includes(forbidden), false, `the native reset still references ${forbidden}`)
   }
 })

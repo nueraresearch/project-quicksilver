@@ -1,10 +1,12 @@
 # Quicksilver CMS Module
 
 This directory is the Quicksilver-owned backend that replaces Sanity as the
-project's default content and company-model store. Sanity remains the source of
-truth for the running console until the cutover gate in
-[`docs/platform/native-local.md`](../docs/platform/native-local.md) passes; the
-module is not the default yet, and this README does not claim it is.
+project's default content and company-model store. The console, host, CLI,
+operator reads, content administration and seeding use it; the legacy Sanity
+Studio authoring app is deleted, and every native store resolves its root
+through [`utils/store-root.ts`](./utils/store-root.ts). The owner sign-off and
+the remaining gate rows are recorded in
+[`docs/platform/native-local.md`](../docs/platform/native-local.md).
 
 The NQC Kernel remains the authority. Nothing in this directory authorizes,
 approves or executes privileged work on its own.
@@ -59,12 +61,11 @@ workspace, so the credential-free type check covers it too.
   `operationalImpact`, `uncertainty`, `financialExposure` and `customerFacing`,
   but a capability that omits them is treated as maximum risk, so the
   autonomous lane stays closed until the catalog states them.
-- An admin surface. The plugin registers its content types and the host serves
-  them over HTTP; there is no Strapi chassis and no Studio-equivalent editor.
-- Data migration and a parity rehearsal against the current Sanity project,
+- A Strapi chassis, if one is chosen. The native Content workspace at `/content`,
+  the host HTTP API and the seeded records cover content administration.
+- Data migration and a parity rehearsal against the Sanity-era corpus,
   including counts, digests, rollback and one authoritative writer.
-- Local identity for a single-owner installation, and the console reading this
-  backend instead of Sanity.
+- Local identity for a single-owner installation.
 - The provider-by-provider capability matrix and owner sign-off that
   `docs/platform/native-local.md` requires before the default changes.
 

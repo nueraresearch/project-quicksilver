@@ -16,7 +16,7 @@ const OTHER_SECRETS: ReadonlyArray<[string, RegExp]> = [
   ['a Resend API key', new RegExp(`\\bre_${'[A-Za-z0-9_]{20,}'}`)],
   ['a Sanity or OpenAI style secret key', new RegExp(`\\bsk[-_][A-Za-z0-9_-]{20,}`)],
   ['a private key block', new RegExp(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)],
-  ['an environment assignment of a secret', /\b(?:QUICKSILVER_[A-Z_]*(?:KEY|TOKEN|PRINCIPALS)|SANITY_[A-Z_]*TOKEN|AZURE_[A-Z_]*KEY)\s*=\s*\S+/],
+  ['an environment assignment of a secret', /\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|PRINCIPALS)\s*=\s*\S+/],
 ]
 
 export function frontMatter(text: string): Record<string, string> {

@@ -162,12 +162,15 @@ test('no shadow runtime module reaches Sanity, and the boundary ledger names non
   ]
   const forbidden = [
     '@sanity/client',
+    '@sanity/',
+    "from 'sanity'",
     'getSanityClient',
     'requireStudioSanityClient',
     'sanity-client',
     'SANITY_READ_TOKEN',
     'SANITY_WRITE_TOKEN',
     'SANITY_AUTH_TOKEN',
+    'SANITY_DEPLOY_TOKEN',
     'client.fetch(',
     '*[_type',
     'createOrReplace',

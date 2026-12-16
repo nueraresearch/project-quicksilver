@@ -233,14 +233,19 @@ test('every entity-domain path uses native storage and carries no Sanity client,
   ]
   const forbidden = [
     '@sanity/client',
+    '@sanity/',
+    "from 'sanity'",
     'getSanityClient',
+    'requireStudioSanityClient',
     'sanity-client',
     'SANITY_READ_TOKEN',
     'SANITY_WRITE_TOKEN',
     'SANITY_AUTH_TOKEN',
+    'SANITY_DEPLOY_TOKEN',
     'client.fetch(',
     '*[_type',
     'createOrReplace',
+    'createIfNotExists',
   ]
   for (const file of files) {
     const source = readFileSync(new URL(file, import.meta.url), 'utf8')

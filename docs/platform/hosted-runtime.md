@@ -97,13 +97,10 @@ The web app is also free of Sanity storage. `sanity-tokens.test.ts` checks that
 no runtime file creates a Sanity client or reads `SANITY_*_TOKEN`.
 
 No Sanity project id, dataset or content token is needed by the host or web app.
-Sanity remains optional and separate for Studio schema deployment
-(`SANITY_DEPLOY_TOKEN` or an owner login; `SANITY_STUDIO_PROJECT_ID` and
-`SANITY_STUDIO_DATASET`) and Context MCP content reads
-(`SANITY_CONTEXT_MCP_URL`, `SANITY_CONTEXT_KB_MCP_URL`,
-`SANITY_CONTEXT_TOKEN`). Review who holds Editor or higher in optional Studio
-or Context tooling, because Studio's read-only schemas are a user-interface
-setting, not access control; signing approval records with a host-held key
+The legacy Sanity Studio authoring app and schema deploy tooling are deleted.
+Context MCP content reads remain optional and separate (`SANITY_CONTEXT_MCP_URL`,
+`SANITY_CONTEXT_KB_MCP_URL`, `SANITY_CONTEXT_TOKEN`). Review who holds access
+to optional Context tooling; signing approval records with a host-held key
 (threat model B-6) is the next code improvement.
 
 `SIGTERM` stops intake, stops the scheduler and waits for in-flight runs

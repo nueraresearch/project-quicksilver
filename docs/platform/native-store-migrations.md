@@ -158,11 +158,36 @@ baseline export start are counted as pre-baseline reference only and are
 excluded from reconciliation. The fresh-clone run on main at `804fe3f`
 exercised both tools and recorded their counts and digests in [clean-install and rehearsal evidence](../ci-status/2026-12-16-clean-install-main.md).
 
+## Shared root resolver
+
+Every native store root is resolved by `resolveNativeStoreDir` in
+`quicksilver/utils/store-root.ts`. A store-specific override wins, then the
+shared `QUICKSILVER_NATIVE_DATA_DIR`, then `QUICKSILVER_DATA_DIR`, then the
+caller's explicit local fallback. The domains choose their specific keys in one
+place:
+
+| Domain | Store-specific keys, in order | Shared fallbacks |
+|---|---|---|
+| Ontology (decision, entity, seed) | `QUICKSILVER_NATIVE_ENTITY_STORE_DIR`, `QUICKSILVER_NATIVE_DECISION_STORE_DIR` | `QUICKSILVER_NATIVE_DATA_DIR`, `QUICKSILVER_DATA_DIR` |
+| Operator | `QUICKSILVER_NATIVE_OPERATOR_STORE_DIR` | `QUICKSILVER_NATIVE_DATA_DIR`, `QUICKSILVER_DATA_DIR` |
+| Content | `QUICKSILVER_NATIVE_CONTENT_STORE_DIR`, `QUICKSILVER_NATIVE_OPERATOR_STORE_DIR` | `QUICKSILVER_NATIVE_DATA_DIR`, `QUICKSILVER_DATA_DIR` |
+| Shadow | `QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, `QUICKSILVER_NATIVE_OPERATOR_STORE_DIR` | `QUICKSILVER_NATIVE_DATA_DIR`, `QUICKSILVER_DATA_DIR` |
+
+Seed writes where decisions and entities live, and content, operator and shadow
+share the operator root unless one names its own override. The in-process
+console keeps its test-directory and repository-default fallbacks through the
+same resolver, so no path reads the environment variables on its own.
+
 ## Seed corpus
 
 The seed is not a separate store: `npm run seed` writes the ontology records the
-decision and entity domains read, through `apps/studio/seed/native.ts`. Its
-migration rule is the one `native-seed.test.ts` holds:
+decision and entity domains read, through `apps/studio/seed/native.ts`, and
+resolves its root with `resolveNativeOntologyStoreDir` from
+`quicksilver/utils/store-root.ts`. The legacy Sanity Studio authoring app,
+`apps/studio/schemas`, `sanity.config.ts`, `sanity.cli.ts`, the schema deploy
+wrapper and `scripts/dev-preflight.ts` are deleted, and
+`apps/studio/package.json` declares no Sanity dependencies. Its migration rule
+is the one `native-seed.test.ts` holds:
 
 - a record is written only when its fields differ from the stored record, so a
   second `npm run seed` writes nothing and leaves every file byte-identical;
@@ -176,8 +201,12 @@ migration rule is the one `native-seed.test.ts` holds:
 
 `npm run smoke` reads that store back and checks the corpus: record counts, the
 `policy-ops-17` / `policy-emergency-4` conflict pair, the entities
-`cap-process-param` authorizes and `decision-cnc2-param`. No seeding or smoke
-script imports the Sanity client.
+`cap-process-param` authorizes and `decision-cnc2-param`. No seeding, reset,
+content or smoke script imports a Sanity client, token or write API.
+`native-seed.test.ts` covers the shared root, write, read-back and byte-identical
+replay; `native-content-admin.test.ts` covers content create, read, update,
+publish, archive, soft-delete, restore, revisions, stale-revision conflicts,
+cross-tenant refusal, the shared root and the content boundary.
 
 ## Shadow domain
 
@@ -195,7 +224,8 @@ tiebreak. Another tenant reads nothing, and a cross-tenant id refuses with
 `tenant-mismatch` rather than reading as missing.
 
 The store root is shared by every shadow path through
-`resolveNativeShadowStoreDir`: `QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, else
+`resolveNativeShadowStoreDir`, which delegates to the shared resolver in
+`quicksilver/utils/store-root.ts`: `QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, else
 `QUICKSILVER_NATIVE_OPERATOR_STORE_DIR`, else `QUICKSILVER_NATIVE_DATA_DIR`,
 else `QUICKSILVER_DATA_DIR`. With none of those set, the in-process console
 uses the operator root and a local Onboard pilot falls back to
@@ -254,6 +284,7 @@ cross-tenant id is refused instead of silently reading as missing.
 - Multi-process writers. The id-keyed stores rewrite the whole file under a
   rename, which is crash-safe but assumes one writer, as the matrix rows for
   those stores already say.
-- Studio remains optional schema/deploy tooling and Context MCP verification
-  samples content, not entity documents. The host, CLI and web entity runtime
-  are native, and `company-data.test.ts` keeps them so.
+- The legacy Sanity Studio authoring app and schema deploy tooling are deleted.
+  Context MCP verification remains optional and samples content, not entity
+  documents. The host, CLI and web entity runtime are native, and
+  `company-data.test.ts` keeps them so.

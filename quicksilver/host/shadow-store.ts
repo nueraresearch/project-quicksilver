@@ -17,9 +17,13 @@ import { createRepositories, type ContentRecord, type RepositoryMap } from '../c
 import type { Clock } from '../cms/store.ts'
 import { legacySanitySelection } from '../engine/entityDirectory.ts'
 import { refuse } from '../utils/refusal.ts'
+import {
+  NATIVE_SHADOW_STORE_ENV as SHARED_NATIVE_SHADOW_STORE_ENV,
+  resolveNativeShadowStoreDir as resolveSharedNativeShadowStoreDir,
+} from '../utils/store-root.ts'
 import { TENANT_ID_PATTERN } from '../utils/types.ts'
 
-export const NATIVE_SHADOW_STORE_ENV = 'QUICKSILVER_NATIVE_SHADOW_STORE_DIR'
+export const NATIVE_SHADOW_STORE_ENV = SHARED_NATIVE_SHADOW_STORE_ENV
 
 const RECOMMENDATIONS = 'qs_shadow_recommendations'
 const OVERLAYS = 'qs_shadow_overlays'
@@ -42,13 +46,7 @@ type Env = Readonly<Record<string, string | undefined>>
  * data directory, then the caller's local fallback.
  */
 export function resolveNativeShadowStoreDir(env: Env, fallback: string): string {
-  return (
-    env[NATIVE_SHADOW_STORE_ENV]?.trim() ||
-    env.QUICKSILVER_NATIVE_OPERATOR_STORE_DIR?.trim() ||
-    env.QUICKSILVER_NATIVE_DATA_DIR?.trim() ||
-    env.QUICKSILVER_DATA_DIR?.trim() ||
-    fallback
-  )
+  return resolveSharedNativeShadowStoreDir(env, fallback)
 }
 
 export interface HostShadowRecord extends Record<string, unknown> {

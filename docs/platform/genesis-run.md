@@ -126,8 +126,9 @@ refused instead of silently falling back. No Sanity credentials are needed.
 | `experiments.json` | experiment | The definition and digest are fixed once the experiment leaves draft. The start is set once. Measurements and decisions are only added. |
 | `reviews.json` | content review | Append-only. A reviewId that is already taken by a different record is refused as a conflict. The digest must match the stored text; a manual review must name a human reviewer. |
 
-The file stores enforce the same rules. All three types are read-only in
-Studio. After pulling, deploy the schema with `npm run schema:deploy -- --login`.
+The file stores enforce the same rules. All three types are read-only through
+the native host and web surfaces; the legacy Sanity Studio and schema deploy
+tooling are deleted.
 
 ## On the host
 

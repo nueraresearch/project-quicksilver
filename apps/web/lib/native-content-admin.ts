@@ -11,11 +11,12 @@
 import { legacySanitySelection } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
 import { createHostContentStore, type ContentAdminPage, type ContentStoreDescription } from '@quicksilver/strapi-plugin-quicksilver/host/content-store.ts'
 import { QuicksilverRefusal } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
+import { resolveNativeContentStoreDir } from '@quicksilver/strapi-plugin-quicksilver/utils/store-root.ts'
 import type { ContentSection } from '@quicksilver/strapi-plugin-quicksilver/cms/catalog-sections.ts'
 import { nativeGet, nativeHostFor, NativeHostError, nativePost, readSource, type NativeCaller } from './native-host.ts'
 import { nativeOperatorStoreDir } from './native-operator-store.ts'
 
-export const NATIVE_CONTENT_STORE_ENV = 'QUICKSILVER_NATIVE_CONTENT_STORE_DIR'
+export { NATIVE_CONTENT_STORE_ENV } from '@quicksilver/strapi-plugin-quicksilver/utils/store-root.ts'
 
 export class ContentAdminRefusal extends Error {
   readonly status: number
@@ -44,12 +45,7 @@ type Env = Readonly<Record<string, string | undefined>>
 
 /** Where the native content store lives when no host is configured. */
 export function nativeContentStoreDir(env: Env = process.env): string {
-  const configured =
-    env[NATIVE_CONTENT_STORE_ENV]?.trim() ||
-    env.QUICKSILVER_NATIVE_OPERATOR_STORE_DIR?.trim() ||
-    env.QUICKSILVER_NATIVE_DATA_DIR?.trim() ||
-    env.QUICKSILVER_DATA_DIR?.trim()
-  return configured || nativeOperatorStoreDir(env)
+  return resolveNativeContentStoreDir(env, nativeOperatorStoreDir(env))
 }
 
 function localStore(env: Env) {
