@@ -14,7 +14,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 
-import { MemoryStore, TenantRepository } from '@quicksilver/strapi-plugin-quicksilver/repository/index.ts'
 import { QuicksilverRefusal } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
 
 import {
@@ -27,6 +26,7 @@ import {
   updateNativeEntity,
 } from './native-entity-store.ts'
 import { companyModelReads } from './company-reads.ts'
+import { nativeDecisionStoreDir, openNativeDecisionDomain } from './native-decision-store.ts'
 
 const roots: string[] = []
 after(() => {
@@ -175,13 +175,93 @@ test('the native directory and decisions share one store root and one tenant', a
   // The decision store and the entity store must not create two datasets.
   const dir = mkdtempSync(join(tmpdir(), 'qs-entity-shared-'))
   roots.push(dir)
-  const env = envFor(dir)
-  const domain = openNativeEntityDomain({ principalId: ADMIN, principalKind: 'human' }, env)
-  const shared = new TenantRepository(new MemoryStore())
-  const scope = { tenantId: TENANT, principalId: ADMIN }
-  await shared.put(scope, { id: 'entity-shared', type: 'entity', fields: { name: 'Shared', kind: 'human', capabilities: [] } })
-  for (const record of await shared.list(scope, 'entity')) {
-    await domain.repository.put(domain.scope, { id: record.id, type: 'entity', fields: record.fields })
-  }
+  const entityOnly = envFor(dir, {
+    QUICKSILVER_NATIVE_DATA_DIR: undefined,
+    QUICKSILVER_NATIVE_ENTITY_STORE_DIR: dir,
+    QUICKSILVER_NATIVE_DECISION_STORE_DIR: undefined,
+  })
+  assert.equal(nativeEntityStoreDir(entityOnly), dir)
+  assert.equal(nativeDecisionStoreDir(entityOnly), dir)
+
+  const decisionOnly = envFor(dir, {
+    QUICKSILVER_NATIVE_DATA_DIR: undefined,
+    QUICKSILVER_NATIVE_ENTITY_STORE_DIR: undefined,
+    QUICKSILVER_NATIVE_DECISION_STORE_DIR: dir,
+  })
+  assert.equal(nativeEntityStoreDir(decisionOnly), dir)
+  assert.equal(nativeDecisionStoreDir(decisionOnly), dir)
+
+  const domain = openNativeEntityDomain({ principalId: ADMIN, principalKind: 'human' }, entityOnly)
+  await createNativeEntity(domain, 'entity-shared', { name: 'Shared', entityType: 'human' })
+  const decisionDomain = openNativeDecisionDomain({ principalId: ADMIN, principalKind: 'human' }, entityOnly)
+  assert.equal((await decisionDomain.repository.get(decisionDomain.scope, 'entity', 'entity-shared'))?.fields.name, 'Shared')
   assert.equal((await nativeEntityDirectory(domain)).entities[0]?.id, 'entity-shared')
+})
+
+test('every entity-domain path uses native storage and carries no Sanity client, GROQ or token', () => {
+  const files = [
+    './native-entity-store.ts',
+    './company-reads.ts',
+    './native-company-reads.ts',
+    './native-reads.ts',
+    './native-plan.ts',
+    './native-decision-store.ts',
+    './operator-reads.ts',
+    './native-operator-store.ts',
+    './native-operator-http.ts',
+    './business-dashboard.ts',
+    '../app/api/entities/route.ts',
+    '../app/api/plan/route.ts',
+    '../app/api/operator/queue/route.ts',
+    '../app/api/operator/calendar/route.ts',
+    '../app/api/operator/reviews/route.ts',
+    '../app/api/dashboard/overview/route.ts',
+    '../app/api/inbox/route.ts',
+    '../app/entities/page.tsx',
+    '../app/page.tsx',
+    '../../../quicksilver/engine/entityDirectory.ts',
+    '../../../quicksilver/host/server.ts',
+    '../../../quicksilver/host/kernel-authorize.ts',
+    '../../../scripts/native-migration-rehearsal-native.ts',
+    '../../studio/seed/native.ts',
+    '../../studio/seed/entities.ts',
+    '../../studio/seed/loader.ts',
+    '../../studio/seed/processes.ts',
+    '../../studio/scripts/smoke-test.ts',
+    '../../studio/scripts/demo-reset.ts',
+    '../../studio/lib/native-demo-reset.ts',
+  ]
+  const forbidden = [
+    '@sanity/client',
+    'getSanityClient',
+    'sanity-client',
+    'SANITY_READ_TOKEN',
+    'SANITY_WRITE_TOKEN',
+    'SANITY_AUTH_TOKEN',
+    'client.fetch(',
+    '*[_type',
+    'createOrReplace',
+  ]
+  for (const file of files) {
+    const source = readFileSync(new URL(file, import.meta.url), 'utf8')
+    for (const token of forbidden) {
+      assert.equal(source.includes(token), false, `${file} still references ${token}`)
+    }
+  }
+
+  const route = readFileSync(new URL('../app/api/entities/route.ts', import.meta.url), 'utf8')
+  const store = readFileSync(new URL('./native-entity-store.ts', import.meta.url), 'utf8')
+  const host = readFileSync(new URL('../../../quicksilver/host/server.ts', import.meta.url), 'utf8')
+  assert.match(route, /companyModelReads/, 'the entities route must read through the native seam')
+  for (const symbol of ['openNativeEntityDomain', 'nativeEntityDirectory', 'createNativeEntity', 'updateNativeEntity', 'nativeEntityActor']) {
+    assert.match(store, new RegExp(symbol), `native-entity-store.ts must keep ${symbol}`)
+  }
+  for (const symbol of ['createEntity', 'updateEntity', 'assertNativeEntitySelection']) {
+    assert.match(host, new RegExp(symbol), `the native host must keep ${symbol}`)
+  }
+
+  const allowlist = JSON.parse(readFileSync(new URL('./sanity-boundary.allowlist.json', import.meta.url), 'utf8')) as { entries: Array<{ path: string }> }
+  for (const entry of allowlist.entries) {
+    assert.doesNotMatch(entry.path, /entity|entities|company|operator/, `${entry.path} is not an entity-domain alternative`)
+  }
 })

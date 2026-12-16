@@ -23,8 +23,7 @@ import type { OntologyRecord, TenantScope } from '@quicksilver/strapi-plugin-qui
 import { toDecisionDetail, toDecisionRow } from './native-reads.ts'
 import { decisionActionFingerprint } from './decision-fingerprint.ts'
 import { soleOperatorId } from './nqc-approval.ts'
-import { nativeEntityDirectory, openNativeEntityDomain } from './native-entity-store.ts'
-import { nativeDataDir } from './native-store-dir.ts'
+import { nativeEntityDirectory, nativeEntityStoreDir, openNativeEntityDomain } from './native-entity-store.ts'
 import { resolveCallerTenant } from './native-tenant.ts'
 import type { CompanyModelReads, DecisionDetail, DecisionList, DecisionRow } from './company-model.ts'
 import type { NativeCaller } from './native-host.ts'
@@ -34,9 +33,9 @@ export const NATIVE_DECISION_STORE_ENV = 'QUICKSILVER_NATIVE_DECISION_STORE_DIR'
 /** The canonical lifecycle definition, re-exported so decision callers keep one import. */
 export { DECISION_LIFECYCLE_PROCESS }
 
-/** Where the native decision records live. Tests get an isolated directory. */
+/** Where the native decision records live. They share the entity store's tenant root. */
 export function nativeDecisionStoreDir(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  return env[NATIVE_DECISION_STORE_ENV]?.trim() || nativeDataDir(env, 'quicksilver-web-decisions')
+  return nativeEntityStoreDir(env)
 }
 
 function tenantId(caller: NativeCaller, env: Readonly<Record<string, string | undefined>>): string {
