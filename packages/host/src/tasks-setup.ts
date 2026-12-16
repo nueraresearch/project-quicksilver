@@ -11,7 +11,7 @@
  *
  * Department autonomy is read the way `npm run operate -- status` reads it:
  * the provider's grants in the intent ledger of QUICKSILVER_COMPANY_ID and the
- * shadow evidence in <data>/intent/onboard/*. Without a company id every
+ * shadow evidence in the native tenant-scoped shadow store. Without a company id every
  * department is `advise`, so nothing runs on its own.
  */
 import { existsSync, readFileSync } from 'node:fs'

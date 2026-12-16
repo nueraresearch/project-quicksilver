@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -129,6 +129,52 @@ test('a human owns the overlay while the source record stays read-only and stale
       () => store.get(OTHER, 'shadow-rec-1'),
       (error: unknown) => (error as { code?: string }).code === 'tenant-mismatch',
     )
+    await assert.rejects(
+      () => store.create(OTHER, source, OTHER_HUMAN, 'shadow-rec-1'),
+      (error: unknown) => (error as { code?: string }).code === 'tenant-mismatch',
+      'another tenant cannot create a record with an id already held by a foreign tenant',
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the store clock defaults proposedAt and repeated overlay updates upsert one row', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'qs-shadow-clock-'))
+  try {
+    let tick = Date.parse('2026-06-01T09:00:00.000Z')
+    const store = createHostShadowStore(root, { clock: { now: () => new Date(tick++).toISOString() } })
+    const created = await store.create(TENANT, {
+      intentId: source.intentId,
+      department: source.department,
+      description: source.description,
+      kernel: source.kernel,
+    }, HUMAN, 'shadow-clock-1')
+    assert.equal(created.proposedAt, '2026-06-01T09:00:00.000Z', 'an omitted proposedAt uses the store clock')
+    assert.equal(created.sourceCreatedAt, '2026-06-01T09:00:00.001Z')
+
+    const noted = await store.updateOverlay(TENANT, 'shadow-clock-1', { expectedRevision: 0, note: 'Waiting for the ledger.' }, HUMAN)
+    assert.equal(noted.revision, 1)
+    assert.equal(noted.verdict, null)
+    assert.equal(noted.outcome, null)
+    assert.equal(noted.note, 'Waiting for the ledger.')
+
+    const judged = await store.updateOverlay(TENANT, 'shadow-clock-1', { expectedRevision: 1, verdict: 'accepted' }, HUMAN)
+    assert.equal(judged.revision, 2)
+    assert.equal(judged.note, 'Waiting for the ledger.', 'the existing note is kept by an overlay update')
+
+    const scored = await store.updateOverlay(TENANT, 'shadow-clock-1', { expectedRevision: 2, outcome: 'good' }, OTHER_HUMAN)
+    assert.equal(scored.revision, 3)
+    assert.equal(scored.outcome, 'good')
+    assert.equal(scored.overlayUpdatedBy, OTHER_HUMAN)
+
+    const snapshot = JSON.parse(await readFile(join(root, 'snapshot.json'), 'utf8')) as { tables: Record<string, Array<Record<string, unknown>>> }
+    const overlays = snapshot.tables.qs_shadow_overlays.filter((row) => row.recommendation_id === 'shadow-clock-1')
+    assert.equal(overlays.length, 1, 'repeated overlay updates keep one row per recommendation')
+    assert.equal(overlays[0]?.id, 'shadow_overlay_0001', 'the overlay keeps its generated id')
+    assert.equal(overlays[0]?.created_by, HUMAN, 'the first author is preserved')
+    assert.equal(overlays[0]?.updated_by, OTHER_HUMAN)
+    assert.equal(overlays[0]?.revision, 3)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

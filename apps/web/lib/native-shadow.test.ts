@@ -16,6 +16,7 @@ import {
   shadowOverview,
   shadowUpdateOverlay,
 } from './native-shadow.ts'
+import { nativeOperatorStoreDir } from './native-operator-store.ts'
 
 const caller = { principalId: 'entity-shadow-reviewer', principalKind: 'human' as const }
 const source = {
@@ -66,6 +67,37 @@ test('the web shadow client writes only the overlay and refuses stale or source 
   }
 })
 
+test('the shadow root follows the shared native priority and matches the operator root', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'qs-shadow-root-'))
+  try {
+    const testEnv = { NODE_TEST_CONTEXT: '1' }
+    assert.equal(nativeShadowStoreDir(testEnv), nativeOperatorStoreDir(testEnv), 'the in-process fallback is the operator root')
+    for (const key of ['QUICKSILVER_NATIVE_OPERATOR_STORE_DIR', 'QUICKSILVER_NATIVE_DATA_DIR', 'QUICKSILVER_DATA_DIR'] as const) {
+      const configured = { ...testEnv, [key]: root }
+      assert.equal(nativeShadowStoreDir(configured), root, `${key} sets the shadow root`)
+      assert.equal(nativeShadowStoreDir(configured), nativeOperatorStoreDir(configured), `${key} is shared with the operator store`)
+    }
+    const override = {
+      ...testEnv,
+      QUICKSILVER_NATIVE_SHADOW_STORE_DIR: join(root, 'shadow'),
+      QUICKSILVER_NATIVE_OPERATOR_STORE_DIR: join(root, 'operator'),
+    }
+    assert.equal(nativeShadowStoreDir(override), join(root, 'shadow'), 'the shadow override wins over the operator root')
+
+    const env = {
+      QUICKSILVER_NATIVE_OPERATOR_STORE_DIR: root,
+      QUICKSILVER_TENANT_ID: 'tenant-a',
+      NODE_TEST_CONTEXT: '1',
+    }
+    const created = await shadowCreate(caller, source, 'shadow-shared-1', env)
+    const fromOperatorRoot = createHostShadowStore(root)
+    assert.equal((await fromOperatorRoot.get('tenant-a', created.id)).description, source.description)
+    assert.equal((await shadowGet(caller, created.id, env)).kernel.riskLevel, 2)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('a service caller is refused, and a Sanity-refused shadow request never falls back to a legacy store', async () => {
   const root = await mkdtemp(join(tmpdir(), 'qs-shadow-refuse-'))
   const env = { QUICKSILVER_NATIVE_SHADOW_STORE_DIR: root, QUICKSILVER_TENANT_ID: 'tenant-a' }
@@ -107,18 +139,58 @@ test('no shadow runtime module reaches Sanity, and the boundary ledger names non
   const runtime = [
     './native-shadow.ts',
     './shadow-admin-http.ts',
+    './route-guard.ts',
+    './console-auth.ts',
     '../app/api/shadow/route.ts',
     '../app/api/shadow/[id]/route.ts',
     '../app/shadow/page.tsx',
     '../../../quicksilver/host/shadow-store.ts',
     '../../../quicksilver/host/server.ts',
+    '../../../quicksilver/cms/catalog.ts',
+    '../../../quicksilver/cms/catalog-sections.ts',
+    '../../../packages/host/src/native-shadow-log.ts',
+    '../../../packages/host/src/onboard-cli.ts',
+    '../../../packages/host/src/operate-store.ts',
+    '../../../packages/host/src/operate-cli.ts',
+    '../../../packages/host/src/whatif-cli.ts',
+    '../../../packages/host/src/tasks-setup.ts',
+    '../../../packages/host/src/tasks-cli.ts',
+    '../../../packages/host/src/tasks.ts',
+    '../../../packages/host/src/decisions-api.ts',
+    '../../../packages/host/src/main.ts',
+    '../../../scripts/native-migration-rehearsal-native.ts',
+  ]
+  const forbidden = [
+    '@sanity/client',
+    'getSanityClient',
+    'requireStudioSanityClient',
+    'sanity-client',
+    'SANITY_READ_TOKEN',
+    'SANITY_WRITE_TOKEN',
+    'SANITY_AUTH_TOKEN',
+    'client.fetch(',
+    '*[_type',
+    'createOrReplace',
+    'createIfNotExists',
   ]
   for (const path of runtime) {
     const source = readFileSync(new URL(path, import.meta.url), 'utf8')
-    for (const forbidden of ['@sanity/client', 'getSanityClient', 'sanity-client', 'client.fetch(', '*[_type']) {
-      assert.equal(source.includes(forbidden), false, `${path} holds no ${forbidden}`)
+    for (const token of forbidden) {
+      assert.equal(source.includes(token), false, `${path} holds no ${token}`)
     }
   }
+
+  const web = readFileSync(new URL('./native-shadow.ts', import.meta.url), 'utf8')
+  assert.match(web, /resolveNativeShadowStoreDir/, 'the web client must use the shared shadow root resolver')
+  const host = readFileSync(new URL('../../../quicksilver/host/shadow-store.ts', import.meta.url), 'utf8')
+  for (const symbol of ['createHostShadowStore', 'resolveNativeShadowStoreDir', 'assertTenant', 'updateOverlay']) {
+    assert.match(host, new RegExp(symbol), `shadow-store.ts must keep ${symbol}`)
+  }
+  const server = readFileSync(new URL('../../../quicksilver/host/server.ts', import.meta.url), 'utf8')
+  assert.match(server, /createHostShadowStore/, 'the host routes must use the native shadow store')
+  const cli = readFileSync(new URL('../../../packages/host/src/native-shadow-log.ts', import.meta.url), 'utf8')
+  assert.match(cli, /resolveNativeShadowStoreDir/, 'the host CLI and operator paths must use the shared shadow root resolver')
+
   const allowlist = JSON.parse(readFileSync(new URL('./sanity-boundary.allowlist.json', import.meta.url), 'utf8')) as { entries: Array<{ path: string }> }
   for (const entry of allowlist.entries) {
     assert.doesNotMatch(entry.path, /shadow/, `${entry.path} is not a shadow module`)

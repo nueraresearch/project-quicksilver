@@ -19,6 +19,8 @@ import { legacySanitySelection } from '../engine/entityDirectory.ts'
 import { refuse } from '../utils/refusal.ts'
 import { TENANT_ID_PATTERN } from '../utils/types.ts'
 
+export const NATIVE_SHADOW_STORE_ENV = 'QUICKSILVER_NATIVE_SHADOW_STORE_DIR'
+
 const RECOMMENDATIONS = 'qs_shadow_recommendations'
 const OVERLAYS = 'qs_shadow_overlays'
 const INTENT_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/
@@ -30,6 +32,24 @@ const OUTCOMES = new Set(['good', 'neutral', 'bad'])
 const READ_LIMIT = 100
 const CREATE_FIELDS = new Set(['intentId', 'department', 'description', 'proposedAt', 'kernel', 'prediction', 'features'])
 const OVERLAY_FIELDS = new Set(['expectedRevision', 'verdict', 'outcome', 'note'])
+
+type Env = Readonly<Record<string, string | undefined>>
+
+/**
+ * The one documented shadow root resolver, shared by the web console, host API,
+ * Onboard CLI, Operate and What-if. The priority is the shadow override, then
+ * the native operator root, then the native data directory, then the shared
+ * data directory, then the caller's local fallback.
+ */
+export function resolveNativeShadowStoreDir(env: Env, fallback: string): string {
+  return (
+    env[NATIVE_SHADOW_STORE_ENV]?.trim() ||
+    env.QUICKSILVER_NATIVE_OPERATOR_STORE_DIR?.trim() ||
+    env.QUICKSILVER_NATIVE_DATA_DIR?.trim() ||
+    env.QUICKSILVER_DATA_DIR?.trim() ||
+    fallback
+  )
+}
 
 export interface HostShadowRecord extends Record<string, unknown> {
   id: string
@@ -133,7 +153,7 @@ function features(value: unknown): Record<string, number> | undefined {
   return output
 }
 
-function sourceInput(input: unknown): Record<string, unknown> {
+function sourceInput(input: unknown, defaultProposedAt: string): Record<string, unknown> {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
     refuse('invalid-input', 'A shadow record body must be an object.')
   }
@@ -149,7 +169,7 @@ function sourceInput(input: unknown): Record<string, unknown> {
     intentId,
     department,
     description: text(body.description, 'description', 1000),
-    proposedAt: body.proposedAt === undefined ? new Date().toISOString() : timestamp(body.proposedAt, 'proposedAt'),
+    proposedAt: body.proposedAt === undefined ? timestamp(defaultProposedAt, 'proposedAt') : timestamp(body.proposedAt, 'proposedAt'),
     kernel: kernel(body.kernel),
     source: 'human',
     executed: false,
@@ -301,8 +321,8 @@ export function createHostShadowStore(root: string, options: HostShadowStoreOpti
     async create(tenantId, input, actorId, id) {
       const tenant = assertTenant(tenantId)
       const actor = assertActor(actorId)
-      const fields = sourceInput(input)
       const { store, repositories } = open()
+      const fields = sourceInput(input, store.clock.now())
       try {
         const created = await repositoryFor(repositories).create(tenant, fields, {
           actorId: actor,

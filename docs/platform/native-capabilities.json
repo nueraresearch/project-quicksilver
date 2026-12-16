@@ -225,6 +225,7 @@
         "quicksilver/host/shadow-store.ts",
         "quicksilver/host/server.ts",
         "quicksilver/host/shadow-admin.test.ts",
+        "packages/host/src/operate.test.ts",
         "packages/host/src/native-shadow-log.ts",
         "packages/host/src/onboard-cli.ts",
         "packages/host/src/operate-store.ts",
@@ -237,7 +238,7 @@
         "docs/api/openapi.json"
       ],
       "gaps": "",
-      "r1": "The native tenant-scoped host shadow store is the only shadow read/write path for the web console, host API, Onboard CLI, Operate and What-if. The legacy host file store, per-intent file log and Sanity adapter are deleted. A Sanity-selected source is refused with 503 sanity-shadow-not-native (apps/web/lib/native-shadow.test.ts), a repo-wide removal test fails if a file or Sanity shadow writer reappears, and no refused request can fall back to a legacy store. The shadow rows are on the store contract in native-store-migrations.test.ts: the `qs_shadow_recommendations` and `qs_shadow_overlays` shape under the tenant, reopen, a replayed create refused with the snapshot byte-identical, a stale overlay revision, a source field and an outcome before a verdict refused, the 100-row newest-first page, and another tenant reading nothing."
+      "r1": "The native tenant-scoped host shadow store is the only shadow read/write path for the web console, host API, Onboard CLI, Operate, What-if and task autonomy. Every path resolves its root through the shared resolver in quicksilver/host/shadow-store.ts: QUICKSILVER_NATIVE_SHADOW_STORE_DIR, else the native operator root, else QUICKSILVER_NATIVE_DATA_DIR, else QUICKSILVER_DATA_DIR, with the in-process console using the operator root and a local pilot using <intentDir>/shadow-native. The legacy host file store, per-intent file log and Sanity adapter are deleted. A Sanity-selected source is refused with 503 sanity-shadow-not-native (apps/web/lib/native-shadow.test.ts); a repo-wide removal test fails if a file or Sanity shadow writer reappears; and no refused request can fall back to a legacy store. The boundary test covers the web routes/page/client, host store and server, Host CLI/Operate/What-if/task scripts and rehearsal script for a Sanity client, GROQ query, API token or write API. The shadow rows are on the store contract in native-store-migrations.test.ts and shadow-admin.test.ts: the `qs_shadow_recommendations` and `qs_shadow_overlays` shape under the tenant, store-clock proposedAt default, reopen, repeated overlay upsert keeping one row, a replayed create refused with the snapshot byte-identical, a stale overlay revision, a source field and an outcome before a verdict refused, cross-tenant refusal, the 100-row newest-first page, and another tenant reading nothing."
     },
     {
       "id": "content.seed-fixtures",

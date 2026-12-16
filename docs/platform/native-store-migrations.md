@@ -194,14 +194,20 @@ The list is a bounded page of 100, newest `proposedAt` first and id as the
 tiebreak. Another tenant reads nothing, and a cross-tenant id refuses with
 `tenant-mismatch` rather than reading as missing.
 
-The store root is `QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, else the operator root,
-else `QUICKSILVER_NATIVE_DATA_DIR`, else `QUICKSILVER_DATA_DIR`. No shadow module
-imports the Sanity client; `native-shadow.ts` refuses a legacy Sanity-selected
-source or store with `sanity-shadow-not-native`, and `createHostShadowStore`
-refuses the same selections before opening storage. `native-shadow.test.ts`
-checks the web client, the two routes, the page, the host store and the host
-server for a Sanity import, `client.fetch` or `*[_type`, and asserts the
-boundary ledger names no shadow file.
+The store root is shared by every shadow path through
+`resolveNativeShadowStoreDir`: `QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, else
+`QUICKSILVER_NATIVE_OPERATOR_STORE_DIR`, else `QUICKSILVER_NATIVE_DATA_DIR`,
+else `QUICKSILVER_DATA_DIR`. With none of those set, the in-process console
+uses the operator root and a local Onboard pilot falls back to
+`<intentDir>/shadow-native`. No shadow module imports the Sanity client;
+`native-shadow.ts` refuses a legacy Sanity-selected source or store with
+`sanity-shadow-not-native`, and `createHostShadowStore` refuses the same
+selections before opening storage. `native-shadow.test.ts` checks the web
+client, routes, page, host store/server, Onboard/Operate/What-if CLI paths,
+task autonomy seam and rehearsal script for a Sanity client, GROQ query, API
+token or write API, and asserts the boundary ledger names no shadow file.
+`shadow-admin.test.ts` and `operate.test.ts` cover write, read-back, overlay
+upsert, stale-revision conflict, cross-tenant refusal and the shared root.
 
 The web OIDC session, agent catalog and workflow publication stores are
 also native JSONL records: none carries a GROQ query or an injected Sanity-style

@@ -125,10 +125,13 @@ nothing. Hand-over is still your own `handover` entry.
 
 The pilot uses the one native tenant-scoped host shadow store. Recommendations
 are `qs_shadow_recommendations` rows; the verdict, outcome and note are
-`qs_shadow_overlays` rows. The root is `QUICKSILVER_NATIVE_SHADOW_STORE_DIR`,
-or `<intent>/shadow-native` for a local pilot; the tenant is
-`QUICKSILVER_TENANT_ID` (default `nuera`). The CLI, the host API, the host
-console and the web console all use this store. There is no per-intent file
+`qs_shadow_overlays` rows. The root uses the shared native priority
+`QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, else
+`QUICKSILVER_NATIVE_OPERATOR_STORE_DIR`, else `QUICKSILVER_NATIVE_DATA_DIR`,
+else `QUICKSILVER_DATA_DIR`; with none of those set, a local pilot falls back to
+`<intent>/shadow-native`. The tenant is `QUICKSILVER_TENANT_ID` (default
+`nuera`). The CLI, the host API, the host console and the web console all use
+this store and root resolver. There is no per-intent file
 log and no separate learner file. The Sanity shadow adapter and its env switch
 are deleted.
 

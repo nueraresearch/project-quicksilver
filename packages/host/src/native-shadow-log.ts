@@ -3,38 +3,49 @@
  *
  * The pilot keeps no per-intent file log and no separate learner file. Recommendations are
  * `qs_shadow_recommendations` rows and the owner's verdict, outcome and note
- * are `qs_shadow_overlays` rows, both tenant-scoped. The store root is the
- * native root (`QUICKSILVER_NATIVE_SHADOW_STORE_DIR`) or `<intentDir>/shadow-native`
- * for a local pilot, so the CLI, Operate, What-if and the web console all use
- * the same storage shape.
+ * are `qs_shadow_overlays` rows, both tenant-scoped. The store root uses the
+ * shared native priority: `QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, else the
+ * native operator root, else `QUICKSILVER_NATIVE_DATA_DIR`, else
+ * `QUICKSILVER_DATA_DIR`, else `<intentDir>/shadow-native` for a local pilot.
+ * The CLI, Operate, What-if and the web console therefore share one root and
+ * storage shape when any of those variables is set.
  *
  * Aura's learner is derived from the judged native records. It is not stored
  * as a second artifact: every prediction is written on the source record
  * before the verdict, and the learner is replayed in time order.
  */
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import {
   createHostShadowStore,
+  resolveNativeShadowStoreDir,
   type HostShadowRecord,
   type HostShadowStore,
 } from '@quicksilver/strapi-plugin-quicksilver/host/shadow-store.ts'
 import type { ShadowLog, ShadowRecommendation, Outcome, Verdict } from '@quicksilver/kernel/playbooks/shadow'
 import { learnFromVerdict, newVerdictLearner, type LearnerState } from '@quicksilver/aura'
 
-export const NATIVE_SHADOW_STORE_ENV = 'QUICKSILVER_NATIVE_SHADOW_STORE_DIR'
+export { NATIVE_SHADOW_STORE_ENV } from '@quicksilver/strapi-plugin-quicksilver/host/shadow-store.ts'
 
-export function nativeShadowStoreRoot(intentDir: string): string {
-  const configured = process.env[NATIVE_SHADOW_STORE_ENV]?.trim()
-  return configured ? resolve(configured) : resolve(intentDir, 'shadow-native')
+export function nativeShadowStoreRoot(
+  intentDir: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return resolve(resolveNativeShadowStoreDir(env, join(intentDir, 'shadow-native')))
 }
 
-export function nativeShadowTenant(explicit?: string): string {
-  return explicit?.trim() || process.env.QUICKSILVER_TENANT_ID?.trim() || 'nuera'
+export function nativeShadowTenant(
+  explicit?: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return explicit?.trim() || env.QUICKSILVER_TENANT_ID?.trim() || 'nuera'
 }
 
-export function openNativeShadowStore(intentDir: string): HostShadowStore {
-  return createHostShadowStore(nativeShadowStoreRoot(intentDir))
+export function openNativeShadowStore(
+  intentDir: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): HostShadowStore {
+  return createHostShadowStore(nativeShadowStoreRoot(intentDir, env))
 }
 
 function recordToRecommendation(record: HostShadowRecord): ShadowRecommendation {
@@ -77,8 +88,13 @@ function toLog(records: HostShadowRecord[], intentId?: string): ShadowLog {
 }
 
 /** Every native shadow record in the tenant, oldest first; optionally one intent. */
-export async function readNativeShadowLog(intentDir: string, tenantId?: string, intentId?: string): Promise<ShadowLog> {
-  return toLog(await openNativeShadowStore(intentDir).list(nativeShadowTenant(tenantId)), intentId)
+export async function readNativeShadowLog(
+  intentDir: string,
+  tenantId?: string,
+  intentId?: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Promise<ShadowLog> {
+  return toLog(await openNativeShadowStore(intentDir, env).list(nativeShadowTenant(tenantId, env)), intentId)
 }
 
 export async function createNativeShadowRecommendation(
@@ -94,8 +110,9 @@ export async function createNativeShadowRecommendation(
   },
   actorId: string,
   tenantId?: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<HostShadowRecord> {
-  return openNativeShadowStore(intentDir).create(nativeShadowTenant(tenantId), input, actorId)
+  return openNativeShadowStore(intentDir, env).create(nativeShadowTenant(tenantId, env), input, actorId)
 }
 
 export async function updateNativeShadowOverlay(
@@ -104,9 +121,10 @@ export async function updateNativeShadowOverlay(
   input: { verdict?: Verdict | null; outcome?: Outcome | null; note?: string | null },
   actorId: string,
   tenantId?: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<HostShadowRecord> {
-  const store = openNativeShadowStore(intentDir)
-  const tenant = nativeShadowTenant(tenantId)
+  const store = openNativeShadowStore(intentDir, env)
+  const tenant = nativeShadowTenant(tenantId, env)
   const current = await store.get(tenant, id)
   return store.updateOverlay(tenant, id, { expectedRevision: current.revision, ...input }, actorId)
 }

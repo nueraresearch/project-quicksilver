@@ -27,9 +27,10 @@
  *
  * Intent graphs and ledgers live in data/intent (git-ignored), the same place
  * the local host's intent API reads. Shadow recommendations and verdicts live
- * in the one native tenant-scoped host shadow store
- * (`QUICKSILVER_NATIVE_SHADOW_STORE_DIR`, default data/intent/shadow-native),
- * the same store the web console uses. There is no per-intent file log and no
+ * in the one native tenant-scoped host shadow store (`QUICKSILVER_NATIVE_SHADOW_STORE_DIR`,
+ * else the native operator root, else `QUICKSILVER_NATIVE_DATA_DIR`, else
+ * `QUICKSILVER_DATA_DIR`, else data/intent/shadow-native), the same root and
+ * store the web console uses. There is no per-intent file log and no
  * separate learner file. Nothing here acts on the business: connectors only
  * read, and shadow mode only records recommendations and your verdicts.
  *

@@ -13,7 +13,7 @@ import { appendMoney, type MoneyLedger } from '@quicksilver/kernel/playbooks/eco
 import type { ApprovedPlan } from '@quicksilver/kernel/playbooks/operate'
 import type { ShadowLog } from '@quicksilver/kernel/playbooks/shadow'
 
-import { openNativeShadowStore } from './native-shadow-log.ts'
+import { createNativeShadowRecommendation, nativeShadowStoreRoot, openNativeShadowStore, readNativeShadowLog } from './native-shadow-log.ts'
 import { departmentStatus, OperateStore } from './operate-store.ts'
 
 const run = promisify(execFile)
@@ -112,6 +112,48 @@ test('status: effective autonomy is min(grant, shadow evidence)', async () => {
     assert.equal(s.code, 0, s.out)
     assert.match(s.out, /sales: granted act-within-limits → effective act-with-approval/)
     assert.match(s.out, /No approved reinvestment plan yet/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('the host CLI, Operate and What-if share the documented shadow root priority', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qs-operate-shadow-root-'))
+  try {
+    const intent = join(dir, 'intent')
+    const env = {
+      QUICKSILVER_NATIVE_SHADOW_STORE_DIR: undefined,
+      QUICKSILVER_NATIVE_OPERATOR_STORE_DIR: undefined,
+      QUICKSILVER_NATIVE_DATA_DIR: undefined,
+      QUICKSILVER_DATA_DIR: undefined,
+      QUICKSILVER_TENANT_ID: 'nuera',
+    }
+    assert.equal(nativeShadowStoreRoot(intent, env), join(intent, 'shadow-native'), 'the local pilot fallback stays intent-scoped')
+    for (const [key, root] of [
+      ['QUICKSILVER_NATIVE_SHADOW_STORE_DIR', join(dir, 'shadow')],
+      ['QUICKSILVER_NATIVE_OPERATOR_STORE_DIR', join(dir, 'operator')],
+      ['QUICKSILVER_NATIVE_DATA_DIR', join(dir, 'native')],
+      ['QUICKSILVER_DATA_DIR', join(dir, 'data')],
+    ] as const) {
+      assert.equal(nativeShadowStoreRoot(intent, { ...env, [key]: root }), root, `${key} sets the shadow root`)
+    }
+    const shadowFirst = {
+      ...env,
+      QUICKSILVER_NATIVE_SHADOW_STORE_DIR: join(dir, 'shadow'),
+      QUICKSILVER_NATIVE_OPERATOR_STORE_DIR: join(dir, 'operator'),
+    }
+    assert.equal(nativeShadowStoreRoot(intent, shadowFirst), join(dir, 'shadow'), 'the shadow override wins')
+
+    const operatorEnv = { ...env, QUICKSILVER_NATIVE_OPERATOR_STORE_DIR: join(dir, 'operator') }
+    await createNativeShadowRecommendation(intent, {
+      intentId: 'intent-1',
+      department: 'sales',
+      description: 'Follow up with the customer.',
+      proposedAt: '2026-06-01T09:00:00.000Z',
+      kernel: { recommendation: 'request-approval', riskLevel: 2 },
+    }, 'entity-founder', 'nuera', operatorEnv)
+    const log = await readNativeShadowLog(intent, 'nuera', undefined, operatorEnv)
+    assert.deepEqual(log.recommendations.map((recommendation) => recommendation.description), ['Follow up with the customer.'])
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

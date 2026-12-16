@@ -8,13 +8,13 @@
  * second editor over the legacy log.
  */
 import { legacySanitySelection } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
-import { createHostShadowStore, type HostShadowRecord } from '@quicksilver/strapi-plugin-quicksilver/host/shadow-store.ts'
+import { createHostShadowStore, resolveNativeShadowStoreDir, type HostShadowRecord } from '@quicksilver/strapi-plugin-quicksilver/host/shadow-store.ts'
 import { QuicksilverRefusal } from '@quicksilver/strapi-plugin-quicksilver/utils/refusal.ts'
 import { nativeGet, nativeHostFor, NativeHostError, nativePost, readSource, type NativeCaller } from './native-host.ts'
 import { nativeOperatorStoreDir } from './native-operator-store.ts'
 import { resolveCallerTenant } from './native-tenant.ts'
 
-export const NATIVE_SHADOW_STORE_ENV = 'QUICKSILVER_NATIVE_SHADOW_STORE_DIR'
+export { NATIVE_SHADOW_STORE_ENV } from '@quicksilver/strapi-plugin-quicksilver/host/shadow-store.ts'
 
 export class ShadowAdminRefusal extends Error {
   readonly status: number
@@ -35,13 +35,9 @@ export interface ShadowOverview {
 
 type Env = Readonly<Record<string, string | undefined>>
 
+/** The shared shadow root resolver; the in-process console falls back to the operator root. */
 export function nativeShadowStoreDir(env: Env = process.env): string {
-  const configured =
-    env[NATIVE_SHADOW_STORE_ENV]?.trim() ||
-    env.QUICKSILVER_NATIVE_OPERATOR_STORE_DIR?.trim() ||
-    env.QUICKSILVER_NATIVE_DATA_DIR?.trim() ||
-    env.QUICKSILVER_DATA_DIR?.trim()
-  return configured || nativeOperatorStoreDir(env)
+  return resolveNativeShadowStoreDir(env, nativeOperatorStoreDir(env))
 }
 
 function localStore(env: Env) {
