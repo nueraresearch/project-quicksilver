@@ -1,16 +1,17 @@
 # Clean install and rehearsal evidence on main (2026-12-16)
 
-A fresh clone of `origin/main` was checked out at
-`804fe3f08b63f76ab5f38d93e411dd63572ba44e` into `/tmp/qs-clean-install-804fe3f`
-on 2026-12-16. The clone had no `.env` files, no tracked changes, and no
-untracked files before the run. The commands ran with Node 22.24.0 and npm
-11.19.1.
+The final clean-install gate ran from a fresh clone of `origin/main` checked
+out at `555251ac4206e4dd590ed6a3da2ed6abb8e0f588` into
+`/tmp/qs-clean-install-final` on 2026-12-16. The full gate was rerun there,
+including `npm run verify` and the empty-database migration rehearsal. The
+clone had no `.env` files, no tracked changes, and no untracked files before
+the run. The commands ran with Node 22.24.0, npm 11.19.1, and Go 1.22.12.
 
 ## Install and gates
 
 | Command | Observed result |
 |---|---|
-| `npm ci --cache /tmp/qs-clean-install-npm-cache` | Exit 0. Added 1178 packages, audited 1195 packages in 48s. |
+| `npm ci --cache /tmp/qs-clean-install-final-cache` | Exit 0. Added 1178 packages, audited 1195 packages in 40s. |
 | `npm run check:clean-install` | Exit 0. Console answered 200 at `/`, `/sign-in`, `/api/auth/status`; native host answered `/healthz` and `/readyz` and wrote/read one entity; operator CLI answered `--queue`; Studio refused and named the zero-config console. |
 | `npm run typecheck` | Exit 0 across all workspaces and `quicksilver`. |
 | `npm run build --workspace=@quicksilver/web` | Exit 0. Next.js 16.5.0 built all 24 pages and routes. |
@@ -18,7 +19,7 @@ untracked files before the run. The commands ran with Node 22.24.0 and npm
 | `npm run verify` | Exit 0. `VERIFY PASSED: 1980/1980 tests passed; type checks passed.` The chain includes `native:rehearsal:verify`. |
 | `python3 -m unittest discover -s packages/sdk-python/tests` | Exit 0. |
 | `go vet ./...`, `go test -v -timeout=2m ./...`, `go build ./...` in `packages/sdk-go` | Exit 0 each at `555251ac4206e4dd590ed6a3da2ed6abb8e0f588` with Go 1.22.12. All 7 top-level tests and all subtests passed. |
-| `QUICKSILVER_NATIVE_DATA_DIR=/tmp/qs-clean-install-seed QUICKSILVER_TENANT_ID=default npm run seed` | Exit 0. Seeded 53 native records: organization 1, capabilities 10, policies 6, entities 18, departments 6, objectives 3, workflows 2, evidence 6, decisions 1. Wrote 53 files into an empty directory. |
+| `QUICKSILVER_NATIVE_DATA_DIR=/tmp/qs-final-seed QUICKSILVER_TENANT_ID=default npm run seed` | Exit 0. Seeded 53 native records: organization 1, capabilities 10, policies 6, entities 18, departments 6, objectives 3, workflows 2, evidence 6, decisions 1. Wrote 53 files into an empty directory. |
 
 ## Native migration rehearsal
 
@@ -26,7 +27,7 @@ Command run from the fresh clone against an empty root (0 files before the
 run):
 
 ```sh
-npm run native:rehearsal -- --root /tmp/qs-clean-install-db --tenant default --report /tmp/qs-clean-install-report
+npm run native:rehearsal -- --root /tmp/qs-final-db --tenant default --report /tmp/qs-final-report
 ```
 
 Observed summary:
@@ -89,9 +90,9 @@ node scripts/native-cms-asset-manifest.mjs build \
   --assets /tmp/qs-tools-evidence/asset-documents.json \
   --content /tmp/qs-tools-evidence/source-raw.jsonl \
   --binaries /tmp/qs-tools-evidence/binaries \
-  --out /tmp/qs-tools-evidence/assets-manifest.json
+  --out /tmp/qs-final-assets-manifest.json
 node scripts/native-cms-asset-manifest.mjs verify \
-  --manifest /tmp/qs-tools-evidence/assets-manifest.json \
+  --manifest /tmp/qs-final-assets-manifest.json \
   --binaries /tmp/qs-tools-evidence/binaries \
   --content /tmp/qs-tools-evidence/source-raw.jsonl
 ```
