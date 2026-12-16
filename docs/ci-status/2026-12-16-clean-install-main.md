@@ -17,6 +17,7 @@ untracked files before the run. The commands ran with Node 22.24.0 and npm
 | `npm run audit:deps` | Exit 0. 28 advisories reported; 0 runtime high/critical blockers; 0 advisories without a recorded decision. |
 | `npm run verify` | Exit 0. `VERIFY PASSED: 1980/1980 tests passed; type checks passed.` The chain includes `native:rehearsal:verify`. |
 | `python3 -m unittest discover -s packages/sdk-python/tests` | Exit 0. |
+| `go vet ./...`, `go test -v -timeout=2m ./...`, `go build ./...` in `packages/sdk-go` | Exit 0 each at `555251ac4206e4dd590ed6a3da2ed6abb8e0f588` with Go 1.22.12. All 7 top-level tests and all subtests passed. |
 | `QUICKSILVER_NATIVE_DATA_DIR=/tmp/qs-clean-install-seed QUICKSILVER_TENANT_ID=default npm run seed` | Exit 0. Seeded 53 native records: organization 1, capabilities 10, policies 6, entities 18, departments 6, objectives 3, workflows 2, evidence 6, decisions 1. Wrote 53 files into an empty directory. |
 
 ## Native migration rehearsal
@@ -164,8 +165,6 @@ Record and evidence digests:
 - `npm run build` (all workspaces) exits 1 at `@quicksilver/studio` without
   `SANITY_STUDIO_PROJECT_ID`, as documented in `CONTRIBUTING.md`. The
   credential-free `@quicksilver/web` build passes.
-- The Go SDK suite was not run in this environment because no Go toolchain is
-  installed; it is a separate CI job.
 - `npm run check:clean-install` starts `next dev`, which creates the untracked
   `apps/web/AGENTS.md` file. No untracked file existed before the run and the
   gate does not read that file as input.
