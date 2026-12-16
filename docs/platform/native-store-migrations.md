@@ -115,6 +115,48 @@ exits 0 and prints `NATIVE CORPUS REHEARSAL OK`, so a lost record, a changed
 field or a lost summary line fails verify instead of waiting for a manual run.
 The rehearsal's own test suite (`npm run parity:test`) stays the quick check.
 
+## Real-data rehearsal tools
+
+Two fail-closed CLIs prepare the asset and deletion evidence for a real export
+rehearsal. Both exit `0` only for a verified pass, `1` for divergence, corruption
+or blockers, and `2` for invalid input. Neither fetches Sanity data, requires
+live Sanity credentials, or applies changes to the native content plane.
+
+`npm run native:assets -- build --assets <asset-documents.json> --content
+<source-raw.jsonl> --binaries <dir> --out <assets-manifest.json>` builds the
+private asset manifest: each binary is named by its source asset `_id`, hashed
+with SHA-256 and checked against declared size/hash; every source content asset
+reference must resolve, extra binaries fail, and duplicate asset IDs fail.
+Entries carry reference counts split into active and tombstoned references,
+verified tenant IDs from referencing records, and an ID-sorted
+`assetsManifestDigest`. `build` writes no manifest on failure. `npm run
+native:assets -- verify --manifest <manifest> --binaries <dir> [--content
+<source-raw.jsonl>]` re-verifies the digest, entries, binaries and, when given,
+the content reference closure and tenant associations. Purged assets keep their
+metadata and declared digest without a binary and fail if a binary reappears.
+
+`npm run native:tombstones -- reconcile --baseline <baseline.jsonl> --current
+<current.jsonl> --deletions <deletions.jsonl> --tombstones
+<native-tombstones.jsonl> [--creations <creations.jsonl>] [--audit
+<audit-events.jsonl>] [--scope <baseline-scope.json>] [--current-scope
+<scope.json>] [--json]` validates immutable deletion evidence (Sanity history,
+operator-confirmed or retention-policy only; export diffs are rejected), checks
+creation evidence for post-baseline records, recomputes canonical record
+digests, validates that each deletion evidence `tombstoneDigest` matches its
+canonical fields, and requires a matching latest tombstone (including digests,
+timestamp, actor, reason and source) for every deleted or created-then-deleted
+record. It reports `active`, `created`, `deleted`, `created_then_deleted`,
+`restored` and informational `pre_baseline` counts, and blocks on unexplained
+missing records, unexpected deletions, resurrected records, tombstone/evidence
+digest or chain mismatches, duplicate tombstone states, restored records
+without matching `content.delete.applied`, `content.restore.requested` and
+`content.restored` audit events (including prior deletion, actor, approval,
+time and digest agreement), changed records, unexplained extras, creation
+gaps, scope changes (`scope_excluded`, with `--scope` and `--current-scope`
+required together) and cross-tenant tombstones. Deletion records before the
+baseline export start are counted as pre-baseline reference only and are
+excluded from reconciliation.
+
 ## Seed corpus
 
 The seed is not a separate store: `npm run seed` writes the ontology records the
