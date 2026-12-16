@@ -8,10 +8,9 @@
  *
  * The body is optional: `{ note?, deviation? }`. Without a stored metric and
  * without an explicit deviation there is nothing to record, and the reply says
- * so, exactly as the metric-less Sanity path did.
+ * so, as when no metric is stored.
  *
- * Observation is served by the native store. The Sanity decision source has no
- * adapter for it: the route refuses instead of writing to a different store.
+ * Observation is served by the native decision store; there is no Sanity path.
  */
 
 import { NextResponse } from 'next/server'

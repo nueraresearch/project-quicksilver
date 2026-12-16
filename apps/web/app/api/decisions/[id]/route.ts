@@ -13,9 +13,8 @@ const ID = /^[A-Za-z0-9._:-]{1,200}$/
  * when it was recorded. Read-only; needs decision:read.
  *
  * The detail view labels the fields its source cannot serve instead of filling them from
- * another source. The source decides what it can honor for the viewer: the Sanity path
- * computes the configured sole operator, and the native path reports false because the
- * native lifecycle has no sole-operator override yet.
+ * another source. The native store computes the configured sole operator, the approval
+ * fingerprint and the lifecycle fields from the stored record.
  */
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const caller = await guardWebRoute(request, 'decisions/detail')

@@ -541,12 +541,18 @@ export class DecisionLifecycle {
     }
 
     const at = this.repository.now().toISOString()
+    const parentAction = stringField(parent, 'selectedAction') ?? stringField(parent, 'title') ?? parent.id
+    const parentSnapshotVersion = stringField(parent, 'policySnapshotVersion') ?? ''
     const rollbackFields: OntologyRecord['fields'] = {
       title: `Rollback: ${stringField(parent, 'title') ?? parent.id}`,
       description: reason,
       status: 'proposed' satisfies DecisionStatus,
       kind: 'rollback' satisfies DecisionKind,
       rollbackOf: parent.id,
+      selectedAction: `Rollback: ${parentAction}`,
+      riskLevel: typeof parent.fields.riskLevel === 'number' ? parent.fields.riskLevel : 0,
+      requiredApproval: true,
+      policySnapshotVersion: parentSnapshotVersion,
       proposal: {
         actorId: stringField(parent, 'proposedBy') ?? '',
         capabilityId: this.proposalField(parent, 'capabilityId'),

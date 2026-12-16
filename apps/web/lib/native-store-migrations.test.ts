@@ -446,13 +446,37 @@ test('decision domain: policy snapshot, approval, audit, rollback and process de
     assert.equal(processOnDisk.fields.kind, 'decision-process')
     assert.equal(processOnDisk.fields.version, 1)
 
+    // The approved rollback executes natively and closes its parent.
+    const approvedRollback = await decisionStore.applyNativeDecisionAction(approver, {
+      decisionId: rollback.id,
+      action: 'approve',
+      comment: 'Revert the parameter change.',
+      expectedActionFingerprint: decisionStore.expectedActionFingerprint(rollback)!,
+    })
+    assert.equal(approvedRollback.fields.status, 'approved')
+    const executedRollback = await decisionStore.executeNativeDecision(executor, rollback.id)
+    assert.equal(executedRollback.fields.status, 'executed')
+    const rollbackFile = join(dir, TENANT, 'decision', `${rollback.id}.json`)
+    const rollbackOnDisk = JSON.parse(readFileSync(rollbackFile, 'utf8')) as { fields: Record<string, unknown> }
+    assert.equal(rollbackOnDisk.fields.kind, 'rollback')
+    assert.equal(rollbackOnDisk.fields.rollbackOf, 'decision-migrate-1')
+    assert.equal(rollbackOnDisk.fields.status, 'executed')
+    assert.equal(rollbackOnDisk.fields.requiredApproval, true)
+    assert.equal(rollbackOnDisk.fields.policySnapshotVersion, onDisk.fields.policySnapshotVersion)
+    assert.match(String(rollbackOnDisk.fields.selectedAction), /^Rollback: /)
+    assert.match(String((rollbackOnDisk.fields.approvalRecord as Record<string, unknown>).actionFingerprint), /^sha256:[0-9a-f]{64}$/)
+    const closedParent = JSON.parse(readFileSync(decisionFile, 'utf8')) as { fields: Record<string, unknown> }
+    assert.equal(closedParent.fields.status, 'rolled-back')
+    assert.ok((closedParent.fields.audit as Array<{ event: string }>).some((entry) => entry.event === 'rolled-back'))
+
     // Reopen: a new domain over the same directory sees the same decision, snapshot and audit.
     const reopened = decisionStore.openNativeDecisionDomain({ principalId: 'entity-founder', principalKind: 'human' }, env)
     const stored = await reopened.repository.get(reopened.scope, 'decision', 'decision-migrate-1')
-    assert.equal(stored?.fields.status, 'rollback-proposed')
+    assert.equal(stored?.fields.status, 'rolled-back')
     const storedAudit = stored?.fields.audit as Array<{ event: string }>
     assert.ok(storedAudit.some((entry) => entry.event === 'approved'))
     assert.ok(storedAudit.some((entry) => entry.event === 'executed'))
+    assert.ok(storedAudit.some((entry) => entry.event === 'rolled-back'))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

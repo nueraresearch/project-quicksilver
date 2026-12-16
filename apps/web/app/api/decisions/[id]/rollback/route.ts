@@ -9,8 +9,9 @@
  * decision that already has a pending rollback gets that rollback back instead
  * of another copy.
  *
- * Everything is written through the native decision journal. There is no Sanity
- * path.
+ * Everything is written through the native decision journal: the route opens the
+ * tenant's native decision store and writes the rollback decision and parent audit
+ * there. There is no Sanity path.
  */
 
 import { NextResponse } from 'next/server'

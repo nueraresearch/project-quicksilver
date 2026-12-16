@@ -154,10 +154,14 @@ test('rollback is proposed only after a detected deviation, by a different human
   assert.equal(rollback.fields.status, 'proposed')
   assert.equal(rollback.fields.kind, 'rollback')
   assert.equal(rollback.fields.rollbackOf, proposal.id)
+  assert.equal(rollback.fields.requiredApproval, true)
+  assert.equal(typeof rollback.fields.selectedAction, 'string')
+  assert.equal(typeof rollback.fields.policySnapshotVersion, 'string')
   assert.deepEqual(rollback.fields.deviation, { detected: true, evidenceId: IDS.otherMeasurement, reason: 'Downtime rose after the change' })
 
   const parent = await repository.get(scope, 'decision', proposal.id)
   assert.equal(parent?.fields.status, 'rollback-proposed')
+  assert.equal(rollback.fields.policySnapshotVersion, parent?.fields.policySnapshotVersion)
   const audit = parent?.fields.audit as Array<Record<string, unknown>>
   assert.equal(audit.length, 3)
   assert.equal(audit[2].event, 'rollback-proposed')

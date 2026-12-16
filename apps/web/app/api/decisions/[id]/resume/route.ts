@@ -12,8 +12,7 @@
  * rollback, which `DecisionLifecycle.resume` performs. This route is the
  * console's "check the process again" action.
  *
- * Resume is served by the native store. The Sanity decision source has no
- * adapter for it: the route refuses instead of writing to a different store.
+ * Resume is served by the native decision store; there is no Sanity path.
  */
 
 import { NextResponse } from 'next/server'

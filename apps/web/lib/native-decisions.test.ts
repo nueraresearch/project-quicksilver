@@ -9,7 +9,7 @@
  * - rollback and the local read adapter stay in the native store.
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -490,4 +490,93 @@ test('resume refuses a decision that is no longer proposed', async () => {
     resumeNativeDecision(domainOf(value, PROPOSER), decision.id),
     /only a proposed decision can be resumed/,
   )
+})
+
+test('every decision-domain path uses native storage and carries no Sanity client, GROQ or token', () => {
+  const files = [
+    './native-decision-store.ts',
+    './native-plan.ts',
+    './native-reads.ts',
+    './native-company-reads.ts',
+    './nqc-approval.ts',
+    './decision-audit.ts',
+    './decision-fingerprint.ts',
+    './decision-actions.ts',
+    './process-engine.ts',
+    './native-operator-store.ts',
+    './native-operator-http.ts',
+    '../app/api/plan/route.ts',
+    '../app/api/decisions/route.ts',
+    '../app/api/decisions/[id]/route.ts',
+    '../app/api/decisions/[id]/action/route.ts',
+    '../app/api/decisions/[id]/execute/route.ts',
+    '../app/api/decisions/[id]/observe/route.ts',
+    '../app/api/decisions/[id]/resume/route.ts',
+    '../app/api/decisions/[id]/rollback/route.ts',
+    '../app/api/decisions/[id]/audit/route.ts',
+    '../app/api/operator/queue/route.ts',
+    '../app/api/operator/calendar/route.ts',
+    '../app/api/operator/reviews/route.ts',
+    '../app/api/dashboard/overview/route.ts',
+    '../app/api/inbox/route.ts',
+    '../app/decisions/page.tsx',
+    '../components/decision-detail.tsx',
+    '../../../quicksilver/engine/decisionLifecycle.ts',
+    '../../../quicksilver/host/server.ts',
+    '../../../quicksilver/host/kernel-authorize.ts',
+    '../../studio/seed/native.ts',
+    '../../studio/seed/decisions.ts',
+    '../../studio/scripts/demo-seed-decisions.ts',
+    '../../studio/lib/demo-decisions.ts',
+  ]
+  const forbidden = [
+    '@sanity/client',
+    'getSanityClient',
+    'sanity-client',
+    'SANITY_READ_TOKEN',
+    'SANITY_WRITE_TOKEN',
+    'SANITY_AUTH_TOKEN',
+    'client.fetch(',
+    '*[_type',
+    'createOrReplace',
+  ]
+  for (const file of files) {
+    const source = readFileSync(new URL(file, import.meta.url), 'utf8')
+    for (const token of forbidden) {
+      assert.equal(source.includes(token), false, `${file} still references ${token}`)
+    }
+  }
+
+  const storeSource = readFileSync(new URL('./native-decision-store.ts', import.meta.url), 'utf8')
+  for (const symbol of [
+    'FileStore',
+    'TenantRepository',
+    'DecisionLifecycle',
+    'ensureDecisionProcess',
+    'applyNativeDecisionAction',
+    'executeNativeDecision',
+    'observeNativeDecision',
+    'resumeNativeDecision',
+    'rollbackNativeDecision',
+  ]) {
+    assert.match(storeSource, new RegExp(symbol), `native-decision-store.ts must keep ${symbol}`)
+  }
+  for (const route of [
+    '../app/api/decisions/[id]/action/route.ts',
+    '../app/api/decisions/[id]/execute/route.ts',
+    '../app/api/decisions/[id]/observe/route.ts',
+    '../app/api/decisions/[id]/resume/route.ts',
+    '../app/api/decisions/[id]/rollback/route.ts',
+  ]) {
+    const source = readFileSync(new URL(route, import.meta.url), 'utf8')
+    assert.match(source, /native-decision-store/, `${route} must use the native decision store`)
+  }
+  for (const route of [
+    '../app/api/decisions/route.ts',
+    '../app/api/decisions/[id]/route.ts',
+    '../app/api/decisions/[id]/audit/route.ts',
+  ]) {
+    const source = readFileSync(new URL(route, import.meta.url), 'utf8')
+    assert.match(source, /companyModelReads/, `${route} must read through the native seam`)
+  }
 })
