@@ -86,8 +86,8 @@ const decisionWorkflow = workflow({
  * open Studio, and that person can already edit every document. Keeping it on in the
  * deployed Studio is deliberate: the audience for this is a judge.
  *
- * Pinned to the 5.x line deliberately. @sanity/vision 6.x peers on sanity ^6; this repo
- * is on sanity 5, and moving the Studio to 6 is its own piece of work.
+ * Vision and Sanity are pinned to the same version. Newer Vision releases import
+ * private exports that older Sanity builds do not ship, which breaks the Studio build.
  */
 const vision = visionTool()
 

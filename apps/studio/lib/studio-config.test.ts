@@ -26,6 +26,17 @@ test('the Studio config registers every plugin the entry relies on', () => {
   assert.match(config, /plugins:\s*\[[^\]]*vision/i, 'visionTool is imported but not in the plugins array')
 })
 
+test('Sanity and Vision stay pinned to the same exact version', () => {
+  // Vision imports private Sanity internals. If the two ranges drift apart, npm can
+  // install a newer Vision against the root-pinned Sanity and the Studio build fails.
+  const studio = JSON.parse(read('package.json')) as { dependencies: Record<string, string> }
+  const root = JSON.parse(readFileSync(new URL('../../package.json', studioDir), 'utf8')) as { overrides?: Record<string, string> }
+  const sanity = studio.dependencies.sanity
+  assert.match(sanity ?? '', /^\d+\.\d+\.\d+$/, 'Sanity must be pinned to an exact version')
+  assert.equal(studio.dependencies['@sanity/vision'], sanity, 'Vision must be pinned to the same exact version as Sanity')
+  assert.equal(root.overrides?.sanity, sanity, 'the root sanity override must match the Studio pin')
+})
+
 test('the config still goes through the legacy-project guard', () => {
   // d280bqjc is the withdrawn challenge project. Bypassing this call would let a
   // build target it again, and nothing else in the gate would notice.
