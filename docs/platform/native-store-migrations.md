@@ -154,7 +154,8 @@ exits 0 and prints `LEGACY SANITY REHEARSAL OK: 21 domains, 77 records, digest
 sha256:..., absent fields: 0.` The parity test suite
 (`scripts/native-legacy-migration-rehearsal.test.mjs`) pins the fixture parity,
 idempotent replay, drift refusal in both directions, invalid-input exits and the
-verify wrapper.
+verify wrapper. The fresh-clone run at `ba00ee1` is recorded in [legacy Sanity
+rehearsal and clean-install evidence](../ci-status/2026-12-17-legacy-sanity-rehearsal-main.md).
 
 ## Real-data rehearsal tools
 
