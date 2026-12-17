@@ -27,6 +27,10 @@ const commands = [
   // corpus regression could reach main on a green verify. It runs a command,
   // not a test suite, so it proves itself with its own pass line below.
   ['native:rehearsal:verify', 'Native migration rehearsal (counts and digests)'],
+  // The legacy export rehearsal checks the Sanity document shape against the
+  // native stores on the checked-in fixture, so a mapping regression fails in
+  // verify without needing a live Sanity export or credential.
+  ['native:rehearsal:legacy:verify', 'Legacy Sanity export migration rehearsal (counts and digests)'],
   ['typecheck', 'TypeScript checks'],
 ]
 
@@ -38,6 +42,7 @@ const commands = [
 const COMMAND_STAGES = new Map([
   ['typecheck', null],
   ['native:rehearsal:verify', 'NATIVE CORPUS REHEARSAL OK'],
+  ['native:rehearsal:legacy:verify', 'LEGACY SANITY REHEARSAL OK'],
 ])
 
 let totalTests = 0

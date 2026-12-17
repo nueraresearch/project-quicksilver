@@ -115,6 +115,47 @@ exits 0 and prints `NATIVE CORPUS REHEARSAL OK`, so a lost record, a changed
 field or a lost summary line fails verify instead of waiting for a manual run.
 The rehearsal's own test suite (`npm run parity:test`) stays the quick check.
 
+## Legacy Sanity export rehearsal
+
+`npm run native:rehearsal:legacy -- --root <dir>` proves parity between the
+legacy Sanity document shape and the native stores with no live Sanity
+export or credential. Its default source is the checked-in JSONL fixture at
+`scripts/fixtures/legacy-sanity-export.jsonl`: 64 documents in Sanity document
+shape (`_id`, `_type`, references as `{_type: 'reference', _ref}`, policy checks,
+approval and audit arrays). `--source <path>` substitutes a real Sanity JSONL
+export. When that path is absent the command exits 2, names the exact missing
+path and documents `--source <path>`; it never reports parity over nothing.
+
+The rehearsal maps the legacy documents independently of the seed mapper, writes
+them through the native decision lifecycle, ontology repository, C1 repositories
+and host shadow store on a fresh root, reads them back from disk and prints for
+each of 21 domains the legacy count, native count and SHA-256 content digest on
+both sides, marked `=` or `!=`. The fixture imports to 77 native records: decisions
+(3), decision policy snapshots (4), approvals (2), audit (6), rollbacks (1),
+process definitions (1), entities (18), content seed organization (1),
+capabilities (10), policies (6), departments (6), objectives (3), workflows (2),
+evidence (6), content record contacts, commitments, scheduled-items, reviews,
+metrics and content-reviews (one each), and host shadow (2). Total digest:
+`sha256:42a3de36676e3dc3884aa3efee699d0508a444113faff5a948816553f7afae7f`,
+no absent fields.
+
+A count or digest that differs on either side fails the run (exit 1). Stored drift
+or a changed fixture against a populated store fails the same way and is reported
+without overwriting the stored record. A second run over the same store prints
+`0 writes, 64 already matched`, the same counts and the same digests. Invalid
+input (malformed JSON, duplicate `_id`, missing `_type`, empty input, unsupported
+document type, missing root, missing export path) and a named legacy selector
+exit 2 before touching storage; a quoted legacy selector is refused before any
+store opens.
+
+`npm run native:rehearsal:legacy:verify` runs the rehearsal on a fresh temporary
+root and removes it. The `npm run verify` stage passes only when the rehearsal
+exits 0 and prints `LEGACY SANITY REHEARSAL OK: 21 domains, 77 records, digest
+sha256:..., absent fields: 0.` The parity test suite
+(`scripts/native-legacy-migration-rehearsal.test.mjs`) pins the fixture parity,
+idempotent replay, drift refusal in both directions, invalid-input exits and the
+verify wrapper.
+
 ## Real-data rehearsal tools
 
 Two fail-closed CLIs prepare the asset and deletion evidence for a real export
@@ -279,8 +320,10 @@ cross-tenant id is refused instead of silently reading as missing.
 
 - This is a store contract, not a corpus migration. Counts and digests for the
   Sanity-era corpus belong to the rehearsal harness above and to
-  `npm run native:rehearse`. Existing Sanity decision documents have not been
-  copied into the native store; that is the rehearsal item.
+  `npm run native:rehearse`. The checked-in legacy Sanity fixture is rehearsed
+  into the native stores with matching counts and digests by
+  `npm run native:rehearsal:legacy`; a real production Sanity export has not
+  been copied or rehearsed yet, and that remains a cutover condition.
 - Multi-process writers. The id-keyed stores rewrite the whole file under a
   rename, which is crash-safe but assumes one writer, as the matrix rows for
   those stores already say.

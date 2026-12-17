@@ -22,7 +22,7 @@ const SCRIPT = fileURLToPath(new URL('./verify.mjs', import.meta.url))
 
 // The stages that run a command rather than a Node test suite, and so report no
 // `pass N`. The fake npm answers the rehearsal with its own pass line.
-const COMMAND_STAGES = new Set(['typecheck', 'native:rehearsal:verify'])
+const COMMAND_STAGES = new Set(['typecheck', 'native:rehearsal:verify', 'native:rehearsal:legacy:verify'])
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'qs-verify-'))
@@ -44,6 +44,12 @@ function fixture() {
       '  }',
       '  process.exit(0)',
       '}',
+      "if (script === 'native:rehearsal:legacy:verify') {",
+      "  if (process.env.QS_VERIFY_LEGACY_REHEARSAL !== 'silent') {",
+      "    console.log('LEGACY SANITY REHEARSAL OK: 21 domains, 77 records, digest sha256:' + '0'.repeat(64) + ', absent fields: 0.')",
+      '  }',
+      '  process.exit(0)',
+      '}',
       "if (process.env.QS_VERIFY_FIXTURE === 'empty') {",
       "  console.log('ℹ tests 0')",
       "  console.log('ℹ pass 0')",
@@ -59,7 +65,7 @@ function fixture() {
   return { dir, bin: join(dir, 'bin') }
 }
 
-function run(fixtureDir, mode, rehearsal = 'ok') {
+function run(fixtureDir, mode, rehearsal = 'ok', legacyRehearsal = 'ok') {
   return spawnSync(process.execPath, [join(fixtureDir.dir, 'scripts', 'verify.mjs')], {
     encoding: 'utf8',
     cwd: fixtureDir.dir,
@@ -68,6 +74,7 @@ function run(fixtureDir, mode, rehearsal = 'ok') {
       PATH: `${fixtureDir.bin}:${process.env.PATH}`,
       QS_VERIFY_FIXTURE: mode,
       QS_VERIFY_REHEARSAL: rehearsal,
+      QS_VERIFY_LEGACY_REHEARSAL: legacyRehearsal,
       QS_VERIFY_CALLS: join(fixtureDir.dir, 'calls.log'),
     },
   })
@@ -99,6 +106,19 @@ test('a command stage that exits 0 without its pass line cannot produce VERIFY P
   }
 })
 
+test('the legacy rehearsal stage that exits 0 without its pass line cannot produce VERIFY PASSED', { skip: process.platform === 'win32' }, () => {
+  const fixtureDir = fixture()
+  try {
+    const result = run(fixtureDir, 'ok', 'ok', 'silent')
+    const output = `${result.stdout}${result.stderr}`
+    assert.equal(result.status, 1, `a silent legacy rehearsal must not exit 0:\n${output}`)
+    assert.match(output, /VERIFY FAILED: native:rehearsal:legacy:verify exited 0 but printed no "LEGACY SANITY REHEARSAL OK" line/)
+    assert.doesNotMatch(output, /VERIFY PASSED/, 'a rehearsal that reported nothing must never claim a pass')
+  } finally {
+    rmSync(fixtureDir.dir, { recursive: true, force: true })
+  }
+})
+
 // Prevents: the C1 and C2 suites, the eight-file matrix gate, the corpus
 // rehearsal or the quicksilver type check being dropped from the chain. They
 // have no other CI path, so an absence would be silent.
@@ -114,6 +134,7 @@ test('the verify chain runs the C1 and C2 suites, the rehearsal, and type-checks
     // The rehearsal is the only signal that every migrated store still matches
     // its source, so dropping it must fail here rather than silently.
     assert.ok(invoked.includes('native:rehearsal:verify'), `the chain must run native:rehearsal:verify; it ran ${invoked.join(', ')}`)
+    assert.ok(invoked.includes('native:rehearsal:legacy:verify'), `the chain must run native:rehearsal:legacy:verify; it ran ${invoked.join(', ')}`)
 
     const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'))
     assert.match(pkg.scripts.typecheck, /tsc -p quicksilver/, 'quicksilver is not a workspace, so typecheck must name it')
