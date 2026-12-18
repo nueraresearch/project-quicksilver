@@ -162,7 +162,9 @@ rehearsal and clean-install evidence](../ci-status/2026-12-17-legacy-sanity-rehe
 Two fail-closed CLIs prepare the asset and deletion evidence for a real export
 rehearsal. Both exit `0` only for a verified pass, `1` for divergence, corruption
 or blockers, and `2` for invalid input. Neither fetches Sanity data, requires
-live Sanity credentials, or applies changes to the native content plane.
+live Sanity credentials, or applies changes to the native content plane. The
+full command sequence, evidence to capture and asset/tombstone checks are in the
+[production Sanity export rehearsal runbook](production-sanity-export-rehearsal-runbook.md).
 
 `npm run native:assets -- build --assets <asset-documents.json> --content
 <source-raw.jsonl> --binaries <dir> --out <assets-manifest.json>` builds the
