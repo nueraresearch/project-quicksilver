@@ -18,6 +18,7 @@ outside the worktree and a read-only Viewer token:
 export QS_REHEARSAL_DIR SANITY_PROJECT_ID SANITY_DATASET SANITY_API_VERSION QS_TENANT
 install -d -m 700 "$QS_REHEARSAL_DIR/content/raw" "$QS_REHEARSAL_DIR/assets/binaries" \
   "$QS_REHEARSAL_DIR/tombstones" "$QS_REHEARSAL_DIR/native-store"
+git fetch --prune origin
 git rev-parse HEAD origin/main | tee "$QS_REHEARSAL_DIR/commit-sha.txt"
 node --version | tee "$QS_REHEARSAL_DIR/node-version.txt"
 ```
@@ -71,6 +72,10 @@ console.log(JSON.stringify({ total: docs.length, kept: kept.length, byType }, nu
   | tee "$QS_REHEARSAL_DIR/content/counts-by-type.json"
 ```
 
+Compare `byType` with `kept`. Asset and system documents are excluded on
+purpose. Any other excluded content type is not rehearsed; record it and stop
+before cutover if that type must keep parity.
+
 ## 2. Rehearse the native stores
 
 Run against a fresh disposable root. The harness writes only to `--root` and
@@ -119,18 +124,50 @@ env -u SANITY_WRITE_TOKEN -u SANITY_AUTH_TOKEN \
   > "$QS_REHEARSAL_DIR/assets/asset-documents.json"
 ```
 
-Export with assets enabled and extract binaries without transcoding or editing.
-Place each binary in `$QS_REHEARSAL_DIR/assets/binaries/` with the exact source
-asset `_id` as the flat filename. Export with:
+Download each binary with the same read-only Viewer token. Do not transcode,
+resize, strip metadata or use a rewritten path. This writes one flat file named
+by the exact source asset `_id` into `$QS_REHEARSAL_DIR/assets/binaries/`:
 
 ```sh
-env -u SANITY_WRITE_TOKEN -u SANITY_AUTH_TOKEN \
-  SANITY_AUTH_TOKEN="$SANITY_READ_TOKEN" \
-  npx sanity datasets export "$SANITY_DATASET" "$QS_REHEARSAL_DIR/content/export-with-assets.tar.gz" \
-  --project-id "$SANITY_PROJECT_ID" --overwrite
+node -e '
+const fs = require("node:fs")
+const path = require("node:path")
+const [documentsPath, outDir] = process.argv.slice(1)
+const token = process.env.SANITY_READ_TOKEN
+if (!token) throw new Error("SANITY_READ_TOKEN is required")
+const raw = JSON.parse(fs.readFileSync(documentsPath, "utf8"))
+const documents = Array.isArray(raw) ? raw : raw.documents
+if (!Array.isArray(documents) || documents.length === 0) throw new Error("no asset documents")
+;(async () => {
+  let count = 0
+  let bytes = 0
+  for (const doc of documents) {
+    const status = doc.status ?? doc.lifecycle ?? "active"
+    if (status === "purged") continue
+    if (typeof doc._id !== "string" || doc._id === "." || doc._id === ".." || doc._id.includes("/") || doc._id.includes("\\")) {
+      throw new Error("asset document has an invalid _id for a binary filename")
+    }
+    const source = doc.url ?? doc.sourceUrl
+    if (typeof source !== "string") throw new Error(`asset ${doc._id} has no url`)
+    const response = await fetch(source, { headers: { Authorization: `Bearer ${token}` } })
+    if (!response.ok) throw new Error(`asset ${doc._id}: HTTP ${response.status}`)
+    const data = Buffer.from(await response.arrayBuffer())
+    fs.writeFileSync(path.join(outDir, doc._id), data)
+    count += 1
+    bytes += data.length
+  }
+  console.log(`downloaded ${count} asset binaries, ${bytes} bytes`)
+})().catch((error) => {
+  console.error(error instanceof Error ? error.message : String(error))
+  process.exitCode = 1
+})
+' "$QS_REHEARSAL_DIR/assets/asset-documents.json" \
+  "$QS_REHEARSAL_DIR/assets/binaries" \
+  2>&1 | tee "$QS_REHEARSAL_DIR/assets/download.log"
+echo "download_exit=${PIPESTATUS[0]}"
 ```
 
-Build and verify the manifest:
+Require `download_exit=0` before building. Build and verify the manifest:
 
 ```sh
 node scripts/native-cms-asset-manifest.mjs build \
@@ -173,13 +210,22 @@ the export.
 
 Reconcile only local files. Absence from an export is not deletion evidence.
 Build `baseline.jsonl` and `current.jsonl` from the frozen baseline and current
-exports with explicit approved `tenantId` on each record. Use immutable deletion
+exports with an explicit approved `tenantId` on each record. Write
+`baseline-scope.json` and `current-scope.json` from the frozen export scope; pass
+them as a pair because a scope difference fails closed. Use immutable deletion
 evidence from `sanity-history`, `operator-confirmed` or `retention-policy`;
-`export-diff` is rejected. Use native tombstone events for `--tombstones`
-(`state`, `tombstoneId`, `tenantId`, `documentId`, `documentType`, digests and
-evidence fields are defined in `scripts/native-cms-tombstone-reconcile.mjs`).
-Add `creations.jsonl`, `audit-events.jsonl` and paired `scope.json` files when
-those events exist.
+`export-diff` is rejected. Use native tombstone events for
+`native-tombstones.jsonl`; required fields are defined in
+`scripts/native-cms-tombstone-reconcile.mjs`. Put creation evidence in
+`creations.jsonl` and restore audit events in `audit.jsonl` when those events
+exist. A missing file is an input error (exit 2). If an evidence type has no
+events, create an empty file; an empty file does not claim a deletion:
+
+```sh
+for file in deletions.jsonl native-tombstones.jsonl creations.jsonl audit.jsonl; do
+  test -f "$QS_REHEARSAL_DIR/tombstones/$file" || : > "$QS_REHEARSAL_DIR/tombstones/$file"
+done
+```
 
 ```sh
 node scripts/native-cms-tombstone-reconcile.mjs reconcile \
