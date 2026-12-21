@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 
 import { FileStore, TenantRepository } from '../../../quicksilver/repository/index.ts'
-import { openNativeDecisionDomain } from './native-decision-store.ts'
+import { DECISION_LIFECYCLE_PROCESS, openNativeDecisionDomain } from './native-decision-store.ts'
 import { persistNativePlanDecision, resolveNativePlanAction } from './native-plan.ts'
 
 const TENANT = 'tenant-native-plan'
@@ -112,6 +112,13 @@ test('a planned decision is stored natively with a policy snapshot and audit ent
   assert.match(String(decision.fields.policySnapshotVersion), /^sha256:[0-9a-f]{64}$/)
   const snapshot = decision.fields.policySnapshot as Record<string, unknown>
   assert.deepEqual(snapshot.revisions, [{ id: 'policy-ops-17', revision: (await repository.get({ tenantId: TENANT, principalId: 'seed' }, 'policy', 'policy-ops-17'))!.updatedAt }])
+  assert.deepEqual(decision.fields.process, {
+    id: DECISION_LIFECYCLE_PROCESS.id,
+    name: DECISION_LIFECYCLE_PROCESS.name,
+    version: DECISION_LIFECYCLE_PROCESS.version,
+  })
+  const storedProcess = await repository.get({ tenantId: TENANT, principalId: 'seed' }, 'workflow', `process-${DECISION_LIFECYCLE_PROCESS.id}`)
+  assert.equal(storedProcess?.fields.kind, 'decision-process')
   assert.equal(Array.isArray(decision.fields.audit), true)
   assert.deepEqual((decision.fields.authorization as Record<string, unknown>).recommendation, 'request-approval')
   assert.equal(await repository.get({ tenantId: 'other-tenant', principalId: 'someone' }, 'decision', 'decision-plan-test-1'), undefined)

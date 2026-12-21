@@ -16,7 +16,7 @@ import type {
 } from '@quicksilver/kernel'
 import type { OntologyRecord } from '@quicksilver/strapi-plugin-quicksilver/utils/types.ts'
 
-import { ensureDecisionProcess, type NativeDecisionDomain } from './native-decision-store.ts'
+import { DECISION_LIFECYCLE_PROCESS, ensureDecisionProcess, type NativeDecisionDomain } from './native-decision-store.ts'
 
 type Row = Record<string, unknown>
 
@@ -164,6 +164,7 @@ export async function persistNativePlanDecision(
     requiredApproval: input.requiredApproval,
     policyChecks: input.policyChecks,
     ...(input.policyResolutions === undefined ? {} : { policyResolutions: input.policyResolutions }),
+    processDefinitionId: DECISION_LIFECYCLE_PROCESS.id,
   })
   const stored: OntologyRecord = {
     ...proposed,
