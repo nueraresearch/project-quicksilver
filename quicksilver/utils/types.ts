@@ -20,6 +20,15 @@ export const ONTOLOGY_TYPES = [
   'evidence',
   'decision',
   'metric',
+  // Phase 2 governor record types (spec Section 13). They live only in the
+  // dedicated `governor` tenant and do not change existing tenant behavior.
+  'charter',
+  'quarantine',
+  'intent-refusal',
+  'governor-proposal',
+  'governor-approval',
+  'execution',
+  'verification',
 ] as const
 
 export type OntologyType = (typeof ONTOLOGY_TYPES)[number]
