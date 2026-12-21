@@ -169,6 +169,8 @@ canonical digests, builds its delete/restore audit events and tombstone chain,
 and runs the tombstone reconciler to one clean `restored` classification with
 zero blockers. The fresh-clone run at `ba00ee1` is recorded in [legacy Sanity
 rehearsal and clean-install evidence](../ci-status/2026-12-17-legacy-sanity-rehearsal-main.md).
+The fresh-clone verification of `main` at `89a6dcb` is recorded in
+[fresh-clone verification evidence](../ci-status/2026-12-21-fresh-clone-verification-main.md).
 
 ## Real-data rehearsal tools
 

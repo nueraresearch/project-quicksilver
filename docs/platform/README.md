@@ -92,6 +92,14 @@ every operating mode depends on.
 - [v1 credential prerequisites](v1-credential-prerequisites.md)
 - [M7 release evidence](m7-release-evidence.md)
 
+## CI and verification evidence
+
+- [Fresh-clone verification of main at 89a6dcb (2026-12-21)](../ci-status/2026-12-21-fresh-clone-verification-main.md): lockfile install, 231/231 focused tests, both rehearsal counts and digests, 1994/1994 verify, and the clean-install gate
+- [Legacy Sanity rehearsal and clean-install evidence on main (2026-12-17)](../ci-status/2026-12-17-legacy-sanity-rehearsal-main.md)
+- [Clean install and rehearsal evidence on main (2026-12-16)](../ci-status/2026-12-16-clean-install-main.md)
+- [Verify runs the native migration rehearsal (2026-12-14)](../ci-status/2026-12-14-verify-rehearsal-stage.md)
+- [GitHub Actions is locked for billing (2026-12-11)](../ci-status/2026-12-11-github-actions-billing-lock.md)
+
 ## Demo and judging
 
 - [Demo walkthrough for judges](judge-demo.md)
