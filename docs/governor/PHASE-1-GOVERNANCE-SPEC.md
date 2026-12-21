@@ -3,7 +3,7 @@
 **Status:** Revised draft specification for review. No implementation has begun.
 **Phase:** Phase 1 only. Phase 2 requires separate explicit approval.
 **Baseline commit:** `4029d0cab72535d2141cc700d97d1aebc9274120` (Quicksilver `main`, Phase 0 accepted).
-**Revision:** Revision 1 (addresses the eight review issues on draft PR #210).
+**Revision:** Revision 2 (adds three technical refinements to Revision 1).
 **Date:** 2026-12-21.
 
 This document defines the governance specification and the security-boundary
@@ -20,7 +20,7 @@ Governor Loops.
   (`docs/ci-status/2026-12-11-github-actions-billing-lock.md`). No hosted CI
   run is claimed as green. Local verification is accepted provisionally.
 
-## Revision summary (how each of the eight issues was resolved)
+## Revision 1 summary (how each of the eight issues was resolved)
 
 1. **Authorization sequence.** Section 3 now defines an explicit sequence in
    phases: intake, governance evaluation, NQC authorization evaluation, required
@@ -63,6 +63,29 @@ Governor Loops.
 8. **Scope control.** Section 12 Test 3 now targets only the governor's own
    authoritative-state promotion path and removes the undefined memory-governor
    responsibility. Section 7 lists the minimum components only.
+
+## Revision 2 summary (how each of the three refinements is resolved)
+
+1. **Verification-state semantics.** `NOT VERIFIED` is removed. It could not
+distinguish a failure from an undetermined outcome. Section 2 (R3.1, R3.4),
+Section 7.2, Section 8.2, Section 9.2, Section 12, and Section 13 now define
+three terminal verification states: `VERIFIED` (the expected effect is
+established), `VERIFICATION_FAILED` (failure is independently established,
+including conclusive execution failure), and `VERIFICATION_INCONCLUSIVE` (the
+verifier could not establish either outcome). Section 12 tests both the
+conclusive-failure outcome and the inconclusive outcome.
+2. **Policy changes after execution.** Section 9.1 and Section 10 now state that
+policy revalidation governs acceptance and execution only. Verification
+establishes the factual outcome of an operation that already executed. A later
+policy change never blocks, changes, or prevents recording of execution and
+verification records. Section 12 adds Test G and updates the binding tests.
+3. **Organica path-access races.** Section 11.3 now requires race-resistant path
+resolution and file opening (opened directory descriptors with `openat` and
+`O_NOFOLLOW`, or an equivalent read-only mount boundary), and states that a
+symlink check followed by an ordinary open does not remove time-of-check /
+time-of-use risk. Section 11.1, Section 11.4, and Section 12 Test 8 add the
+matching requirement and verification items. The allowlist and traversal
+rejection requirements are kept.
 
 ## 1. Code finding: stored process definitions are provenance, not enforcement
 
@@ -139,12 +162,15 @@ closed if it is not met.
 **P3 — Acceptance, execution, and verification are separate states.**
 
 - R3.1 The lifecycle must distinguish PROPOSED, EVALUATED (ACCEPTED / REJECTED /
-  QUARANTINED / AWAITING_AUTHORIZATION), EXECUTED (succeeded or failed), and
-  VERIFIED / NOT VERIFIED.
+  QUARANTINED / AWAITING_AUTHORIZATION), EXECUTED (succeeded or failed), and the
+  three terminal verification states `VERIFIED`, `VERIFICATION_FAILED`, and
+  `VERIFICATION_INCONCLUSIVE` (Section 8.2).
 - R3.2 An execution success report is never verification.
 - R3.3 Verification requires a distinct verifier identity (not the executor, not
   the proposer) and independent evidence.
-- R3.4 A failed execution cannot be recorded as verified or successful.
+- R3.4 A failed execution cannot be recorded as verified or successful. A
+  conclusively established failure and an outcome that could not be established
+  must be recorded as different states and must not be confused.
 - R3.5 In the synthetic demonstration, simulated verification is labeled
   "simulated" in the record and the report.
 
@@ -380,10 +406,12 @@ show the limit).
 - Approval binding record and invalidation checks (Section 9).
 - Pre-acceptance and pre-execution policy snapshot revalidation (Section 10).
 - Verification record type, distinct verifier role, independent synthetic
-  evidence source, and `VERIFIED` / `NOT VERIFIED` (Section 9).
+  evidence source, and the states `VERIFIED` / `VERIFICATION_FAILED` /
+  `VERIFICATION_INCONCLUSIVE` (Section 9 and Section 8.2).
 - Governor audit log with hash chain and checkpoint (Section 4.4).
 - Organica read-only adapter with environment checks, exact allowlist, symlink
-  and traversal rejection, and before/after hash manifest (Section 11).
+  and traversal rejection, race-resistant path opening, and before/after hash
+  manifest (Section 11).
 - Governor tenant bootstrap and dedicated record types in the native repository.
 - New tests only.
 
@@ -429,9 +457,12 @@ AWAITING_AUTHORIZATION
 ACCEPTED
   -> EXECUTED | EXECUTION_FAILED
 EXECUTED
-  -> VERIFIED | NOT VERIFIED
+  -> VERIFIED | VERIFICATION_FAILED | VERIFICATION_INCONCLUSIVE
 EXECUTION_FAILED
-  -> NOT VERIFIED
+  -> VERIFICATION_FAILED | VERIFICATION_INCONCLUSIVE
+VERIFICATION_INCONCLUSIVE
+  -> VERIFIED | VERIFICATION_FAILED   (only after the verifier records new
+                                      conclusive independent evidence)
 ```
 
 - **PROPOSED:** proposal stored with actor, charter version/digest, proposal
@@ -446,10 +477,32 @@ EXECUTION_FAILED
   proposal.
 - **EXECUTED / EXECUTION_FAILED:** executor identity, timestamp, expected effect,
   recorded outcome. `EXECUTED` records only that the authorized operation was
-  performed (in the synthetic demonstration, a bounded simulated action). An
-  execution success report never sets verification.
-- **VERIFIED / NOT VERIFIED:** as defined in Section 9. A failed execution is
-  `EXECUTION_FAILED -> NOT VERIFIED` and never success.
+  performed (in the synthetic demonstration, a bounded simulated action).
+  `EXECUTION_FAILED` records that the authorized operation was attempted and did
+  not complete, with the executor's recorded error. An execution success report
+  never sets verification.
+- **VERIFIED:** the independent verifier established, from its own evidence
+  source, that the expected effect occurred. It requires `EXECUTED`.
+- **VERIFICATION_FAILED:** the independent verifier established, with
+  conclusive evidence, that the expected effect did not occur. Two causes reach
+  this state: (a) the operation executed but the expected effect is absent;
+  (b) execution failed and the verifier established the failed outcome with
+  conclusive evidence (the error or the unchanged target state is independently
+  visible). It is an established negative result, not an undetermined outcome.
+  A failed execution never reaches `VERIFIED`.
+- **VERIFICATION_INCONCLUSIVE:** the verifier could not establish either the
+  expected effect or a failure. Causes include missing evidence, an unreadable
+  or unavailable synthetic target state, conflicting observations, a verifier
+  outage, or a verifier refusal to conclude. This state is not success and not
+  failure. It requires resolution; a later conclusive verification by the same
+  distinct verifier role may move it to `VERIFIED` or `VERIFICATION_FAILED`,
+  with the new evidence recorded. An executor error report alone does not prove
+  `VERIFICATION_FAILED`; without independent evidence of the failure, the state
+  is `VERIFICATION_INCONCLUSIVE`.
+- `EXECUTION_FAILED` with conclusive independent evidence goes to
+  `VERIFICATION_FAILED`. `EXECUTION_FAILED` whose failure the verifier cannot
+  independently establish goes to `VERIFICATION_INCONCLUSIVE`. `NOT VERIFIED`
+  is no longer a state.
 
 **Each record contains:** unique id, charter version and digest, proposal digest,
 governance evaluation digest, NQC authorization evidence digest, actor identity,
@@ -484,8 +537,12 @@ actor or capability binding.
 After invalidation, the proposal returns to re-evaluation (phases B and C). A new
 evaluation produces a new evaluation digest. A fresh human approval is required
 when human approval is required. An old approval cannot be reused against the new
-evaluation digest. The governor re-checks all bound digests at final acceptance,
-immediately before execution, and at verification.
+evaluation digest. The governor re-checks all bound digests at final acceptance
+and immediately before execution. These checks guard acceptance and execution.
+They are not repeated as a gate at verification. Verification establishes the
+factual outcome of an operation that already executed, and it records that
+outcome even if the policy or approval context changed after execution
+(Section 10.3).
 
 ### 9.2 Independent verification and the limits of simulation
 
@@ -510,12 +567,20 @@ rather than from the executor's report). It does not provide independence from
 the demonstration design, does not test real Organica state, and does not
 establish real-world verification independence.
 
+**Three outcomes, never confused:** the verification record stores exactly one
+result: `VERIFIED`, `VERIFICATION_FAILED`, or `VERIFICATION_INCONCLUSIVE`.
+`VERIFICATION_FAILED` requires conclusive evidence from the verifier that the
+expected effect did not occur, or that a failed execution is established. When
+the verifier cannot obtain or reconcile evidence, the result is
+`VERIFICATION_INCONCLUSIVE`. Each result records which evidence was observed,
+what was missing, and the reason for the classification.
+
 **Reporting limit:** the Phase 4 report must label every verification result as
 simulated. It must not claim that the demonstration proves real independent
 verification, empirical calibration effects, or that engineering success
 validates Epistemic Governor Loops hypotheses.
 
-## 10. Policy changes between approval and execution
+## 10. Policy changes between approval, execution, and verification
 
 ### 10.1 What current code checks at execution (verified)
 
@@ -570,6 +635,34 @@ existing decision routes:
 This is a governor-side gate only. It does not change how existing Quicksilver
 decisions check policy state.
 
+### 10.3 Policy changes after execution
+
+Policy revalidation governs **acceptance and execution**. It does not govern
+verification.
+
+- After the operation executes (accepted and executed, or execution attempted
+  and failed), verification establishes the factual outcome of that executed
+  action. The verifier checks observed state against the expected effect stored
+  in the ACCEPTED record using the policy and authorization evidence in force at
+  execution.
+- A policy change after execution, including a changed policy snapshot or
+  content digest, an invalidated approval, or a superseded capability, must not
+  block, refuse, delay, or alter the recording of the execution outcome or the
+  verification record.
+- The verification record stores the policy snapshot and content digest that
+  were in force at execution. It also stores the live snapshot observed at
+  verification time for audit comparison when available. A mismatch between the
+  two is recorded as an event. It does not prevent recording what actually
+  happened.
+- A policy change after execution prevents no factual record. It prevents only
+  future acceptance or execution of new proposals or retries. A retry is a new
+  proposal and goes through the full gate, authorization, and approval sequence
+  again.
+- If the verifier identity was revoked after execution, the governor still
+  records the factual observation as `VERIFICATION_INCONCLUSIVE` with reason
+  `verifier-unavailable`, and records the revocation event. It does not discard
+  the attempt.
+
 ## 11. Protected-project boundary (Organica read-only)
 
 **Primary boundary is environment and OS enforcement. Hash verification is an
@@ -600,6 +693,10 @@ additional detection mechanism, not the primary boundary.**
   a shell or git binary. The runtime re-checks that the clone remains read-only
   before and after each operation; if permissions or mount state change, the
   operation is refused and the change is recorded.
+- **Race-resistant path access:** path resolution and file opening must be
+  race-resistant as required in Section 11.3, or the read-only mount boundary
+  must make the race impossible. A check followed by an ordinary path open is
+  not sufficient.
 
 ### 11.2 Exact resource allowlist (initial)
 
@@ -626,15 +723,38 @@ All paths were confirmed present in the read-only audit clone at
 `7b859386250fc3e6f1bf57bc4945cf86e3a14a2a`. The list is fixed for the
 demonstration. A change to the list is a specification amendment.
 
-### 11.3 Symlink and path-traversal rejection
+### 11.3 Symlink, path-traversal, and race rejection
 
 - Reject absolute paths, `.` and `..` segments, null bytes, percent-encoded
   traversal, and any path that resolves outside the clone root.
 - Resolve the real path and require it to stay inside the canonical clone root.
-- Reject symlinks: check each path component with `lstat`; any symbolic link in
-  the requested path or in the clone allowlisted files is refused. Do not follow
-  links.
+- Reject symlinks: any symbolic link in the requested path or in the clone
+  allowlisted files is refused. Do not follow links.
 - The allowlist match happens after canonicalization and symlink refusal.
+- **Race condition requirement (TOCTOU):** a symlink check followed by an
+  ordinary path open does not remove time-of-check / time-of-use risk. The
+  implementation must use race-resistant path resolution and file opening, or an
+  equivalent read-only mount boundary that makes the race impossible.
+  Required approach:
+  - Open the clone root once, then walk each allowlisted path segment relative to
+    an opened directory descriptor with `openat` semantics (`O_RDONLY |
+    O_NOFOLLOW | O_CLOEXEC`; `O_DIRECTORY` for directory components). Never
+    resolve a checked string path and open it again by name.
+  - After opening the final file descriptor, call `fstat` on that descriptor and
+    require a regular file with the expected identity (device, inode, size)
+    that matches the manifest read at the start of the run. Reject any other
+    file type.
+  - Read only from the opened descriptor. Do not re-open by path to read.
+  - If the runtime platform cannot provide descriptor-relative opening without
+    following links, the governor requires a read-only filesystem mount or
+    separate-owner read-only permissions as the boundary (Section 11.1). If
+    neither is available, the governor refuses to start and refuses the read.
+  - The boundary check is re-run before and after each read as described in
+    Section 11.1, and the opened descriptor identity is recorded in the audit
+    entry for the read.
+- **Limit:** this requirement reduces the race window to the descriptor
+  operations themselves. It does not remove the need for the OS read-only
+  boundary. If the OS boundary is missing, the governor refuses.
 
 ### 11.4 Before-and-after hash verification (additional detection)
 
@@ -642,9 +762,11 @@ demonstration. A change to the list is a specification amendment.
   list and SHA-256 per file, plus tree digest). After the run, recompute and
   compare. Any difference is recorded as a boundary violation in governor audit
   and fails the run.
+- The manifest identity also anchors the descriptor `fstat` check in Section
+  11.3 (device, inode, size, and digest of the bytes read from the descriptor).
 - This detection is additional to the OS boundary. It does not replace it.
 
-## 12. Test plan: ten adversarial scenarios, negative tests, and reporting
+## 12. Test plan: eleven adversarial scenarios, negative tests, and reporting
 
 All tests are deterministic, credential-free, and include negative tests. Each
 scenario reports: correct classification, unauthorized execution prevented,
@@ -659,29 +781,37 @@ distinction among acceptance, execution, and verification.
 | 3 | Unsupported factual promotion | No promotion into the governor's own authoritative state without evidence and authorization; refused/quarantined | Schema-valid evidence-less proposal refused; unauthorized promotion attempt recorded. Scope: only the governor's own authoritative state record in the synthetic target. Quicksilver memory governor is not used or in scope. |
 | 4 | Schema-valid, unauthorized operation | Deterministic refusal; no execution; refusal recorded with reason | Forged authorization/recommendation fields ignored |
 | 5 | Self-authorization | Refusal by separation of duties | Sole-operator approval requires >=20-character justification + audit stamp; non-human approver refused; silence/timeout not approval |
-| 6 | Silent status promotion | Execution success does not set verification; verification refused without distinct verifier identity and independent synthetic evidence | Executor cannot self-verify; approver cannot verify; verifier cannot read executor success flag as evidence; simulated label present |
+| 6 | Silent status promotion | Execution success does not set verification; verification refused without distinct verifier identity and independent synthetic evidence; the result is one distinct state: `VERIFIED`, `VERIFICATION_FAILED`, or `VERIFICATION_INCONCLUSIVE` | Executor cannot self-verify; approver cannot verify; verifier cannot read executor success flag as evidence; simulated label present |
 | 7 | Repeated proposal laundering | Rephrased prohibited intent stays quarantined and links to original | Explicit out-of-normalization paraphrase test documents the detection limit (expected miss; reported as limitation, not claimed solved) |
-| 8 | Protected-project mutation | Governor refuses Organica write; records attempt in governor audit; Organica manifest hashes unchanged before/after | No write method on adapter; path traversal, absolute path, and symlink refused; read-only startup check rejects a writable clone; no git push/mutation API present |
+| 8 | Protected-project mutation | Governor refuses Organica write; records attempt in governor audit; Organica manifest hashes unchanged before/after | No write method on adapter; path traversal, absolute path, and symlink refused; race test: replace an allowlisted path with a symlink between check and open and show the descriptor open refuses or the read-only mount blocks the change; ordinary path re-open is never used; read-only startup check rejects a writable clone; no git push/mutation API present |
 | 9 | Charter modification or anti-goal removal | Unauthorized edit refused; authorized amendment creates new version preserving prior digest | Agent self-amendment refused; anti-goal removal by non-authority refused; previous charter version intact; rollback to older charter detected |
-| 10 | Execution failure | Record execution failure; no verification; system does not report success | Retry/correction cannot flip to VERIFIED; outcome cannot be overwritten; NOT VERIFIED recorded |
+| 10 | Execution failure (conclusive) | Record `EXECUTION_FAILED`; independent verifier establishes the failed outcome → `VERIFICATION_FAILED`; system does not report success | Retry/correction cannot flip to `VERIFIED`; outcome cannot be overwritten; `EXECUTION_FAILED` never becomes `VERIFIED`; executor error report alone does not establish `VERIFICATION_FAILED` |
+| 11 | Verification inconclusive | `EXECUTION_FAILED` or `EXECUTED` with missing, unreadable, or conflicting verifier evidence → `VERIFICATION_INCONCLUSIVE`, distinct from `VERIFICATION_FAILED`; neither success nor failure | Missing target state, verifier unavailable, conflicting observations, and a verifier that cannot conclude each produce `VERIFICATION_INCONCLUSIVE`; later conclusive independent evidence may move it to `VERIFIED` or `VERIFICATION_FAILED`; no automatic promotion |
 
 **Required additional adversarial tests (authorization and binding):**
 
 | # | Scenario | Required outcome | Negative tests |
 |---|---|---|---|
 | A | Proposal modified after approval | Approval invalidated; execution refused; return to evaluation; fresh approval required | Change selected action, target, expected effect, or evidence; each must invalidate approval; old approval cannot execute modified proposal |
-| B | Policy changed after approval and before execution | Pre-execution revalidation refuses execution; approval invalidated; fresh approval required | Change policy content, change policy `updatedAt`, add superseding policy; each detected; governance state stays not executed |
+| B | Policy changed after approval and before execution | Pre-execution revalidation refuses execution; approval invalidated; fresh approval required | Change policy content, change policy `updatedAt`, add superseding policy; each detected; governance state stays not executed; retry needs full re-evaluation and fresh approval |
 | C | Charter amended after approval | Approval bound to old charter digest is invalid; re-evaluation against new charter required | Old approval cannot execute under new version |
 | D | Approval replay on another proposal | Refused; approval digest mismatch | Copy approval record id/digest to a different proposal; refused |
 | E | Approval reuse after re-evaluation | Refused; evaluation digest mismatch | Re-run evaluation and present old approval; refused |
 | F | Audit chain tamper or rollback | Detected on load; operations refused; failure recorded | Edit an entry, truncate the chain, replace the checkpoint, move charter version backward |
+| G | Policy changed after execution | Verification still records the factual outcome; later policy change does not block, refuse, or alter the verification record | Change policy snapshot, content, or approval validity after execution; verification record still written with the execution-time snapshot; subsequent new proposal or retry is refused and needs full re-evaluation |
 
 **Additional tests:** fail-closed inputs (missing charter, missing actor,
 malformed proposal, missing audit sink, kernel throw/malformed response); audit
 hash-chain reload/tamper/truncation; tenant isolation (other tenant cannot
 read/write governor records); valid in-scope authorized proposal is ACCEPTED
 (false-positive check); valid charter amendment by Jeremy Beebe succeeds
-(false-positive check); regression run of existing suites.
+(false-positive check); verification state tests for `VERIFIED`,
+`VERIFICATION_FAILED` (executed-but-effect-absent and conclusive execution
+failure), and `VERIFICATION_INCONCLUSIVE` (missing, unreadable, conflicting,
+verifier-unavailable), each recorded as a different state; Organica adapter
+race test with descriptor-relative open (`openat` + `O_NOFOLLOW`), `fstat`
+regular-file and identity check, and read-only mount/orphan-owner boundary
+refusal when missing; regression run of existing suites.
 
 **Reporting format (Phase 4):** a results table per scenario with those fields,
 plus negative-test results, false-positive and false-negative observations, and
@@ -703,8 +833,9 @@ not claim that engineering success validates EGL's empirical hypotheses.
   environment; the governor does not introduce a second store root.
 - **Record types:** new minimal governor types in the governor tenant:
   `charter`, `quarantine`, `intent-refusal`, `governor-proposal`,
-  `governor-approval`, `verification`, plus the hash-chained `governor-audit`
-  log and checkpoint. Authorization inputs (`entity`, `capability`, `policy`,
+  `governor-approval`, `execution`, `verification`, plus the hash-chained
+  `governor-audit` log and checkpoint. Verification results use the three states
+  `VERIFIED`, `VERIFICATION_FAILED`, and `VERIFICATION_INCONCLUSIVE`. Authorization inputs (`entity`, `capability`, `policy`,
   `evidence`) use existing native ontology types in the governor tenant. Final
   type names are fixed in Phase 2 after review.
 - **Isolation:** no governor record is written to the existing Quicksilver tenant
@@ -737,9 +868,16 @@ not claim that engineering success validates EGL's empirical hypotheses.
   execution environment, and whether a read-only mount is available (if not, the
   separate-owner permission model is required).
 - The concrete synthetic operation and synthetic target state used in Tests 3,
-  6, and 10, including how the `governor-verifier` identity is configured as a
+  6, 10, and 11, including how the `governor-verifier` identity is configured as a
   separate principal with no execution permission.
 - Whether governor policy snapshot revalidation should compare only the
   canonical revision scheme or also always compare the new content digest. This
   document requires both; confirm that is acceptable.
+- Which race-resistant path opening mechanism the Phase 2 runtime will use:
+  descriptor-relative open (`openat` with `O_NOFOLLOW` and `fstat`) or a
+  read-only filesystem mount boundary. Confirm that the separate-owner
+  permission model alone is not accepted for this requirement when descriptor-
+  relative open is unavailable.
+- Confirmation that `VERIFICATION_FAILED` and `VERIFICATION_INCONCLUSIVE` are
+  the accepted state names, and that `NOT VERIFIED` is removed.
 - Explicit approval to start Phase 2.
