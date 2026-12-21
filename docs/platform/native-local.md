@@ -139,17 +139,23 @@ npm run native:rehearsal -- --root data/rehearsal
 
 `scripts/native-legacy-migration-rehearsal.ts` is the legacy Sanity-shape
 rehearsal. It reads the checked-in legacy Sanity JSONL fixture
-(`scripts/fixtures/legacy-sanity-export.jsonl`, 64 documents in Sanity document
-shape) by default, or a real Sanity JSONL export with `--source <path>`, maps the
-legacy shapes independently and writes them through the native decision, entity,
-C1 and host shadow stores. It prints legacy and native counts and SHA-256 digests
-for 21 domains: decisions (3), policy snapshots (4), approvals (2), audit (6),
-rollbacks (1), process definitions (1), entities (18), the seven content seed
-domains (organization 1, capabilities 10, policies 6, departments 6, objectives
-3, workflows 2, evidence 6), six content record collections (one each) and host
-shadow (2) — 77 records with total digest
-`sha256:42a3de36676e3dc3884aa3efee699d0508a444113faff5a948816553f7afae7f` and
-no absent fields. A second run writes nothing. A count or digest difference,
+(`scripts/fixtures/legacy-sanity-export.jsonl`, 69 raw documents: 67 content
+documents in Sanity document shape plus two asset documents) by default, or a
+real Sanity JSONL export with `--source <path>`, maps the legacy shapes
+independently and writes them through the native decision, entity, C1 and host
+shadow stores. It prints legacy and native counts and SHA-256 digests for 21
+domains: decisions (3), policy snapshots (4), approvals (2), audit (6), rollbacks
+(1), process definitions (1), entities (19), the seven content seed domains
+(organization 1, capabilities 10, policies 6, departments 6, objectives 3,
+workflows 2, evidence 6), six content record collections (contacts 3, commitments
+1, scheduled items 1, reviews 1, metrics 1, content reviews 1) and host shadow
+(2) — 80 records with total digest
+`sha256:053e29d106b296d542d691aba80aa6ad3d6929ee8b9fff98c9bd0466aa101373` and
+no absent fields. The fixture includes two drafts, six asset references and a
+restored contact with deletion and restoration evidence. The rehearsal stores
+drafts separately, keeps raw asset references out of native fields, preserves
+that evidence, and excludes the two asset documents. A second run writes nothing.
+A count or digest difference,
 stored drift or changed fixture exits 1 without overwriting; a missing export
 path exits 2 naming the exact path and `--source`. `npm run
 native:rehearsal:legacy:verify` runs it in `npm run verify` on a temporary root
@@ -202,7 +208,8 @@ Sanity client, GROQ or write token. A rogue record fails the audit, which the
 suite pins.
 
 What it still does not prove: a real production Sanity export (the checked-in
-legacy fixture rehearsal above proves the legacy document shape, not production
+legacy fixture rehearsal above proves the legacy document shape with synthetic
+asset references, drafts and deletion/restoration evidence, not production
 data), production asset or tombstone evidence, a deployed restart/restore, or
 owner sign-off. The local
 asset manifest and tombstone reconciliation tools are exercised in the

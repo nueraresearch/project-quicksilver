@@ -30,6 +30,10 @@ import { fileURLToPath } from 'node:url'
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const RUNBOOK = path.join(ROOT, 'docs/platform/production-sanity-export-rehearsal-runbook.md')
 const FIXTURE = path.join(ROOT, 'scripts/fixtures/legacy-sanity-export.jsonl')
+const FIXTURE_ASSETS = {
+  'image-legacy-rehearsal-cnc2': Buffer.from('legacy-rehearsal-cnc2-image-bytes'),
+  'file-legacy-rehearsal-report': Buffer.from('legacy-rehearsal-report-file-bytes'),
+}
 const SKIP = process.platform === 'win32' ? 'the runbook blocks require a POSIX shell' : false
 
 const temp = mkdtempSync(path.join(tmpdir(), 'production-runbook-'))
@@ -148,31 +152,34 @@ fail('unexpected command: ' + args.join(' '))
 const serverCode = [
   "const http = require('node:http')",
   'const token = process.env.QS_TEST_ASSET_TOKEN',
-  "const bytes = Buffer.from(process.env.QS_TEST_ASSET_BYTES, 'base64')",
+  'const files = JSON.parse(process.env.QS_TEST_ASSET_FILES)',
   'const server = http.createServer((request, response) => {',
   "  if (request.headers.authorization !== `Bearer ${token}`) {",
   '    response.writeHead(401)',
   '    response.end()',
   '    return',
   '  }',
-  "  if (request.url !== '/image-runbook-fixture') {",
+  '  const bytes = files[request.url] === undefined ? null : Buffer.from(files[request.url], "base64")',
+  '  if (bytes === null) {',
   '    response.writeHead(404)',
   '    response.end()',
   '    return',
   '  }',
-  "  response.writeHead(200, { 'content-type': 'image/png', 'content-length': String(bytes.length) })",
+  "  response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(bytes.length) })",
   '  response.end(bytes)',
   '})',
   "server.listen(0, '127.0.0.1', () => console.log(server.address().port))",
   "process.on('SIGTERM', () => server.close(() => process.exit(0)))",
 ].join('\n')
 
-async function startAssetServer(token, bytes) {
+async function startAssetServer(token, files) {
   const child = spawn(process.execPath, ['-e', serverCode], {
     env: {
       ...process.env,
       QS_TEST_ASSET_TOKEN: token,
-      QS_TEST_ASSET_BYTES: bytes.toString('base64'),
+      QS_TEST_ASSET_FILES: JSON.stringify(
+        Object.fromEntries(Object.entries(files).map(([id, bytes]) => [`/${id}`, bytes.toString('base64')])),
+      ),
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
@@ -247,24 +254,19 @@ test(
     copyFileSync(FIXTURE, stagedFixture)
 
     const readToken = 'local-runbook-read-token'
-    const assetBytes = Buffer.from('runbook-asset-fixture-bytes')
-    const assetId = 'image-runbook-fixture'
+    const fixtureDocs = readFileSync(FIXTURE, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    const fixtureAssetDocs = fixtureDocs.filter((doc) => doc._type === 'sanity.imageAsset' || doc._type === 'sanity.fileAsset')
     const assetDocumentsPath = path.join(temp, 'asset-documents-source.json')
-    const server = await startAssetServer(readToken, assetBytes)
+    const server = await startAssetServer(readToken, FIXTURE_ASSETS)
     try {
       writeFileSync(
         assetDocumentsPath,
-        JSON.stringify([
-          {
-            _id: assetId,
-            _type: 'sanity.imageAsset',
-            mimeType: 'image/png',
-            originalFilename: 'runbook-fixture.png',
-            size: assetBytes.length,
-            sha256: createHash('sha256').update(assetBytes).digest('hex'),
-            url: `http://127.0.0.1:${server.port}/${assetId}`,
-          },
-        ]),
+        JSON.stringify(
+          fixtureAssetDocs.map((doc) => ({
+            ...doc,
+            url: `http://127.0.0.1:${server.port}/${doc._id}`,
+          })),
+        ),
       )
 
       const env = {
@@ -300,12 +302,15 @@ test(
       assert.equal(existsSync(path.join(rehearsalDir, 'content/line-count.txt')), true)
       runBlock('type filter', filterBlock, env)
       const counts = JSON.parse(readFileSync(path.join(rehearsalDir, 'content/counts-by-type.json'), 'utf8'))
-      assert.equal(counts.total, 64)
-      assert.equal(counts.kept, 64)
+      assert.equal(counts.total, 69)
+      assert.equal(counts.kept, 67)
       assert.equal(counts.byType.decision, 3)
-      assert.equal(counts.byType.entity, 18)
+      assert.equal(counts.byType.entity, 19)
+      assert.equal(counts.byType.contact, 3)
+      assert.equal(counts.byType['sanity.imageAsset'], 1)
+      assert.equal(counts.byType['sanity.fileAsset'], 1)
       const supported = readFileSync(path.join(rehearsalDir, 'content/content-supported.jsonl'), 'utf8').trim().split('\n')
-      assert.equal(supported.length, 64)
+      assert.equal(supported.length, 67)
 
       // 4. Run the rehearsal twice through the runbook command. The second run
       // follows the runbook's instruction to use the same root and a new log.
@@ -313,8 +318,12 @@ test(
       assertExitLabel(firstRehearsal.output, 'run1_exit')
       const log1Path = path.join(rehearsalDir, 'rehearsal-run1.log')
       const log1 = readFileSync(log1Path, 'utf8')
-      assert.match(log1, /^import: 64 writes, 0 already matched, 0 drifted$/m)
-      assert.match(log1, /^LEGACY SANITY REHEARSAL OK: 21 domains, 77 records, digest sha256:[0-9a-f]{64}, absent fields: 0\.$/m)
+      assert.match(log1, /^import: 67 writes, 0 already matched, 0 drifted$/m)
+      assert.match(
+        log1,
+        /^production cases: 2 drafts \(2 stored separately, 2 published pairs\), 6 asset references \(0 retained in native fields\), deletion\/restoration evidence on 1 record\(s\) \(1 preserved\)$/m,
+      )
+      assert.match(log1, /^LEGACY SANITY REHEARSAL OK: 21 domains, 80 records, digest sha256:[0-9a-f]{64}, absent fields: 0\.$/m)
       assert.equal(
         existsSync(path.join(rehearsalDir, 'native-store', env.QS_TENANT, 'decision', 'decision-cnc2-param.json')),
         true,
@@ -328,7 +337,7 @@ test(
       const log2Path = path.join(rehearsalDir, 'rehearsal-run2.log')
       assert.equal(existsSync(log2Path), true)
       const log2 = readFileSync(log2Path, 'utf8')
-      assert.match(log2, /^import: 0 writes, 64 already matched, 0 drifted$/m)
+      assert.match(log2, /^import: 0 writes, 67 already matched, 0 drifted$/m)
       const reportLines = (text) =>
         text
           .split(/\r?\n/)
@@ -339,13 +348,18 @@ test(
       // binary from the local server with the read token, and check the path.
       runBlock('asset query', queryBlock, env)
       const assetDocuments = JSON.parse(readFileSync(path.join(rehearsalDir, 'assets/asset-documents.json'), 'utf8'))
-      assert.equal(assetDocuments.length, 1)
+      assert.equal(assetDocuments.length, 2)
       const download = runBlock('asset download', downloadBlock, env)
       assertExitLabel(download.output, 'download_exit')
-      const binaryPath = path.join(rehearsalDir, 'assets/binaries', assetId)
-      assert.deepEqual(readdirSync(path.join(rehearsalDir, 'assets/binaries')), [assetId])
-      assert.deepEqual(readFileSync(binaryPath), assetBytes)
-      assert.match(readFileSync(path.join(rehearsalDir, 'assets/download.log'), 'utf8'), /^downloaded 1 asset binaries, \d+ bytes$/m)
+      const assetTotalBytes = Object.values(FIXTURE_ASSETS).reduce((sum, bytes) => sum + bytes.length, 0)
+      assert.deepEqual(readdirSync(path.join(rehearsalDir, 'assets/binaries')), Object.keys(FIXTURE_ASSETS).sort())
+      for (const [assetId, bytes] of Object.entries(FIXTURE_ASSETS)) {
+        assert.deepEqual(readFileSync(path.join(rehearsalDir, 'assets/binaries', assetId)), bytes)
+      }
+      assert.match(
+        readFileSync(path.join(rehearsalDir, 'assets/download.log'), 'utf8'),
+        new RegExp(`^downloaded 2 asset binaries, ${assetTotalBytes} bytes$`, 'm'),
+      )
 
       // 7. Build and verify the manifest at the documented path.
       const manifest = runBlock('asset manifest', manifestBlock, env)
@@ -354,11 +368,19 @@ test(
       const manifestPath = path.join(rehearsalDir, 'assets/assets-manifest.json')
       assert.equal(existsSync(manifestPath), true)
       const built = JSON.parse(readFileSync(manifestPath, 'utf8'))
-      assert.equal(built.summary.assetCount, 1)
-      assert.equal(built.entries[0].sanityAssetId, assetId)
-      assert.equal(built.entries[0].sha256, createHash('sha256').update(assetBytes).digest('hex'))
-      assert.match(readFileSync(path.join(rehearsalDir, 'assets/build.log'), 'utf8'), /^ASSET MANIFEST OK: 1 assets, \d+ bytes, digest sha256:[0-9a-f]{64}\.$/m)
-      assert.match(readFileSync(path.join(rehearsalDir, 'assets/verify.log'), 'utf8'), /^ASSET MANIFEST VERIFY OK: 1 assets, digest sha256:[0-9a-f]{64}\.$/m)
+      assert.equal(built.summary.assetCount, 2)
+      assert.equal(built.summary.totalBytes, assetTotalBytes)
+      assert.deepEqual(built.summary.referenceCounts, { active: 6, tombstoned: 0 })
+      assert.deepEqual(built.summary.byTenant, { 'tenant-rehearsal': 2 })
+      assert.equal(built.summary.unresolvedTenantCount, 0)
+      for (const [assetId, bytes] of Object.entries(FIXTURE_ASSETS)) {
+        const entry = built.entries.find((item) => item.sanityAssetId === assetId)
+        assert.ok(entry, `manifest has asset ${assetId}`)
+        assert.equal(entry.sha256, createHash('sha256').update(bytes).digest('hex'))
+        assert.deepEqual(entry.tenantIds, ['tenant-rehearsal'])
+      }
+      assert.match(readFileSync(path.join(rehearsalDir, 'assets/build.log'), 'utf8'), /^ASSET MANIFEST OK: 2 assets, \d+ bytes, digest sha256:[0-9a-f]{64}\.$/m)
+      assert.match(readFileSync(path.join(rehearsalDir, 'assets/verify.log'), 'utf8'), /^ASSET MANIFEST VERIFY OK: 2 assets, digest sha256:[0-9a-f]{64}\.$/m)
 
       // 8. Seed local tombstone inputs, then let the runbook create only the
       // missing evidence files as empty files and reconcile the local records.

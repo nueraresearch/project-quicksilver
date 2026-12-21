@@ -120,29 +120,37 @@ The rehearsal's own test suite (`npm run parity:test`) stays the quick check.
 `npm run native:rehearsal:legacy -- --root <dir>` proves parity between the
 legacy Sanity document shape and the native stores with no live Sanity
 export or credential. Its default source is the checked-in JSONL fixture at
-`scripts/fixtures/legacy-sanity-export.jsonl`: 64 documents in Sanity document
-shape (`_id`, `_type`, references as `{_type: 'reference', _ref}`, policy checks,
-approval and audit arrays). `--source <path>` substitutes a real Sanity JSONL
-export. When that path is absent the command exits 2, names the exact missing
+`scripts/fixtures/legacy-sanity-export.jsonl`: 69 raw documents. They are 67
+content documents plus two asset documents (`sanity.imageAsset` and
+`sanity.fileAsset`). The content documents use Sanity shape (`_id`, `_type`,
+`_rev`, `_createdAt`, `_updatedAt`, references as `{_type: 'reference', _ref}`,
+policy checks, approval and audit arrays). The fixture also has two `drafts.*`
+documents, six asset references, and one restored contact with deletion and
+restoration evidence. The rehearsal excludes the asset documents and prints
+`asset documents excluded: 2`; it stores drafts separately and keeps raw asset
+references out of native fields. `--source <path>` substitutes a real Sanity
+JSONL export. When that path is absent the command exits 2, names the exact missing
 path and documents `--source <path>`; it never reports parity over nothing.
 
 The rehearsal maps the legacy documents independently of the seed mapper, writes
 them through the native decision lifecycle, ontology repository, C1 repositories
 and host shadow store on a fresh root, reads them back from disk and prints for
 each of 21 domains the legacy count, native count and SHA-256 content digest on
-both sides, marked `=` or `!=`. The fixture imports to 77 native records: decisions
+both sides, marked `=` or `!=`. The fixture imports to 80 native records: decisions
 (3), decision policy snapshots (4), approvals (2), audit (6), rollbacks (1),
-process definitions (1), entities (18), content seed organization (1),
+process definitions (1), entities (19), content seed organization (1),
 capabilities (10), policies (6), departments (6), objectives (3), workflows (2),
-evidence (6), content record contacts, commitments, scheduled-items, reviews,
+evidence (6), content record contacts (3), commitments, scheduled-items, reviews,
 metrics and content-reviews (one each), and host shadow (2). Total digest:
-`sha256:42a3de36676e3dc3884aa3efee699d0508a444113faff5a948816553f7afae7f`,
-no absent fields.
+`sha256:053e29d106b296d542d691aba80aa6ad3d6929ee8b9fff98c9bd0466aa101373`,
+no absent fields. The run prints `production cases: 2 drafts (2 stored separately,
+2 published pairs), 6 asset references (0 retained in native fields),
+deletion/restoration evidence on 1 record(s) (1 preserved)`.
 
 A count or digest that differs on either side fails the run (exit 1). Stored drift
 or a changed fixture against a populated store fails the same way and is reported
 without overwriting the stored record. A second run over the same store prints
-`0 writes, 64 already matched`, the same counts and the same digests. Invalid
+`0 writes, 67 already matched`, the same counts and the same digests. Invalid
 input (malformed JSON, duplicate `_id`, missing `_type`, empty input, unsupported
 document type, missing root, missing export path) and a named legacy selector
 exit 2 before touching storage; a quoted legacy selector is refused before any
@@ -150,11 +158,12 @@ store opens.
 
 `npm run native:rehearsal:legacy:verify` runs the rehearsal on a fresh temporary
 root and removes it. The `npm run verify` stage passes only when the rehearsal
-exits 0 and prints `LEGACY SANITY REHEARSAL OK: 21 domains, 77 records, digest
+exits 0 and prints `LEGACY SANITY REHEARSAL OK: 21 domains, 80 records, digest
 sha256:..., absent fields: 0.` The parity test suite
 (`scripts/native-legacy-migration-rehearsal.test.mjs`) pins the fixture parity,
-idempotent replay, drift refusal in both directions, invalid-input exits and the
-verify wrapper. The fresh-clone run at `ba00ee1` is recorded in [legacy Sanity
+the asset-reference, draft and deletion/restoration-evidence cases, idempotent
+replay, drift refusal in both directions, invalid-input exits and the verify
+wrapper. The fresh-clone run at `ba00ee1` is recorded in [legacy Sanity
 rehearsal and clean-install evidence](../ci-status/2026-12-17-legacy-sanity-rehearsal-main.md).
 
 ## Real-data rehearsal tools

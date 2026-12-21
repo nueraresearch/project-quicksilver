@@ -91,6 +91,16 @@ type LegacyDoc = Record<string, unknown> & { _id: string; _type: string }
 const ACTOR = 'legacy-rehearsal-operator'
 const DEFAULT_TENANT = 'tenant-rehearsal'
 const DEFAULT_SOURCE = fileURLToPath(new URL('./fixtures/legacy-sanity-export.jsonl', import.meta.url))
+const ASSET_DOCUMENT_TYPES = new Set(['sanity.imageAsset', 'sanity.fileAsset'])
+const ASSET_REF_PATTERN = /^(?:image|file)-/
+const LIFECYCLE_EVIDENCE_FIELDS = [
+  'deletedAt',
+  'deletedBy',
+  'deletionEvidence',
+  'restoredAt',
+  'restoredBy',
+  'restorationEvidence',
+]
 
 const STORAGE_COLUMNS = new Set(['id', 'tenant_id', 'revision', 'created_at', 'created_by', 'updated_at', 'updated_by'])
 
@@ -745,6 +755,12 @@ function mapC1Doc(doc: LegacyDoc, docsById: Map<string, LegacyDoc>): { domain: s
           lastInteractionAt: doc.lastInteractionAt,
           status: doc.status,
           externalSync: doc.externalSync,
+          deletedAt: doc.deletedAt,
+          deletedBy: doc.deletedBy,
+          deletionEvidence: doc.deletionEvidence,
+          restoredAt: doc.restoredAt,
+          restoredBy: doc.restoredBy,
+          restorationEvidence: doc.restorationEvidence,
         }),
       }
     case 'commitment':
@@ -905,6 +921,7 @@ function planRehearsal(docs: LegacyDoc[]): Plan {
   }
 
   for (const doc of docs) {
+    if (ASSET_DOCUMENT_TYPES.has(doc._type)) continue
     switch (doc._type) {
       case 'organization':
         addOntology('content.seed.organization', mapOrganization(doc))
@@ -1146,6 +1163,97 @@ async function readNative(root: string, tenant: string): Promise<Array<{ domain:
   return DOMAIN_ORDER.map((domain) => ({ domain, rows: rowsByDomain.get(domain) ?? [] }))
 }
 
+function assetRefsIn(value: unknown, found: string[] = []): string[] {
+  if (Array.isArray(value)) {
+    for (const entry of value) assetRefsIn(entry, found)
+    return found
+  }
+  const object = objectOf(value)
+  if (object !== undefined) {
+    if (typeof object._ref === 'string' && ASSET_REF_PATTERN.test(object._ref)) found.push(object._ref)
+    for (const entry of Object.values(object)) assetRefsIn(entry, found)
+  }
+  return found
+}
+
+function checkProductionCases(
+  contentDocs: LegacyDoc[],
+  expectedDomains: Array<{ domain: string; rows: Row[] }>,
+  nativeDomains: Array<{ domain: string; rows: Row[] }>,
+  problems: string[],
+): {
+  draftCount: number
+  storedDrafts: number
+  pairedDrafts: number
+  sourceAssetRefs: number
+  retainedAssetRefs: number
+  evidenceCount: number
+  preservedEvidenceCount: number
+} {
+  const expectedIds = new Set(expectedDomains.flatMap((entry) => entry.rows.map((row) => row.id)))
+  const nativeIds = new Set(nativeDomains.flatMap((entry) => entry.rows.map((row) => row.id)))
+  const draftDocs = contentDocs.filter((doc) => doc._id.startsWith('drafts.'))
+  let storedDrafts = 0
+  let pairedDrafts = 0
+  for (const draft of draftDocs) {
+    if (!expectedIds.has(draft._id)) problems.push(`draft ${draft._id} has no expected native record`)
+    if (!nativeIds.has(draft._id)) {
+      problems.push(`draft ${draft._id} is missing from the native store`)
+      continue
+    }
+    storedDrafts += 1
+    const baseId = draft._id.slice('drafts.'.length)
+    if (contentDocs.some((doc) => doc._id === baseId)) {
+      if (nativeIds.has(baseId)) pairedDrafts += 1
+      else problems.push(`published record ${baseId} is missing beside draft ${draft._id}`)
+    }
+  }
+
+  const sourceAssetRefs = contentDocs.reduce((sum, doc) => sum + assetRefsIn(doc).length, 0)
+  const expectedAssetRefs = expectedDomains.reduce(
+    (sum, entry) => sum + entry.rows.reduce((count, row) => count + assetRefsIn(row.content).length, 0),
+    0,
+  )
+  const nativeAssetRefs = nativeDomains.reduce(
+    (sum, entry) => sum + entry.rows.reduce((count, row) => count + assetRefsIn(row.content).length, 0),
+    0,
+  )
+  if (expectedAssetRefs > 0) problems.push(`${expectedAssetRefs} raw asset reference(s) would be written into native fields`)
+  if (nativeAssetRefs > 0) problems.push(`${nativeAssetRefs} raw asset reference(s) remain in native fields`)
+
+  const evidenceDocs = contentDocs.filter((doc) =>
+    LIFECYCLE_EVIDENCE_FIELDS.some((field) => doc[field] !== undefined),
+  )
+  const expectedById = new Map(expectedDomains.flatMap((entry) => entry.rows.map((row) => [row.id, row.content])))
+  let preservedEvidenceCount = 0
+  for (const doc of evidenceDocs) {
+    const content = objectOf(expectedById.get(doc._id))
+    if (content === undefined) {
+      problems.push(`lifecycle evidence record ${doc._id} has no expected native fields`)
+      continue
+    }
+    let preserved = true
+    for (const field of LIFECYCLE_EVIDENCE_FIELDS) {
+      if (doc[field] === undefined) continue
+      if (digest(doc[field]) !== digest(content[field])) {
+        preserved = false
+        problems.push(`lifecycle evidence field ${doc._id}.${field} was not preserved`)
+      }
+    }
+    if (preserved) preservedEvidenceCount += 1
+  }
+
+  return {
+    draftCount: draftDocs.length,
+    storedDrafts,
+    pairedDrafts,
+    sourceAssetRefs,
+    retainedAssetRefs: expectedAssetRefs + nativeAssetRefs,
+    evidenceCount: evidenceDocs.length,
+    preservedEvidenceCount,
+  }
+}
+
 interface Options {
   root: string
   source: string
@@ -1180,15 +1288,24 @@ async function main(): Promise<number> {
   }
   const options = parseOptions(process.argv.slice(2))
   const docs = loadLegacyExport(options.source)
-  const plan = planRehearsal(docs)
+  const contentDocs = docs.filter((doc) => !ASSET_DOCUMENT_TYPES.has(doc._type))
+  const excludedAssetDocuments = docs.length - contentDocs.length
+  const plan = planRehearsal(contentDocs)
   const run = await importPlan(options.root, options.tenant, plan)
   const nativeDomains = await readNative(options.root, options.tenant)
   const expectedResults = plan.expectedDomains.map((entry) => resultOf(entry.domain, entry.rows))
   const nativeResults = nativeDomains.map((entry) => resultOf(entry.domain, entry.rows))
   const problems: string[] = []
+  const production = checkProductionCases(contentDocs, plan.expectedDomains, nativeDomains, problems)
 
   console.log(`legacy export: ${options.source}`)
-  console.log(`source records: ${docs.length} documents in ${expectedResults.length} domains`)
+  console.log(`source records: ${contentDocs.length} documents in ${expectedResults.length} domains`)
+  console.log(`asset documents excluded: ${excludedAssetDocuments}`)
+  console.log(
+    `production cases: ${production.draftCount} drafts (${production.storedDrafts} stored separately, ${production.pairedDrafts} published pairs), ` +
+      `${production.sourceAssetRefs} asset references (${production.retainedAssetRefs} retained in native fields), ` +
+      `deletion/restoration evidence on ${production.evidenceCount} record(s) (${production.preservedEvidenceCount} preserved)`,
+  )
   console.log(`import: ${run.written} writes, ${run.unchanged} already matched, ${run.drifted} drifted`)
   for (const [index, expected] of expectedResults.entries()) {
     const native = nativeResults[index]

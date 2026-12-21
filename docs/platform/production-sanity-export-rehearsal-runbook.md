@@ -97,7 +97,10 @@ the same domain counts and digests, and the same total digest.
 
 Capture from each log:
 
-- source document count and domain count;
+- source document count, excluded asset document count and domain count;
+- the `production cases:` line (draft count and separate storage, source and
+  retained asset reference counts, deletion/restoration evidence count and
+  preserved count);
 - `import: <n> writes, <n> already matched, <n> drifted`;
 - each `domain ...: legacy N, native M, digest ... = legacy ...` line;
 - `total: ... records, digest sha256:...`;

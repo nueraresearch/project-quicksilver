@@ -88,8 +88,8 @@ test('the checked-in legacy Sanity export fixture matches every native store', (
     'content.records.content-reviews',
     'host.shadow',
   ])
-  assert.equal(domains.reduce((sum, row) => sum + row.legacyCount, 0), 77)
-  assert.equal(domains.reduce((sum, row) => sum + row.nativeCount, 0), 77)
+  assert.equal(domains.reduce((sum, row) => sum + row.legacyCount, 0), 80)
+  assert.equal(domains.reduce((sum, row) => sum + row.nativeCount, 0), 80)
   for (const row of domains) {
     assert.match(row.digest, /^sha256:[0-9a-f]{64}$/)
     assert.equal(row.legacyCount, row.nativeCount, `${row.domain} count matches`)
@@ -103,13 +103,69 @@ test('the checked-in legacy Sanity export fixture matches every native store', (
   assert.equal(byDomain.get('decision.audit')?.nativeCount, 6)
   assert.equal(byDomain.get('decision.rollbacks')?.nativeCount, 1)
   assert.equal(byDomain.get('decision.process-definitions')?.nativeCount, 1)
-  assert.equal(byDomain.get('entities')?.nativeCount, 18)
+  assert.equal(byDomain.get('entities')?.nativeCount, 19)
+  assert.equal(byDomain.get('content.records.contacts')?.nativeCount, 3)
   assert.equal(byDomain.get('host.shadow')?.nativeCount, 2)
-  assert.match(result.stdout, /^source records: 64 documents in 21 domains$/m)
-  assert.match(result.stdout, /^import: 64 writes, 0 already matched, 0 drifted$/m)
+  assert.match(result.stdout, /^source records: 67 documents in 21 domains$/m)
+  assert.match(result.stdout, /^asset documents excluded: 2$/m)
+  assert.match(result.stdout, /^import: 67 writes, 0 already matched, 0 drifted$/m)
   assert.match(result.stdout, /^absent fields: none across 21 domains$/m)
   assert.match(result.stdout, PASS_LINE)
-  assert.equal(totalLine(result.stdout).count, 77)
+  assert.equal(totalLine(result.stdout).count, 80)
+})
+
+test('the fixture production cases cover asset references, drafts and deletion or restore evidence', () => {
+  const store = root()
+  const result = run(['--root', store])
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`)
+  assert.match(result.stdout, /^asset documents excluded: 2$/m)
+  assert.match(
+    result.stdout,
+    /^production cases: 2 drafts \(2 stored separately, 2 published pairs\), 6 asset references \(0 retained in native fields\), deletion\/restoration evidence on 1 record\(s\) \(1 preserved\)$/m,
+  )
+
+  const docs = readFileSync(fixture, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(docs.length, 69, '67 content documents and 2 asset documents')
+  const draftEntity = docs.find((doc) => doc._id === 'drafts.entity-cnc-2')
+  const draftContact = docs.find((doc) => doc._id === 'drafts.contact-legacy-rehearsal-ops')
+  const restoredContact = docs.find((doc) => doc._id === 'contact-legacy-rehearsal-restored')
+  assert.ok(draftEntity && draftContact && restoredContact)
+  assert.ok(docs.some((doc) => doc._id === 'image-legacy-rehearsal-cnc2' && doc._type === 'sanity.imageAsset'))
+  assert.ok(docs.some((doc) => doc._id === 'file-legacy-rehearsal-report' && doc._type === 'sanity.fileAsset'))
+
+  const published = JSON.parse(readFileSync(path.join(store, 'tenant-rehearsal', 'entity', 'entity-cnc-2.json'), 'utf8'))
+  const draft = JSON.parse(
+    readFileSync(path.join(store, 'tenant-rehearsal', 'entity', 'drafts.entity-cnc-2.json'), 'utf8'),
+  )
+  assert.equal(published.fields.name, 'CNC Machine 2')
+  assert.equal(draft.fields.name, draftEntity.name, 'the draft is stored separately from its published record')
+  assert.equal(published.fields.image, undefined, 'a raw Sanity image reference is not kept in native fields')
+  assert.equal(draft.fields.image, undefined, 'a draft raw image reference is not kept in native fields')
+  assert.equal(draft.fields.draftNote, undefined)
+
+  const snapshot = JSON.parse(readFileSync(path.join(store, 'snapshot.json'), 'utf8'))
+  const contacts = snapshot.tables.qs_contacts
+  assert.equal(contacts.length, 3)
+  const storedDraftContact = contacts.find((row) => row.id === 'drafts.contact-legacy-rehearsal-ops')
+  assert.equal(storedDraftContact.email, draftContact.email, 'the draft contact is a distinct row')
+  assert.equal(storedDraftContact.avatar, undefined)
+  const storedRestored = contacts.find((row) => row.id === 'contact-legacy-rehearsal-restored')
+  assert.equal(storedRestored.deletedAt, restoredContact.deletedAt)
+  assert.equal(storedRestored.deletedBy, restoredContact.deletedBy)
+  assert.deepEqual(storedRestored.deletionEvidence, restoredContact.deletionEvidence)
+  assert.match(storedRestored.deletionEvidence.preDeleteDigest, /^[0-9a-f]{64}$/)
+  assert.match(storedRestored.deletionEvidence.tombstoneDigest, /^[0-9a-f]{64}$/)
+  assert.equal(storedRestored.deletionEvidence.documentId, restoredContact._id)
+  assert.equal(storedRestored.deletionEvidence.tenantId, restoredContact.tenantId)
+  assert.equal(storedRestored.restoredAt, restoredContact.restoredAt)
+  assert.equal(storedRestored.restoredBy, restoredContact.restoredBy)
+  assert.deepEqual(storedRestored.restorationEvidence, restoredContact.restorationEvidence)
+  const commitment = snapshot.tables.qs_commitments.find((row) => row.id === 'commitment-legacy-rehearsal-plan')
+  assert.deepEqual(
+    commitment.processHistory.map((entry) => entry.transition),
+    ['created', 'deleted', 'restored'],
+    'deletion and restoration history stays on the native commitment',
+  )
 })
 
 test('a second invocation over the same store writes nothing and keeps every digest', () => {
@@ -121,7 +177,7 @@ test('a second invocation over the same store writes nothing and keeps every dig
   const second = run(['--root', store])
   assert.equal(second.status, 0, `${second.stdout}${second.stderr}`)
   assert.equal(readFileSync(storedFile, 'utf8'), before, 'a replay rewrites no record')
-  assert.match(second.stdout, /^import: 0 writes, 64 already matched, 0 drifted$/m)
+  assert.match(second.stdout, /^import: 0 writes, 67 already matched, 0 drifted$/m)
   assert.deepEqual(domainLines(second.stdout), domainLines(first.stdout))
   assert.deepEqual(totalLine(second.stdout), totalLine(first.stdout))
 })
@@ -155,7 +211,7 @@ test('a changed native entity or decision fails the digest audit and is not over
     const result = run(['--root', store])
     assert.equal(result.status, 1, `${item.label}: ${result.stdout}${result.stderr}`)
     assert.match(result.stdout, new RegExp(`^domain ${item.domain}: legacy \\d+, native \\d+, digest sha256:[0-9a-f]{64} != legacy `, 'm'))
-    assert.match(result.stdout, /^import: 0 writes, 63 already matched, 1 drifted$/m)
+    assert.match(result.stdout, /^import: 0 writes, 66 already matched, 1 drifted$/m)
     assert.match(result.stdout, /stored record\(s\) differ from the legacy Sanity export/)
     assert.doesNotMatch(result.stdout, /LEGACY SANITY REHEARSAL OK/)
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).fields[item.field], item.value, 'drift is reported, never repaired')
@@ -172,7 +228,7 @@ test('a changed native shadow overlay fails the digest audit and is not overwrit
   const result = run(['--root', store])
   assert.equal(result.status, 1)
   assert.match(result.stdout, /^domain host\.shadow: legacy 2, native 2, digest sha256:[0-9a-f]{64} != legacy /m)
-  assert.match(result.stdout, /^import: 0 writes, 63 already matched, 1 drifted$/m)
+  assert.match(result.stdout, /^import: 0 writes, 66 already matched, 1 drifted$/m)
   assert.doesNotMatch(result.stdout, /LEGACY SANITY REHEARSAL OK/)
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).tables.qs_shadow_overlays[0].note, 'Changed outside the fixture')
 })
@@ -189,8 +245,8 @@ test('a changed legacy fixture fails against a populated store and is not repair
   const changed = writeJsonl('changed-legacy-export.jsonl', docs)
   const result = run(['--root', store, '--source', changed])
   assert.equal(result.status, 1)
-  assert.match(result.stdout, /^domain entities: legacy 18, native 18, digest sha256:[0-9a-f]{64} != legacy /m)
-  assert.match(result.stdout, /^import: 0 writes, 63 already matched, 1 drifted$/m)
+  assert.match(result.stdout, /^domain entities: legacy 19, native 19, digest sha256:[0-9a-f]{64} != legacy /m)
+  assert.match(result.stdout, /^import: 0 writes, 66 already matched, 1 drifted$/m)
   assert.doesNotMatch(result.stdout, /LEGACY SANITY REHEARSAL OK/)
   const stored = JSON.parse(readFileSync(storedFile, 'utf8'))
   assert.equal(stored.fields.name, originalName, 'the stored record is not silently overwritten')
