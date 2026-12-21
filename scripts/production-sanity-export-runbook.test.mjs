@@ -1,0 +1,397 @@
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+// The production Sanity export runbook is a list of shell commands an operator
+// pastes by hand. A renamed script, flag or output file can break the runbook
+// while every tool test still passes. These tests extract the runbook's shell
+// blocks and run them verbatim against the checked-in fixture, temporary local
+// files and a local HTTP asset server. Only the two Sanity CLI calls and the
+// repository git fetch are replaced with stubs; no Sanity credential or
+// production data is used. A change to a command, flag or file name makes this
+// test fail.
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
+const RUNBOOK = path.join(ROOT, 'docs/platform/production-sanity-export-rehearsal-runbook.md')
+const FIXTURE = path.join(ROOT, 'scripts/fixtures/legacy-sanity-export.jsonl')
+const SKIP = process.platform === 'win32' ? 'the runbook blocks require a POSIX shell' : false
+
+const temp = mkdtempSync(path.join(tmpdir(), 'production-runbook-'))
+after(() => rmSync(temp, { recursive: true, force: true }))
+
+function shellBlocks(markdown) {
+  return [...markdown.matchAll(/```sh\r?\n([\s\S]*?)```/g)].map((match) => match[1])
+}
+
+function findBlock(blocks, name, predicate) {
+  const matches = blocks.filter(predicate)
+  assert.equal(matches.length, 1, `runbook needs exactly one ${name} shell block; found ${matches.length}`)
+  return matches[0]
+}
+
+function runBlock(name, code, env) {
+  const result = spawnSync('bash', ['-c', code], { cwd: ROOT, env, encoding: 'utf8' })
+  assert.equal(result.error, undefined, `${name} could not start: ${result.error?.message ?? 'unknown error'}`)
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
+  assert.equal(result.status, 0, `${name} shell block exited ${result.status}:\n${output}`)
+  return { ...result, output }
+}
+
+function assertExitLabel(output, label) {
+  const match = new RegExp(`^${label}=(\\d+)$`, 'm').exec(output)
+  assert.ok(match, `runbook block printed no ${label} line:\n${output}`)
+  assert.equal(Number(match[1]), 0, `${label} left a nonzero status:\n${output}`)
+}
+
+function writeJsonl(file, records) {
+  writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n')
+}
+
+function writeExecutable(file, body) {
+  writeFileSync(file, body)
+  chmodSync(file, 0o755)
+}
+
+const fakeGit = `#!/bin/sh
+case "$1" in
+  fetch) exit 0 ;;
+  rev-parse)
+    shift
+    for arg in "$@"; do printf '%040d\\n' 0; done
+    exit 0
+    ;;
+  *)
+    echo "fake git: unexpected command: $*" >&2
+    exit 1
+    ;;
+esac
+`
+
+const fakeNpx = `#!/usr/bin/env node
+const { readFileSync } = require('node:fs')
+const { spawnSync } = require('node:child_process')
+const path = require('node:path')
+const args = process.argv.slice(2)
+
+function fail(message) {
+  console.error('fake npx: ' + message)
+  process.exit(1)
+}
+
+function option(name) {
+  const index = args.indexOf(name)
+  if (index === -1 || args[index + 1] === undefined || args[index + 1].startsWith('--')) {
+    fail('missing option ' + name)
+  }
+  return args[index + 1]
+}
+
+function readOnlyToken() {
+  if (process.env.SANITY_WRITE_TOKEN !== undefined) fail('SANITY_WRITE_TOKEN must be unset')
+  if (process.env.SANITY_AUTH_TOKEN !== process.env.SANITY_READ_TOKEN) {
+    fail('SANITY_AUTH_TOKEN must carry the read token')
+  }
+}
+
+if (args[0] !== 'sanity') fail('expected a sanity command: ' + args.join(' '))
+
+if (args[1] === 'datasets' && args[2] === 'export') {
+  readOnlyToken()
+  if (args[3] !== process.env.SANITY_DATASET) fail('dataset argument does not match SANITY_DATASET')
+  if (option('--project-id') !== process.env.SANITY_PROJECT_ID) fail('project id does not match SANITY_PROJECT_ID')
+  if (!args.includes('--raw')) fail('export must request --raw')
+  if (!args.includes('--overwrite')) fail('export must request --overwrite')
+  const output = args[4]
+  if (output === undefined || output.startsWith('--')) fail('export needs an output path')
+  const staged = process.env.QS_TEST_EXPORT_DOCUMENTS
+  if (!staged) fail('QS_TEST_EXPORT_DOCUMENTS is missing')
+  const tar = spawnSync('tar', ['-czf', output, '-C', path.dirname(staged), path.basename(staged)], {
+    stdio: 'inherit',
+  })
+  if (tar.status !== 0) fail('could not create the local export archive')
+  process.exit(0)
+}
+
+if (args[1] === 'documents' && args[2] === 'query') {
+  readOnlyToken()
+  if (option('--project-id') !== process.env.SANITY_PROJECT_ID) fail('project id does not match SANITY_PROJECT_ID')
+  if (option('--dataset') !== process.env.SANITY_DATASET) fail('dataset does not match SANITY_DATASET')
+  if (option('--api-version') !== process.env.SANITY_API_VERSION) fail('api version does not match SANITY_API_VERSION')
+  if (!args[3] || !args[3].includes('sanity.imageAsset') || !args[3].includes('sanity.fileAsset')) {
+    fail('asset query must select sanity.imageAsset and sanity.fileAsset')
+  }
+  const documents = process.env.QS_TEST_ASSET_DOCUMENTS
+  if (!documents) fail('QS_TEST_ASSET_DOCUMENTS is missing')
+  process.stdout.write(readFileSync(documents, 'utf8'))
+  process.exit(0)
+}
+
+fail('unexpected command: ' + args.join(' '))
+`
+
+const serverCode = [
+  "const http = require('node:http')",
+  'const token = process.env.QS_TEST_ASSET_TOKEN',
+  "const bytes = Buffer.from(process.env.QS_TEST_ASSET_BYTES, 'base64')",
+  'const server = http.createServer((request, response) => {',
+  "  if (request.headers.authorization !== `Bearer ${token}`) {",
+  '    response.writeHead(401)',
+  '    response.end()',
+  '    return',
+  '  }',
+  "  if (request.url !== '/image-runbook-fixture') {",
+  '    response.writeHead(404)',
+  '    response.end()',
+  '    return',
+  '  }',
+  "  response.writeHead(200, { 'content-type': 'image/png', 'content-length': String(bytes.length) })",
+  '  response.end(bytes)',
+  '})',
+  "server.listen(0, '127.0.0.1', () => console.log(server.address().port))",
+  "process.on('SIGTERM', () => server.close(() => process.exit(0)))",
+].join('\n')
+
+async function startAssetServer(token, bytes) {
+  const child = spawn(process.execPath, ['-e', serverCode], {
+    env: {
+      ...process.env,
+      QS_TEST_ASSET_TOKEN: token,
+      QS_TEST_ASSET_BYTES: bytes.toString('base64'),
+    },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  const port = await new Promise((resolve, reject) => {
+    let output = ''
+    const timer = setTimeout(() => reject(new Error('local asset server did not report a port')), 5000)
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => {
+      output += chunk
+      const match = /^(\d+)\r?\n/.exec(output)
+      if (match) {
+        clearTimeout(timer)
+        resolve(Number(match[1]))
+      }
+    })
+    child.once('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.once('exit', (code) => {
+      clearTimeout(timer)
+      reject(new Error(`local asset server exited ${code}: ${output}`))
+    })
+  })
+  return { child, port }
+}
+
+async function stopAssetServer(server) {
+  if (server.child.exitCode !== null) return
+  server.child.kill('SIGTERM')
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      server.child.kill('SIGKILL')
+      resolve()
+    }, 1000)
+    timer.unref()
+    server.child.once('exit', () => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
+test(
+  'the production export runbook commands run end to end against fixture and local files',
+  { skip: SKIP, timeout: 60000 },
+  async () => {
+    const blocks = shellBlocks(readFileSync(RUNBOOK, 'utf8'))
+    assert.equal(blocks.length, 9, 'every runbook shell block must be covered by this test')
+    const setupBlock = findBlock(blocks, 'setup', (block) => block.includes('install -d') && block.includes('QS_REHEARSAL_DIR'))
+    const exportBlock = findBlock(blocks, 'export and unpack', (block) => block.includes('datasets export') && block.includes('tar -xzf'))
+    const filterBlock = findBlock(
+      blocks,
+      'type filter',
+      (block) => block.includes('counts-by-type.json') && block.includes('const keep = new Set(['),
+    )
+    const rehearsalBlock = findBlock(blocks, 'legacy rehearsal', (block) => block.includes('rehearsal-run1.log'))
+    const queryBlock = findBlock(blocks, 'asset query', (block) => block.includes('documents query'))
+    const downloadBlock = findBlock(blocks, 'asset download', (block) => block.includes('asset-documents.json') && block.includes('fetch('))
+    const manifestBlock = findBlock(blocks, 'asset manifest', (block) => block.includes('native-cms-asset-manifest.mjs'))
+    const emptyEvidenceBlock = findBlock(blocks, 'empty tombstone evidence setup', (block) => block.includes('for file in deletions.jsonl'))
+    const reconcileBlock = findBlock(blocks, 'tombstone reconcile', (block) => block.includes('native-cms-tombstone-reconcile.mjs'))
+
+    const rehearsalDir = path.join(temp, 'rehearsal')
+    const stubDir = path.join(temp, 'bin')
+    const stageDir = path.join(temp, 'export-source')
+    mkdirSync(stubDir, { recursive: true })
+    mkdirSync(stageDir, { recursive: true })
+    writeExecutable(path.join(stubDir, 'git'), fakeGit)
+    writeExecutable(path.join(stubDir, 'npx'), fakeNpx)
+    const stagedFixture = path.join(stageDir, 'data.jsonl')
+    copyFileSync(FIXTURE, stagedFixture)
+
+    const readToken = 'local-runbook-read-token'
+    const assetBytes = Buffer.from('runbook-asset-fixture-bytes')
+    const assetId = 'image-runbook-fixture'
+    const assetDocumentsPath = path.join(temp, 'asset-documents-source.json')
+    const server = await startAssetServer(readToken, assetBytes)
+    try {
+      writeFileSync(
+        assetDocumentsPath,
+        JSON.stringify([
+          {
+            _id: assetId,
+            _type: 'sanity.imageAsset',
+            mimeType: 'image/png',
+            originalFilename: 'runbook-fixture.png',
+            size: assetBytes.length,
+            sha256: createHash('sha256').update(assetBytes).digest('hex'),
+            url: `http://127.0.0.1:${server.port}/${assetId}`,
+          },
+        ]),
+      )
+
+      const env = {
+        ...process.env,
+        PATH: `${stubDir}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}`,
+        QS_REHEARSAL_DIR: rehearsalDir,
+        SANITY_PROJECT_ID: 'project-runbook-test',
+        SANITY_DATASET: 'production',
+        SANITY_API_VERSION: '2024-01-01',
+        SANITY_READ_TOKEN: readToken,
+        QS_TENANT: 'tenant-rehearsal',
+        QS_TEST_EXPORT_DOCUMENTS: stagedFixture,
+        QS_TEST_ASSET_DOCUMENTS: assetDocumentsPath,
+      }
+      delete env.SANITY_WRITE_TOKEN
+      delete env.SANITY_AUTH_TOKEN
+      delete env.QUICKSILVER_CONTENT_SOURCE
+
+      // 0. Validate the environment, create the private directory layout, and
+      // record the commit and Node version through the stubbed git commands.
+      runBlock('setup', setupBlock, env)
+      assert.equal(existsSync(path.join(rehearsalDir, 'commit-sha.txt')), true)
+      assert.equal(existsSync(path.join(rehearsalDir, 'node-version.txt')), true)
+      assert.equal(readFileSync(path.join(rehearsalDir, 'commit-sha.txt'), 'utf8').trim().split('\n').length, 2)
+
+      // 1-3. Export through the stubbed Sanity CLI, unpack the archive, filter
+      // the supported document types, and keep the raw snapshot copy intact.
+      runBlock('export and unpack', exportBlock, env)
+      assert.equal(existsSync(path.join(rehearsalDir, 'content/source-raw.tar.gz')), true)
+      const rawCopy = path.join(rehearsalDir, 'content/source-raw.jsonl')
+      assert.equal(readFileSync(rawCopy, 'utf8'), readFileSync(FIXTURE, 'utf8'))
+      assert.equal(existsSync(path.join(rehearsalDir, 'content/sha256.txt')), true)
+      assert.equal(existsSync(path.join(rehearsalDir, 'content/line-count.txt')), true)
+      runBlock('type filter', filterBlock, env)
+      const counts = JSON.parse(readFileSync(path.join(rehearsalDir, 'content/counts-by-type.json'), 'utf8'))
+      assert.equal(counts.total, 64)
+      assert.equal(counts.kept, 64)
+      assert.equal(counts.byType.decision, 3)
+      assert.equal(counts.byType.entity, 18)
+      const supported = readFileSync(path.join(rehearsalDir, 'content/content-supported.jsonl'), 'utf8').trim().split('\n')
+      assert.equal(supported.length, 64)
+
+      // 4. Run the rehearsal twice through the runbook command. The second run
+      // follows the runbook's instruction to use the same root and a new log.
+      const firstRehearsal = runBlock('legacy rehearsal run 1', rehearsalBlock, env)
+      assertExitLabel(firstRehearsal.output, 'run1_exit')
+      const log1Path = path.join(rehearsalDir, 'rehearsal-run1.log')
+      const log1 = readFileSync(log1Path, 'utf8')
+      assert.match(log1, /^import: 64 writes, 0 already matched, 0 drifted$/m)
+      assert.match(log1, /^LEGACY SANITY REHEARSAL OK: 21 domains, 77 records, digest sha256:[0-9a-f]{64}, absent fields: 0\.$/m)
+      assert.equal(
+        existsSync(path.join(rehearsalDir, 'native-store', env.QS_TENANT, 'decision', 'decision-cnc2-param.json')),
+        true,
+        'the runbook rehearsal must write under the approved tenant root',
+      )
+
+      const replayBlock = rehearsalBlock.replaceAll('rehearsal-run1.log', 'rehearsal-run2.log')
+      assert.notEqual(replayBlock, rehearsalBlock, 'the runbook rehearsal block must name rehearsal-run1.log')
+      const secondRehearsal = runBlock('legacy rehearsal run 2', replayBlock, env)
+      assertExitLabel(secondRehearsal.output, 'run1_exit')
+      const log2Path = path.join(rehearsalDir, 'rehearsal-run2.log')
+      assert.equal(existsSync(log2Path), true)
+      const log2 = readFileSync(log2Path, 'utf8')
+      assert.match(log2, /^import: 0 writes, 64 already matched, 0 drifted$/m)
+      const reportLines = (text) =>
+        text
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith('source records: ') || line.startsWith('domain ') || line.startsWith('total: ') || line.startsWith('absent fields: '))
+      assert.deepEqual(reportLines(log2), reportLines(log1), 'the replay must keep every domain count and digest')
+
+      // 5-6. Query asset documents through the stubbed Sanity CLI, download the
+      // binary from the local server with the read token, and check the path.
+      runBlock('asset query', queryBlock, env)
+      const assetDocuments = JSON.parse(readFileSync(path.join(rehearsalDir, 'assets/asset-documents.json'), 'utf8'))
+      assert.equal(assetDocuments.length, 1)
+      const download = runBlock('asset download', downloadBlock, env)
+      assertExitLabel(download.output, 'download_exit')
+      const binaryPath = path.join(rehearsalDir, 'assets/binaries', assetId)
+      assert.deepEqual(readdirSync(path.join(rehearsalDir, 'assets/binaries')), [assetId])
+      assert.deepEqual(readFileSync(binaryPath), assetBytes)
+      assert.match(readFileSync(path.join(rehearsalDir, 'assets/download.log'), 'utf8'), /^downloaded 1 asset binaries, \d+ bytes$/m)
+
+      // 7. Build and verify the manifest at the documented path.
+      const manifest = runBlock('asset manifest', manifestBlock, env)
+      assertExitLabel(manifest.output, 'build_exit')
+      assertExitLabel(manifest.output, 'verify_exit')
+      const manifestPath = path.join(rehearsalDir, 'assets/assets-manifest.json')
+      assert.equal(existsSync(manifestPath), true)
+      const built = JSON.parse(readFileSync(manifestPath, 'utf8'))
+      assert.equal(built.summary.assetCount, 1)
+      assert.equal(built.entries[0].sanityAssetId, assetId)
+      assert.equal(built.entries[0].sha256, createHash('sha256').update(assetBytes).digest('hex'))
+      assert.match(readFileSync(path.join(rehearsalDir, 'assets/build.log'), 'utf8'), /^ASSET MANIFEST OK: 1 assets, \d+ bytes, digest sha256:[0-9a-f]{64}\.$/m)
+      assert.match(readFileSync(path.join(rehearsalDir, 'assets/verify.log'), 'utf8'), /^ASSET MANIFEST VERIFY OK: 1 assets, digest sha256:[0-9a-f]{64}\.$/m)
+
+      // 8. Seed local tombstone inputs, then let the runbook create only the
+      // missing evidence files as empty files and reconcile the local records.
+      const tombstones = path.join(rehearsalDir, 'tombstones')
+      const activeRecord = { _id: 'doc-runbook-active', _type: 'entity', tenantId: env.QS_TENANT, title: 'Active' }
+      writeJsonl(path.join(tombstones, 'baseline.jsonl'), [activeRecord])
+      writeJsonl(path.join(tombstones, 'current.jsonl'), [activeRecord])
+      const scope = {
+        projectId: env.SANITY_PROJECT_ID,
+        dataset: env.SANITY_DATASET,
+        draftPolicy: 'published',
+        scopeTypes: ['entity'],
+        exportStartedAt: '2026-01-01T00:00:00.000Z',
+      }
+      writeFileSync(path.join(tombstones, 'baseline-scope.json'), JSON.stringify(scope, null, 2))
+      writeFileSync(path.join(tombstones, 'current-scope.json'), JSON.stringify(scope, null, 2))
+
+      runBlock('empty tombstone evidence setup', emptyEvidenceBlock, env)
+      for (const name of ['deletions.jsonl', 'native-tombstones.jsonl', 'creations.jsonl', 'audit.jsonl']) {
+        const file = path.join(tombstones, name)
+        assert.equal(existsSync(file), true, `the runbook must create ${name}`)
+        assert.equal(statSync(file).size, 0, `the runbook must create ${name} empty`)
+      }
+
+      const reconcile = runBlock('tombstone reconcile', reconcileBlock, env)
+      assertExitLabel(reconcile.output, 'reconcile_exit')
+      const reconciled = JSON.parse(readFileSync(path.join(tombstones, 'reconcile.json'), 'utf8'))
+      assert.equal(reconciled.ok, true)
+      assert.equal(reconciled.blockerTotal, 0)
+      assert.equal(reconciled.baselineCount, 1)
+      assert.equal(reconciled.currentCount, 1)
+    } finally {
+      await stopAssetServer(server)
+    }
+  },
+)
