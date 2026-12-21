@@ -16,6 +16,7 @@
 
 import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { join } from 'node:path'
 
 import { isPlainObject, QuicksilverRefusal, refuse, type RefusalCode } from '../utils/refusal.ts'
 import type { OntologyRecord, OntologyType, TenantScope } from '../utils/types.ts'
@@ -49,6 +50,9 @@ import {
 } from './config.ts'
 import { authenticate, type AuthenticatedPrincipal } from './auth.ts'
 import { registerPluginContentTypes, type RegisteredContentType } from './plugin.ts'
+import { GovernorLifecycle } from '../governor/lifecycle.ts'
+import { createGovernorGateway } from '../governor/gateway.ts'
+import { GOVERNOR_TENANT_ID } from '../governor/types.ts'
 
 export interface NativeHostOptions {
   config: unknown
@@ -210,8 +214,20 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
   const contentTypes = registerPluginContentTypes()
   const sections = contentSections()
   const maxBodyBytes = config.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
-  const allowedTenants = [...new Set(config.tokens.map((token) => token.tenantId))]
+  const allowedTenants = [...new Set([
+    ...config.tokens.map((token) => token.tenantId),
+    ...(config.governor === undefined ? [] : [GOVERNOR_TENANT_ID]),
+  ])]
   const soleOperatorId = config.soleOperatorId
+  const governorGateway = config.governor === undefined
+    ? undefined
+    : createGovernorGateway({
+      lifecycle: new GovernorLifecycle({
+        repository,
+        auditPath: config.governor.auditPath ?? join(config.operatorDataDir ?? config.dataDir, 'governor-audit.jsonl'),
+      }),
+      roleAssignments: config.governor.roleAssignments,
+    })
   const lifecycle = new DecisionLifecycle({
     repository,
     authorize:
@@ -305,6 +321,34 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
     }
     const principal = auth.principal
     const scope = tenantScope(principal)
+
+    // The protected governor gateway. Identity and role come from host
+    // authentication and the trusted server-side role mapping; the body is
+    // untrusted input only. Every other governor-tenant route is refused so
+    // no generic repository call can bypass the gateway.
+    if (segments[1] === 'governor') {
+      if (segments.length !== 3 || segments[2] !== 'actions') {
+        return fail(response, 404, 'not-found', 'Unknown governor route.')
+      }
+      if (request.method !== 'POST') return methodNotAllowed(response, ['POST'])
+      if (governorGateway === undefined) {
+        return fail(response, 503, 'governor-not-configured', 'The governor gateway is not configured on this host.')
+      }
+      const body = await readJson(request, maxBodyBytes)
+      const result = await governorGateway.dispatch(
+        {
+          principal: auth.principal,
+          credential: auth.credential,
+          ...(auth.governorRole === undefined ? {} : { staticRole: auth.governorRole }),
+        },
+        body,
+      )
+      return send(response, 200, { result })
+    }
+
+    if (governorGateway !== undefined && principal.tenantId === GOVERNOR_TENANT_ID) {
+      return fail(response, 403, 'governor-gateway-required', 'Governor tenant records are available only through the protected governor gateway.')
+    }
 
     if (segments.length === 2 && segments[1] === 'content-types') {
       if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])

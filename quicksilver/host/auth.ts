@@ -20,6 +20,7 @@
 import { timingSafeEqual } from 'node:crypto'
 
 import type { TenantScope } from '../utils/types.ts'
+import type { GovernorServiceRole } from '../governor/roles.ts'
 import { digestToken, type NativeHostToken } from './config.ts'
 import { verifyAssertion } from './assertion.ts'
 
@@ -27,7 +28,11 @@ export interface AuthenticatedPrincipal extends TenantScope {
   human: boolean
 }
 
-export type AuthResult = { ok: true; principal: AuthenticatedPrincipal } | { ok: false; reason: 'missing' | 'invalid' }
+export type AuthCredential = 'static-token' | 'assertion'
+
+export type AuthResult =
+  | { ok: true; principal: AuthenticatedPrincipal; credential: AuthCredential; governorRole?: GovernorServiceRole }
+  | { ok: false; reason: 'missing' | 'invalid' }
 
 /** What the assertion check needs from the request being served. */
 export interface AssertionRequestContext {
@@ -75,6 +80,8 @@ export function authenticate(
         principalId: found.principalId,
         human: found.human === true,
       },
+      credential: 'static-token',
+      ...(found.governorRole === undefined ? {} : { governorRole: found.governorRole }),
     }
   }
 
@@ -92,5 +99,5 @@ export function authenticate(
     // credential was refused, not which check it failed.
     return { ok: false, reason: 'invalid' }
   }
-  return { ok: true, principal: verified.principal }
+  return { ok: true, principal: verified.principal, credential: 'assertion' }
 }

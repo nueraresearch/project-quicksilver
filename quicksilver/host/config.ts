@@ -11,6 +11,8 @@ import { createHash } from 'node:crypto'
 import { isPlainObject, refuse } from '../utils/refusal.ts'
 import { TENANT_ID_PATTERN } from '../utils/types.ts'
 import { ASSERTION_MAX_KEY_LENGTH, ASSERTION_MIN_KEY_LENGTH } from './assertion.ts'
+import { parseGovernorRoleMapping, type GovernorRoleAssignmentInput, type GovernorServiceRole } from '../governor/roles.ts'
+import { DEFAULT_GOVERNOR_IDENTITY, GOVERNOR_PRINCIPALS } from '../governor/types.ts'
 
 export interface NativeHostToken {
   /** `sha256:` followed by 64 lowercase hex characters. */
@@ -19,6 +21,18 @@ export interface NativeHostToken {
   principalId: string
   /** True only for a principal the operator has verified as a human. */
   human?: boolean
+  /**
+   * Distinct governor service role for a static service token. Static tokens
+   * can never carry the human authority role.
+   */
+  governorRole?: GovernorServiceRole
+}
+
+export interface NativeHostGovernorConfig {
+  /** Explicit server-side role assignments: [{ principalId, role }, ...]. */
+  roleAssignments: GovernorRoleAssignmentInput[]
+  /** Append-only governor audit log path. Defaults beside the host data. */
+  auditPath?: string
 }
 
 export interface NativeHostConfig {
@@ -43,6 +57,8 @@ export interface NativeHostConfig {
    * a written justification. Unset means separation of duties always holds.
    */
   soleOperatorId?: string
+  /** Protected governor gateway configuration. Unset disables governor routes. */
+  governor?: NativeHostGovernorConfig
 }
 
 export const DEFAULT_NATIVE_HOST = '127.0.0.1'
@@ -90,11 +106,22 @@ export function parseNativeHostConfig(value: unknown): NativeHostConfig {
     if (entry.human !== undefined && typeof entry.human !== 'boolean') {
       refuse('invalid-input', `Token ${index} has a non-boolean human flag.`)
     }
+    let governorRole: GovernorServiceRole | undefined
+    if (entry.governorRole !== undefined) {
+      if (entry.governorRole !== 'executor' && entry.governorRole !== 'verifier') {
+        refuse(
+          'invalid-input',
+          `Token ${index} cannot carry governor role ${String(entry.governorRole)}; static tokens can carry only the executor or verifier service role and never the human authority role.`,
+        )
+      }
+      governorRole = entry.governorRole
+    }
     return {
       digest,
       tenantId: tenantId.trim(),
       principalId: principalId.trim(),
       ...(entry.human === true ? { human: true } : {}),
+      ...(governorRole === undefined ? {} : { governorRole }),
     }
   })
 
@@ -124,6 +151,66 @@ export function parseNativeHostConfig(value: unknown): NativeHostConfig {
     refuse('invalid-input', 'The native host soleOperatorId must be a non-empty id of at most 128 characters.')
   }
 
+  let governor: NativeHostGovernorConfig | undefined
+  if (value.governor !== undefined) {
+    if (!isPlainObject(value.governor)) refuse('invalid-input', 'The native host governor config must be an object.')
+    for (const key of Object.keys(value.governor)) {
+      if (key !== 'roleAssignments' && key !== 'auditPath') {
+        refuse('invalid-input', `The native host governor config has an unknown field ${key}.`)
+      }
+    }
+    const mapping = parseGovernorRoleMapping(value.governor.roleAssignments, DEFAULT_GOVERNOR_IDENTITY)
+    const auditPath = value.governor.auditPath
+    if (auditPath !== undefined && (typeof auditPath !== 'string' || auditPath.trim() === '')) {
+      refuse('invalid-input', 'The native host governor auditPath must be a file path.')
+    }
+    governor = {
+      roleAssignments: [
+        { principalId: mapping.authority, role: 'authority' },
+        { principalId: mapping.executor, role: 'executor' },
+        { principalId: mapping.verifier, role: 'verifier' },
+      ],
+      ...(auditPath === undefined ? {} : { auditPath: auditPath.trim() }),
+    }
+  }
+
+  // Static token policy for the governor boundary: no static token may map to
+  // the human authority principal or role, no static token may name the
+  // internal lifecycle principal, and service tokens carry only their own
+  // distinct executor/verifier role.
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]!
+    if (token.principalId === GOVERNOR_PRINCIPALS.authority) {
+      refuse('invalid-input', `Token ${index} maps to the human governor authority principal; static tokens cannot grant governor authority.`)
+    }
+    if (token.principalId === GOVERNOR_PRINCIPALS.lifecycle) {
+      refuse('invalid-input', `Token ${index} maps to the internal governor lifecycle principal; the lifecycle has no external credential.`)
+    }
+    if (token.governorRole !== undefined) {
+      const expected = token.governorRole === 'executor' ? GOVERNOR_PRINCIPALS.executor : GOVERNOR_PRINCIPALS.verifier
+      if (token.principalId !== expected) {
+        refuse('invalid-input', `Token ${index} carries governor role ${token.governorRole} but names ${token.principalId}; it must name ${expected}.`)
+      }
+      if (token.human === true) {
+        refuse('invalid-input', `Token ${index} carries a governor service role and cannot be marked human.`)
+      }
+    }
+    if (governor !== undefined) {
+      const mapped = governor.roleAssignments.find((entry) => entry.principalId === token.principalId)
+      if (mapped !== undefined) {
+        if (mapped.role === 'authority') {
+          refuse('invalid-input', `Token ${index} is mapped to governor authority; static tokens cannot grant governor authority.`)
+        }
+        if (token.governorRole !== mapped.role) {
+          refuse('invalid-input', `Token ${index} must carry the distinct governor ${mapped.role} service role assigned to ${token.principalId}.`)
+        }
+        if (token.human === true) {
+          refuse('invalid-input', `Token ${index} is a governor service token and cannot be marked human.`)
+        }
+      }
+    }
+  }
+
   return {
     dataDir: dataDir.trim(),
     ...(operatorDataDir === undefined ? {} : { operatorDataDir: operatorDataDir.trim() }),
@@ -133,5 +220,6 @@ export function parseNativeHostConfig(value: unknown): NativeHostConfig {
     ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }),
     ...(assertionKey === undefined ? {} : { assertionKey }),
     ...(soleOperatorId === undefined ? {} : { soleOperatorId: soleOperatorId.trim() }),
+    ...(governor === undefined ? {} : { governor }),
   }
 }
