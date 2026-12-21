@@ -67,6 +67,22 @@ function writeJsonl(file, records) {
   writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n')
 }
 
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonical(value[key])]),
+    )
+  }
+  return value
+}
+
+function recordDigest(record) {
+  return createHash('sha256').update(JSON.stringify(canonical(record))).digest('hex')
+}
+
 function writeExecutable(file, body) {
   writeFileSync(file, body)
   chmodSync(file, 0o755)
@@ -382,28 +398,147 @@ test(
       assert.match(readFileSync(path.join(rehearsalDir, 'assets/build.log'), 'utf8'), /^ASSET MANIFEST OK: 2 assets, \d+ bytes, digest sha256:[0-9a-f]{64}\.$/m)
       assert.match(readFileSync(path.join(rehearsalDir, 'assets/verify.log'), 'utf8'), /^ASSET MANIFEST VERIFY OK: 2 assets, digest sha256:[0-9a-f]{64}\.$/m)
 
-      // 8. Seed local tombstone inputs, then let the runbook create only the
-      // missing evidence files as empty files and reconcile the local records.
+      // 8. Seed the tombstone inputs from the checked-in fixture's restored
+      // contact and evidence, then let the runbook create only the missing
+      // evidence files as empty files and reconcile the restore flow.
       const tombstones = path.join(rehearsalDir, 'tombstones')
-      const activeRecord = { _id: 'doc-runbook-active', _type: 'entity', tenantId: env.QS_TENANT, title: 'Active' }
-      writeJsonl(path.join(tombstones, 'baseline.jsonl'), [activeRecord])
-      writeJsonl(path.join(tombstones, 'current.jsonl'), [activeRecord])
+      const restored = fixtureDocs.find((doc) => doc._id === 'contact-legacy-rehearsal-restored')
+      assert.ok(restored, 'fixture has the restored contact')
+      const deletion = restored.deletionEvidence
+      const restoration = restored.restorationEvidence
+      assert.ok(deletion && restoration, 'fixture has deletion and restoration evidence')
+      assert.equal(restored.tenantId, env.QS_TENANT)
+
+      const baseline = structuredClone(restored)
+      baseline._rev = deletion.preDeleteRev
+      baseline._updatedAt = deletion.deletedAt
+      delete baseline.deletedAt
+      delete baseline.deletedBy
+      delete baseline.deletionEvidence
+      delete baseline.restoredAt
+      delete baseline.restoredBy
+      delete baseline.restorationEvidence
+      assert.equal(recordDigest(baseline), deletion.preDeleteDigest)
+      assert.equal(
+        deletion.tombstoneDigest,
+        recordDigest({
+          documentId: deletion.documentId,
+          tenantId: deletion.tenantId,
+          preDeleteDigest: deletion.preDeleteDigest,
+          deletedAt: deletion.deletedAt,
+          deletedBy: deletion.deletedBy,
+          reason: deletion.reason,
+          source: deletion.source,
+        }),
+      )
+
+      const currentDigest = recordDigest(restored)
+      const deletedEvent = {
+        tombstoneId: 'tombstone-legacy-rehearsal-contact-restored-deleted',
+        tenantId: deletion.tenantId,
+        documentId: deletion.documentId,
+        documentType: deletion.documentType,
+        state: 'deleted',
+        deletedAt: deletion.deletedAt,
+        deletedBy: deletion.deletedBy,
+        deletionReason: deletion.reason,
+        deletionSource: deletion.source,
+        preDeleteRev: deletion.preDeleteRev,
+        preDeleteDigest: deletion.preDeleteDigest,
+        tombstoneDigest: deletion.tombstoneDigest,
+        previousEventDigest: null,
+      }
+      const restoredEvent = {
+        ...deletedEvent,
+        tombstoneId: 'tombstone-legacy-rehearsal-contact-restored-restored',
+        state: 'restored',
+        tombstoneDigest: recordDigest({
+          documentId: deletion.documentId,
+          tenantId: deletion.tenantId,
+          previousEventDigest: deletion.tombstoneDigest,
+          approvalId: restoration.approvalId,
+          restoredAt: restoration.restoredAt,
+          restoredBy: restoration.restoredBy,
+        }),
+        previousEventDigest: deletion.tombstoneDigest,
+        restoredAt: restoration.restoredAt,
+        restoredBy: restoration.restoredBy,
+        approvalId: restoration.approvalId,
+      }
+      const correlationId = `correlation-${restored._id}`
+      const auditBase = {
+        tenantId: deletion.tenantId,
+        documentId: deletion.documentId,
+        documentType: deletion.documentType,
+        actorKind: 'human',
+        correlationId,
+      }
+      const audit = [
+        {
+          ...auditBase,
+          eventId: 'audit-legacy-rehearsal-contact-restored-delete',
+          event: 'content.delete.applied',
+          occurredAt: deletion.deletedAt,
+          actor: deletion.deletedBy,
+          beforeDigest: deletion.preDeleteDigest,
+          afterDigest: deletion.tombstoneDigest,
+          tombstoneId: deletedEvent.tombstoneId,
+          tombstoneDigest: deletion.tombstoneDigest,
+        },
+        {
+          ...auditBase,
+          eventId: 'audit-legacy-rehearsal-contact-restored-request',
+          event: restoration.requestEvent,
+          occurredAt: restoration.requestedAt,
+          actor: restoration.restoredBy,
+          beforeDigest: deletion.tombstoneDigest,
+          afterDigest: currentDigest,
+          approvalId: restoration.approvalId,
+        },
+        {
+          ...auditBase,
+          eventId: 'audit-legacy-rehearsal-contact-restored-applied',
+          event: restoration.appliedEvent,
+          occurredAt: restoration.restoredAt,
+          actor: restoration.restoredBy,
+          beforeDigest: deletion.tombstoneDigest,
+          afterDigest: currentDigest,
+          approvalId: restoration.approvalId,
+        },
+      ]
+      const seededEvidence = {
+        'deletions.jsonl': [deletion],
+        'native-tombstones.jsonl': [deletedEvent, restoredEvent],
+        'audit.jsonl': audit,
+      }
+      writeJsonl(path.join(tombstones, 'baseline.jsonl'), [baseline])
+      writeJsonl(path.join(tombstones, 'current.jsonl'), [restored])
+      for (const [name, records] of Object.entries(seededEvidence)) {
+        writeJsonl(path.join(tombstones, name), records)
+      }
       const scope = {
         projectId: env.SANITY_PROJECT_ID,
         dataset: env.SANITY_DATASET,
-        draftPolicy: 'published',
-        scopeTypes: ['entity'],
-        exportStartedAt: '2026-01-01T00:00:00.000Z',
+        draftPolicy: 'include',
+        scopeTypes: [restored._type],
+        exportStartedAt: '2026-05-01T00:00:00.000Z',
       }
       writeFileSync(path.join(tombstones, 'baseline-scope.json'), JSON.stringify(scope, null, 2))
       writeFileSync(path.join(tombstones, 'current-scope.json'), JSON.stringify(scope, null, 2))
 
       runBlock('empty tombstone evidence setup', emptyEvidenceBlock, env)
-      for (const name of ['deletions.jsonl', 'native-tombstones.jsonl', 'creations.jsonl', 'audit.jsonl']) {
+      for (const [name, records] of Object.entries(seededEvidence)) {
         const file = path.join(tombstones, name)
-        assert.equal(existsSync(file), true, `the runbook must create ${name}`)
-        assert.equal(statSync(file).size, 0, `the runbook must create ${name} empty`)
+        assert.equal(existsSync(file), true, `the runbook must keep ${name}`)
+        assert.equal(
+          readFileSync(file, 'utf8'),
+          records.map((record) => JSON.stringify(record)).join('\n') + '\n',
+          `the runbook must keep seeded ${name}`,
+        )
       }
+      const creationsFile = path.join(tombstones, 'creations.jsonl')
+      assert.equal(existsSync(creationsFile), true, 'the runbook must create creations.jsonl')
+      assert.equal(statSync(creationsFile).size, 0, 'the runbook must create creations.jsonl empty')
 
       const reconcile = runBlock('tombstone reconcile', reconcileBlock, env)
       assertExitLabel(reconcile.output, 'reconcile_exit')
@@ -412,6 +547,13 @@ test(
       assert.equal(reconciled.blockerTotal, 0)
       assert.equal(reconciled.baselineCount, 1)
       assert.equal(reconciled.currentCount, 1)
+      assert.equal(reconciled.counts.restored, 1)
+      assert.equal(reconciled.counts.active, 0)
+      assert.equal(reconciled.counts.deleted, 0)
+      assert.equal(reconciled.deletions.eligible, 1)
+      assert.equal(reconciled.tombstoneEvents, 2)
+      assert.equal(reconciled.tombstoneGroups, 1)
+      assert.deepEqual(reconciled.latestTombstones, { deleted: 0, restored: 1 })
     } finally {
       await stopAssetServer(server)
     }
