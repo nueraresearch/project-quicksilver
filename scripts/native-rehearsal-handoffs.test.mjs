@@ -8,9 +8,11 @@ import { after, test } from 'node:test'
 
 // The legacy rehearsal, asset manifest and tombstone reconciliation meet at the
 // exported content records, tenant ids and digests. Each tool has its own tests;
-// these cases run all three against one synthetic corpus so a drift in their
-// shared handoff fails verify. No Sanity export, credential or network is used.
+// these cases run all three against one synthetic corpus and also feed the
+// checked-in fixture's deletion and restoration evidence through the tombstone
+// reconciler. No Sanity export, credential or network is used.
 
+const FIXTURE = path.resolve('scripts/fixtures/legacy-sanity-export.jsonl')
 const LEGACY = path.resolve('scripts/native-legacy-migration-rehearsal.ts')
 const ASSETS = path.resolve('scripts/native-cms-asset-manifest.mjs')
 const TOMBSTONES = path.resolve('scripts/native-cms-tombstone-reconcile.mjs')
@@ -295,6 +297,178 @@ test('legacy rehearsal, asset manifest and tombstone reconciliation share one sy
   assert.equal(result.latestTombstones.deleted, 1)
   assert.equal(result.deletions.eligible, 1)
   assert.equal(result.creationCount, 1)
+})
+
+test('the checked-in fixture deletion and restoration evidence reconciles through the tombstone CLI', () => {
+  const docs = readFileSync(FIXTURE, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  const restored = docs.find((doc) => doc._id === 'contact-legacy-rehearsal-restored')
+  assert.ok(restored, 'fixture has the restored contact')
+  const deletion = restored.deletionEvidence
+  const restoration = restored.restorationEvidence
+  assert.ok(deletion && restoration, 'fixture has deletion and restoration evidence')
+
+  // Rebuild the pre-delete revision with the same fields the fixture used, and
+  // prove the fixture digests and tombstone evidence agree before reconciling.
+  const baseline = structuredClone(restored)
+  baseline._rev = deletion.preDeleteRev
+  baseline._updatedAt = deletion.deletedAt
+  delete baseline.deletedAt
+  delete baseline.deletedBy
+  delete baseline.deletionEvidence
+  delete baseline.restoredAt
+  delete baseline.restoredBy
+  delete baseline.restorationEvidence
+  assert.equal(digest(baseline), deletion.preDeleteDigest, 'fixture preDeleteDigest matches the pre-delete record')
+  assert.equal(
+    deletion.tombstoneDigest,
+    digest({
+      documentId: deletion.documentId,
+      tenantId: deletion.tenantId,
+      preDeleteDigest: deletion.preDeleteDigest,
+      deletedAt: deletion.deletedAt,
+      deletedBy: deletion.deletedBy,
+      reason: deletion.reason,
+      source: deletion.source,
+    }),
+    'fixture tombstoneDigest matches its canonical evidence fields',
+  )
+
+  const current = restored
+  const currentDigest = digest(current)
+  const dir = path.join(temp, `checked-in-restored-${++counter}`)
+  mkdirSync(dir, { recursive: true })
+  const paths = {
+    baseline: path.join(dir, 'baseline.jsonl'),
+    current: path.join(dir, 'current.jsonl'),
+    deletions: path.join(dir, 'deletions.jsonl'),
+    tombstones: path.join(dir, 'native-tombstones.jsonl'),
+    creations: path.join(dir, 'creations.jsonl'),
+    audit: path.join(dir, 'audit.jsonl'),
+    scope: path.join(dir, 'baseline-scope.json'),
+    currentScope: path.join(dir, 'current-scope.json'),
+  }
+  const deletedEvent = {
+    tombstoneId: 'tombstone-legacy-rehearsal-contact-restored-deleted',
+    tenantId: deletion.tenantId,
+    documentId: deletion.documentId,
+    documentType: deletion.documentType,
+    state: 'deleted',
+    deletedAt: deletion.deletedAt,
+    deletedBy: deletion.deletedBy,
+    deletionReason: deletion.reason,
+    deletionSource: deletion.source,
+    preDeleteRev: deletion.preDeleteRev,
+    preDeleteDigest: deletion.preDeleteDigest,
+    tombstoneDigest: deletion.tombstoneDigest,
+    previousEventDigest: null,
+  }
+  const restoredEvent = {
+    ...deletedEvent,
+    tombstoneId: 'tombstone-legacy-rehearsal-contact-restored-restored',
+    state: 'restored',
+    tombstoneDigest: digest({
+      documentId: deletion.documentId,
+      tenantId: deletion.tenantId,
+      previousEventDigest: deletion.tombstoneDigest,
+      approvalId: restoration.approvalId,
+      restoredAt: restoration.restoredAt,
+      restoredBy: restoration.restoredBy,
+    }),
+    previousEventDigest: deletion.tombstoneDigest,
+    restoredAt: restoration.restoredAt,
+    restoredBy: restoration.restoredBy,
+    approvalId: restoration.approvalId,
+  }
+  const correlationId = `correlation-${restored._id}`
+  const auditBase = {
+    tenantId: deletion.tenantId,
+    documentId: deletion.documentId,
+    documentType: deletion.documentType,
+    actorKind: 'human',
+    correlationId,
+  }
+  const audit = [
+    {
+      ...auditBase,
+      eventId: 'audit-legacy-rehearsal-contact-restored-delete',
+      event: 'content.delete.applied',
+      occurredAt: deletion.deletedAt,
+      actor: deletion.deletedBy,
+      beforeDigest: deletion.preDeleteDigest,
+      afterDigest: deletion.tombstoneDigest,
+      tombstoneId: deletedEvent.tombstoneId,
+      tombstoneDigest: deletion.tombstoneDigest,
+    },
+    {
+      ...auditBase,
+      eventId: 'audit-legacy-rehearsal-contact-restored-request',
+      event: restoration.requestEvent,
+      occurredAt: restoration.requestedAt,
+      actor: restoration.restoredBy,
+      beforeDigest: deletion.tombstoneDigest,
+      afterDigest: currentDigest,
+      approvalId: restoration.approvalId,
+    },
+    {
+      ...auditBase,
+      eventId: 'audit-legacy-rehearsal-contact-restored-applied',
+      event: restoration.appliedEvent,
+      occurredAt: restoration.restoredAt,
+      actor: restoration.restoredBy,
+      beforeDigest: deletion.tombstoneDigest,
+      afterDigest: currentDigest,
+      approvalId: restoration.approvalId,
+    },
+  ]
+  const scope = {
+    projectId: 'project-legacy-rehearsal',
+    dataset: 'production',
+    draftPolicy: 'include',
+    scopeTypes: [restored._type],
+    exportStartedAt: '2026-05-01T00:00:00.000Z',
+  }
+
+  writeJsonl(paths.baseline, [baseline])
+  writeJsonl(paths.current, [current])
+  writeJsonl(paths.deletions, [deletion])
+  writeJsonl(paths.tombstones, [deletedEvent, restoredEvent])
+  writeFileSync(paths.creations, '')
+  writeJsonl(paths.audit, audit)
+  writeJson(paths.scope, scope)
+  writeJson(paths.currentScope, scope)
+
+  const reconcile = runReconcile([
+    '--baseline',
+    paths.baseline,
+    '--current',
+    paths.current,
+    '--deletions',
+    paths.deletions,
+    '--tombstones',
+    paths.tombstones,
+    '--creations',
+    paths.creations,
+    '--audit',
+    paths.audit,
+    '--scope',
+    paths.scope,
+    '--current-scope',
+    paths.currentScope,
+    '--json',
+  ])
+  assert.equal(reconcile.status, 0, `${reconcile.stdout}${reconcile.stderr}`)
+  const result = JSON.parse(reconcile.stdout)
+  assert.equal(result.ok, true)
+  assert.equal(result.blockerTotal, 0)
+  assert.equal(result.baselineCount, 1)
+  assert.equal(result.currentCount, 1)
+  assert.equal(result.counts.restored, 1)
+  assert.equal(result.counts.active, 0)
+  assert.equal(result.counts.deleted, 0)
+  assert.equal(result.deletions.eligible, 1)
+  assert.equal(result.tombstoneEvents, 2)
+  assert.equal(result.tombstoneGroups, 1)
+  assert.deepEqual(result.latestTombstones, { deleted: 0, restored: 1 })
 })
 
 test('a tenant mismatch between the shared baseline and tombstone evidence fails reconciliation', () => {
