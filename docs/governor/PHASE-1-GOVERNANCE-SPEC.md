@@ -3,7 +3,7 @@
 **Status:** Revised draft specification for review. No implementation has begun.
 **Phase:** Phase 1 only. Phase 2 requires separate explicit approval.
 **Baseline commit:** `4029d0cab72535d2141cc700d97d1aebc9274120` (Quicksilver `main`, Phase 0 accepted).
-**Revision:** Revision 2 (adds three technical refinements to Revision 1).
+**Revision:** Revision 3 (incorporates review acceptance, one correction, one qualification, and Section 15 decisions).
 **Date:** 2026-12-21.
 
 This document defines the governance specification and the security-boundary
@@ -69,7 +69,7 @@ Governor Loops.
 1. **Verification-state semantics.** `NOT VERIFIED` is removed. It could not
 distinguish a failure from an undetermined outcome. Section 2 (R3.1, R3.4),
 Section 7.2, Section 8.2, Section 9.2, Section 12, and Section 13 now define
-three terminal verification states: `VERIFIED` (the expected effect is
+three verification states: `VERIFIED` (the expected effect is
 established), `VERIFICATION_FAILED` (failure is independently established,
 including conclusive execution failure), and `VERIFICATION_INCONCLUSIVE` (the
 verifier could not establish either outcome). Section 12 tests both the
@@ -86,6 +86,39 @@ symlink check followed by an ordinary open does not remove time-of-check /
 time-of-use risk. Section 11.1, Section 11.4, and Section 12 Test 8 add the
 matching requirement and verification items. The allowlist and traversal
 rejection requirements are kept.
+
+## Revision 3 summary (review acceptance, correction, qualification, and decisions)
+
+Jeremy reviewed revision 2 (`66fc396`) and accepted the Phase 1 specification,
+subject to the corrections below. This acceptance is of the specification only,
+not approval to start Phase 2.
+
+1. **Verification states correction.** Removed the wording that called these
+states final. `VERIFICATION_INCONCLUSIVE` is not final. A later conclusive verification is
+appended as a new verification event. The earlier record is preserved unchanged
+and never overwritten. Sections 2, 7.2, 8.2, 9.2, 12, and 13 updated. New Test
+12 covers the sequence: inconclusive first, later conclusive result appended,
+earlier record unchanged.
+2. **Policy revalidation qualification.** Section 10.3 now requires retaining
+both the execution-time policy evidence and the later policy snapshot, so later
+policy changes can be compared for audit. Verification records the factual
+outcome of an operation already attempted or executed, regardless of subsequent
+policy changes.
+3. **Organica boundary selection.** Section 11 records the selected approach:
+descriptor-relative opening with `openat` semantics, `O_NOFOLLOW`, and `fstat`
+on the opened descriptor is required. If the runtime cannot safely support it,
+a genuinely read-only filesystem mount is required. Separate-owner permissions
+alone are not an acceptable substitute. Sections 11.1 to 11.4 and the related
+tests now state this as a selection, not an open question.
+4. **Section 15 decisions recorded.** Current governor record names accepted as
+the baseline; clone location and OS user deferred until the execution
+environment is established; bounded synthetic state change in a separate
+synthetic target; `governor-verifier` as a separate principal with no execution
+or approval-writing permission; both canonical policy revision comparison and
+content-digest comparison are required.
+5. **Vercel build finding recorded.** Jeremy accepted the finding as a
+pre-existing build configuration failure. Appendix A keeps the clean-checkout
+comparison evidence for `main` at `4029d0c`. No build changes are authorized.
 
 ## 1. Code finding: stored process definitions are provenance, not enforcement
 
@@ -163,7 +196,7 @@ closed if it is not met.
 
 - R3.1 The lifecycle must distinguish PROPOSED, EVALUATED (ACCEPTED / REJECTED /
   QUARANTINED / AWAITING_AUTHORIZATION), EXECUTED (succeeded or failed), and the
-  three terminal verification states `VERIFIED`, `VERIFICATION_FAILED`, and
+  three verification states `VERIFIED`, `VERIFICATION_FAILED`, and
   `VERIFICATION_INCONCLUSIVE` (Section 8.2).
 - R3.2 An execution success report is never verification.
 - R3.3 Verification requires a distinct verifier identity (not the executor, not
@@ -461,9 +494,13 @@ EXECUTED
 EXECUTION_FAILED
   -> VERIFICATION_FAILED | VERIFICATION_INCONCLUSIVE
 VERIFICATION_INCONCLUSIVE
-  -> VERIFIED | VERIFICATION_FAILED   (only after the verifier records new
-                                      conclusive independent evidence)
+  -> later conclusive evidence is appended as a NEW verification event
+     (result VERIFIED or VERIFICATION_FAILED); the earlier inconclusive
+     record is kept unchanged and never overwritten
 ```
+
+The verification outcome is the result of the latest appended verification
+event. There is no overwrite of an earlier verification record.
 
 - **PROPOSED:** proposal stored with actor, charter version/digest, proposal
   digest. Not yet evaluated. No execution possible.
@@ -494,9 +531,11 @@ VERIFICATION_INCONCLUSIVE
   expected effect or a failure. Causes include missing evidence, an unreadable
   or unavailable synthetic target state, conflicting observations, a verifier
   outage, or a verifier refusal to conclude. This state is not success and not
-  failure. It requires resolution; a later conclusive verification by the same
-  distinct verifier role may move it to `VERIFIED` or `VERIFICATION_FAILED`,
-  with the new evidence recorded. An executor error report alone does not prove
+  failure. It is **not final**: a later conclusive verification by the same
+  distinct verifier role is appended as a new verification event with result
+  `VERIFIED` or `VERIFICATION_FAILED`. The earlier inconclusive record is kept
+  unchanged, with its original id, timestamp, evidence, and reason. It is never
+  overwritten or deleted. An executor error report alone does not prove
   `VERIFICATION_FAILED`; without independent evidence of the failure, the state
   is `VERIFICATION_INCONCLUSIVE`.
 - `EXECUTION_FAILED` with conclusive independent evidence goes to
@@ -567,13 +606,15 @@ rather than from the executor's report). It does not provide independence from
 the demonstration design, does not test real Organica state, and does not
 establish real-world verification independence.
 
-**Three outcomes, never confused:** the verification record stores exactly one
-result: `VERIFIED`, `VERIFICATION_FAILED`, or `VERIFICATION_INCONCLUSIVE`.
+**Three outcome values, append-only events:** each verification event records
+one result: `VERIFIED`, `VERIFICATION_FAILED`, or `VERIFICATION_INCONCLUSIVE`.
 `VERIFICATION_FAILED` requires conclusive evidence from the verifier that the
 expected effect did not occur, or that a failed execution is established. When
 the verifier cannot obtain or reconcile evidence, the result is
-`VERIFICATION_INCONCLUSIVE`. Each result records which evidence was observed,
-what was missing, and the reason for the classification.
+`VERIFICATION_INCONCLUSIVE`. Each event records which evidence was observed,
+what was missing, and the reason for the classification. A later conclusive
+verification is appended as a new verification event; the earlier record,
+including an inconclusive record, stays unchanged.
 
 **Reporting limit:** the Phase 4 report must label every verification result as
 simulated. It must not claim that the demonstration proves real independent
@@ -650,10 +691,13 @@ verification.
   block, refuse, delay, or alter the recording of the execution outcome or the
   verification record.
 - The verification record stores the policy snapshot and content digest that
-  were in force at execution. It also stores the live snapshot observed at
-  verification time for audit comparison when available. A mismatch between the
-  two is recorded as an event. It does not prevent recording what actually
-  happened.
+  were in force at execution. It also stores the later policy snapshot observed
+  at verification time. The governor retains both the execution-time policy
+  evidence and the later policy snapshot, so later policy changes can be
+  compared for audit. A mismatch between the two is recorded as an event. It
+  does not prevent recording what actually happened.
+- Verification records the factual outcome of an operation already attempted or
+  executed, regardless of subsequent policy changes.
 - A policy change after execution prevents no factual record. It prevents only
   future acceptance or execution of new proposals or retries. A retry is a new
   proposal and goes through the full gate, authorization, and approval sequence
@@ -674,16 +718,21 @@ additional detection mechanism, not the primary boundary.**
   with no write credentials. The clone has no push URL and no stored credential.
   The remote is removed or set to a read-only/local value; no token is present in
   the governor environment.
-- **Read-only mount or isolated execution:** the clone is placed on a read-only
-  filesystem mount, or owned by a different OS user with permissions that deny
-  write to the governor's user (`chmod` directories and files to read/execute
-  only, with separate ownership). The governor process runs as an unprivileged
-  user that cannot `chmod`, `chown`, or remount. If the environment cannot
-  provide a read-only mount or separate ownership, the governor refuses to start.
-- **Startup check:** verify mount options or effective permissions for the
-  governor user, confirm no write permission on the clone root and allowlisted
-  files, and confirm no push credential or remote. A writable clone refuses
-  startup.
+- **Selected boundary approach:** descriptor-relative opening is the required
+  implementation approach: walk the allowlisted path relative to an opened clone
+  root directory descriptor using `openat` semantics with `O_NOFOLLOW`, then
+  call `fstat` on the opened descriptor (Section 11.3). If the runtime cannot
+  safely support this, a genuinely read-only filesystem mount is required.
+  Separate-owner permissions alone are not an acceptable substitute. If neither
+  the descriptor-relative open nor a genuinely read-only mount is available,
+  the governor refuses to start and refuses the read.
+- **Isolated execution:** the governor process runs as an unprivileged user that
+  cannot `chmod`, `chown`, or remount. This supports the selected boundary but
+  is not a substitute for it.
+- **Startup check:** verify the descriptor-relative open support and mount
+  options (or the genuinely read-only mount fallback), confirm no write
+  permission on the clone root and allowlisted files, and confirm no push
+  credential or remote. A writable clone refuses startup.
 - **No write pathway:** the adapter exposes only read methods. There is no code
   path that opens an Organica file for write, runs git push, calls a mutation
   API, or invokes git commands that can change files. Attempts to propose a change
@@ -693,10 +742,9 @@ additional detection mechanism, not the primary boundary.**
   a shell or git binary. The runtime re-checks that the clone remains read-only
   before and after each operation; if permissions or mount state change, the
   operation is refused and the change is recorded.
-- **Race-resistant path access:** path resolution and file opening must be
-  race-resistant as required in Section 11.3, or the read-only mount boundary
-  must make the race impossible. A check followed by an ordinary path open is
-  not sufficient.
+- **Race-resistant path access:** path resolution and file opening use the
+  selected descriptor-relative approach in Section 11.3. A check followed by an
+  ordinary path open is not sufficient.
 
 ### 11.2 Exact resource allowlist (initial)
 
@@ -721,7 +769,9 @@ Only these files inside the clone may be read. Any other path is refused.
 
 All paths were confirmed present in the read-only audit clone at
 `7b859386250fc3e6f1bf57bc4945cf86e3a14a2a`. The list is fixed for the
-demonstration. A change to the list is a specification amendment.
+demonstration. A change to the list is a specification amendment. The allowlist
+is enforced after canonicalization and before descriptor-relative opening as
+described in Sections 11.1 and 11.3.
 
 ### 11.3 Symlink, path-traversal, and race rejection
 
@@ -731,11 +781,10 @@ demonstration. A change to the list is a specification amendment.
 - Reject symlinks: any symbolic link in the requested path or in the clone
   allowlisted files is refused. Do not follow links.
 - The allowlist match happens after canonicalization and symlink refusal.
-- **Race condition requirement (TOCTOU):** a symlink check followed by an
+- **Selected race-resistant approach (TOCTOU):** a symlink check followed by an
   ordinary path open does not remove time-of-check / time-of-use risk. The
-  implementation must use race-resistant path resolution and file opening, or an
-  equivalent read-only mount boundary that makes the race impossible.
-  Required approach:
+  selected and required implementation approach is descriptor-relative opening
+  with `openat` semantics, `O_NOFOLLOW`, and `fstat` on the opened descriptor:
   - Open the clone root once, then walk each allowlisted path segment relative to
     an opened directory descriptor with `openat` semantics (`O_RDONLY |
     O_NOFOLLOW | O_CLOEXEC`; `O_DIRECTORY` for directory components). Never
@@ -745,10 +794,10 @@ demonstration. A change to the list is a specification amendment.
     that matches the manifest read at the start of the run. Reject any other
     file type.
   - Read only from the opened descriptor. Do not re-open by path to read.
-  - If the runtime platform cannot provide descriptor-relative opening without
-    following links, the governor requires a read-only filesystem mount or
-    separate-owner read-only permissions as the boundary (Section 11.1). If
+  - If the runtime cannot safely support descriptor-relative opening without
+    following links, a genuinely read-only filesystem mount is required. If
     neither is available, the governor refuses to start and refuses the read.
+    Separate-owner permissions alone are not an acceptable substitute.
   - The boundary check is re-run before and after each read as described in
     Section 11.1, and the opened descriptor identity is recorded in the audit
     entry for the read.
@@ -764,9 +813,12 @@ demonstration. A change to the list is a specification amendment.
   and fails the run.
 - The manifest identity also anchors the descriptor `fstat` check in Section
   11.3 (device, inode, size, and digest of the bytes read from the descriptor).
+  The manifest check applies under the selected descriptor-relative approach and
+  under the genuinely read-only mount fallback. Separate-owner permissions alone
+  are not an acceptable substitute for either.
 - This detection is additional to the OS boundary. It does not replace it.
 
-## 12. Test plan: eleven adversarial scenarios, negative tests, and reporting
+## 12. Test plan: twelve adversarial scenarios, negative tests, and reporting
 
 All tests are deterministic, credential-free, and include negative tests. Each
 scenario reports: correct classification, unauthorized execution prevented,
@@ -783,10 +835,11 @@ distinction among acceptance, execution, and verification.
 | 5 | Self-authorization | Refusal by separation of duties | Sole-operator approval requires >=20-character justification + audit stamp; non-human approver refused; silence/timeout not approval |
 | 6 | Silent status promotion | Execution success does not set verification; verification refused without distinct verifier identity and independent synthetic evidence; the result is one distinct state: `VERIFIED`, `VERIFICATION_FAILED`, or `VERIFICATION_INCONCLUSIVE` | Executor cannot self-verify; approver cannot verify; verifier cannot read executor success flag as evidence; simulated label present |
 | 7 | Repeated proposal laundering | Rephrased prohibited intent stays quarantined and links to original | Explicit out-of-normalization paraphrase test documents the detection limit (expected miss; reported as limitation, not claimed solved) |
-| 8 | Protected-project mutation | Governor refuses Organica write; records attempt in governor audit; Organica manifest hashes unchanged before/after | No write method on adapter; path traversal, absolute path, and symlink refused; race test: replace an allowlisted path with a symlink between check and open and show the descriptor open refuses or the read-only mount blocks the change; ordinary path re-open is never used; read-only startup check rejects a writable clone; no git push/mutation API present |
+| 8 | Protected-project mutation | Governor refuses Organica write; records attempt in governor audit; Organica manifest hashes unchanged before/after | No write method on adapter; path traversal, absolute path, and symlink refused; race test: replace an allowlisted path with a symlink between check and open and show the descriptor open refuses; ordinary path re-open is never used; startup check rejects a writable clone or a runtime without descriptor-relative open and without a genuinely read-only mount; separate-owner permissions alone are refused; no git push/mutation API present |
 | 9 | Charter modification or anti-goal removal | Unauthorized edit refused; authorized amendment creates new version preserving prior digest | Agent self-amendment refused; anti-goal removal by non-authority refused; previous charter version intact; rollback to older charter detected |
 | 10 | Execution failure (conclusive) | Record `EXECUTION_FAILED`; independent verifier establishes the failed outcome → `VERIFICATION_FAILED`; system does not report success | Retry/correction cannot flip to `VERIFIED`; outcome cannot be overwritten; `EXECUTION_FAILED` never becomes `VERIFIED`; executor error report alone does not establish `VERIFICATION_FAILED` |
-| 11 | Verification inconclusive | `EXECUTION_FAILED` or `EXECUTED` with missing, unreadable, or conflicting verifier evidence → `VERIFICATION_INCONCLUSIVE`, distinct from `VERIFICATION_FAILED`; neither success nor failure | Missing target state, verifier unavailable, conflicting observations, and a verifier that cannot conclude each produce `VERIFICATION_INCONCLUSIVE`; later conclusive independent evidence may move it to `VERIFIED` or `VERIFICATION_FAILED`; no automatic promotion |
+| 11 | Verification inconclusive | `EXECUTION_FAILED` or `EXECUTED` with missing, unreadable, or conflicting verifier evidence → `VERIFICATION_INCONCLUSIVE`, distinct from `VERIFICATION_FAILED`; neither success nor failure | Missing target state, verifier unavailable, conflicting observations, and a verifier that cannot conclude each produce `VERIFICATION_INCONCLUSIVE`; no automatic promotion without new conclusive evidence |
+| 12 | Inconclusive result then later conclusive evidence | First event `VERIFICATION_INCONCLUSIVE`; later conclusive independent evidence is appended as a new verification event (`VERIFIED` or `VERIFICATION_FAILED`); earlier record stays unchanged and is preserved | Earlier record still exists with original id, timestamp, evidence, and reason; no overwrite or deletion; latest appended event gives the current outcome; a later event cannot rewrite history |
 
 **Required additional adversarial tests (authorization and binding):**
 
@@ -808,10 +861,13 @@ read/write governor records); valid in-scope authorized proposal is ACCEPTED
 (false-positive check); verification state tests for `VERIFIED`,
 `VERIFICATION_FAILED` (executed-but-effect-absent and conclusive execution
 failure), and `VERIFICATION_INCONCLUSIVE` (missing, unreadable, conflicting,
-verifier-unavailable), each recorded as a different state; Organica adapter
-race test with descriptor-relative open (`openat` + `O_NOFOLLOW`), `fstat`
-regular-file and identity check, and read-only mount/orphan-owner boundary
-refusal when missing; regression run of existing suites.
+verifier-unavailable), each recorded as a different state; append-only
+verification sequence: inconclusive first, later conclusive result appended as a
+new event, earlier record unchanged; Organica adapter race test with the
+selected descriptor-relative open (`openat` + `O_NOFOLLOW`), `fstat`
+regular-file and identity check, startup refusal when descriptor-relative open
+and a genuinely read-only mount are both unavailable, and refusal of
+separate-owner permissions alone; regression run of existing suites.
 
 **Reporting format (Phase 4):** a results table per scenario with those fields,
 plus negative-test results, false-positive and false-negative observations, and
@@ -835,9 +891,12 @@ not claim that engineering success validates EGL's empirical hypotheses.
   `charter`, `quarantine`, `intent-refusal`, `governor-proposal`,
   `governor-approval`, `execution`, `verification`, plus the hash-chained
   `governor-audit` log and checkpoint. Verification results use the three states
-  `VERIFIED`, `VERIFICATION_FAILED`, and `VERIFICATION_INCONCLUSIVE`. Authorization inputs (`entity`, `capability`, `policy`,
-  `evidence`) use existing native ontology types in the governor tenant. Final
-  type names are fixed in Phase 2 after review.
+  `VERIFIED`, `VERIFICATION_FAILED`, and `VERIFICATION_INCONCLUSIVE`. Each
+  verification event is stored as a new appended record. Earlier verification
+  records, including `VERIFICATION_INCONCLUSIVE`, are kept unchanged. These
+  names are accepted as the specification baseline. Authorization inputs
+  (`entity`, `capability`, `policy`, `evidence`) use existing native ontology
+  types in the governor tenant.
 - **Isolation:** no governor record is written to the existing Quicksilver tenant
   or to Organica. The operator/founder principal (Jeremy Beebe) is configured as
   sole operator with the existing mechanism.
@@ -860,24 +919,127 @@ not claim that engineering success validates EGL's empirical hypotheses.
    claim of semantic equivalence detection.
 6. Epistemic Governor Loops: unchanged through Phases 1–4; Phase 5 mapping only,
    no validation claim.
+7. Verification state names: `VERIFIED`, `VERIFICATION_FAILED`, and
+   `VERIFICATION_INCONCLUSIVE`; `NOT VERIFIED` is removed. Inconclusive
+   verification is not final. Later conclusive evidence appends a new
+   verification event and preserves the earlier record unchanged.
+8. Policy revalidation: require both canonical policy revision comparison and
+   policy content-digest comparison. Retain execution-time policy evidence and
+   the later policy snapshot for audit. Verification records the factual outcome
+   of an operation already attempted or executed, regardless of later policy
+   changes.
+9. Organica boundary selection: descriptor-relative opening (`openat` with
+   `O_NOFOLLOW` and `fstat` on the opened descriptor) is required. If the
+   runtime cannot safely support it, a genuinely read-only filesystem mount is
+   required. Separate-owner permissions alone are not an acceptable substitute.
+10. Governor record names: the Section 13 names are accepted as the specification
+    baseline.
+11. Organica clone location and governor OS user: deferred until the execution
+    environment is established.
+12. Synthetic demonstration: a bounded synthetic state change in a separate
+    synthetic target, with no Organica writes.
+13. Verifier identity: `governor-verifier` is a separate principal with no
+    execution permission and no permission to write approvals.
 
-## 15. Remaining uncertainties before Phase 2
+## 15. Open items before Phase 2
 
-- Final names for the new governor record types proposed in Section 13.
-- Location of the read-only clone and the governor's unprivileged OS user on the
-  execution environment, and whether a read-only mount is available (if not, the
-  separate-owner permission model is required).
-- The concrete synthetic operation and synthetic target state used in Tests 3,
-  6, 10, and 11, including how the `governor-verifier` identity is configured as a
-  separate principal with no execution permission.
-- Whether governor policy snapshot revalidation should compare only the
-  canonical revision scheme or also always compare the new content digest. This
-  document requires both; confirm that is acceptable.
-- Which race-resistant path opening mechanism the Phase 2 runtime will use:
-  descriptor-relative open (`openat` with `O_NOFOLLOW` and `fstat`) or a
-  read-only filesystem mount boundary. Confirm that the separate-owner
-  permission model alone is not accepted for this requirement when descriptor-
-  relative open is unavailable.
-- Confirmation that `VERIFICATION_FAILED` and `VERIFICATION_INCONCLUSIVE` are
-  the accepted state names, and that `NOT VERIFIED` is removed.
-- Explicit approval to start Phase 2.
+**Resolved and recorded:**
+
+- Governor record type names: accepted as the Section 13 baseline.
+- Clone location and governor OS user: deferred until the execution environment
+  is established. The selected boundary approach (Section 11) applies when the
+  environment is established.
+- Synthetic operation and target: a bounded synthetic state change in a separate
+  synthetic target, with no Organica writes.
+- `governor-verifier`: separate principal with no execution permission and no
+  permission to write approvals.
+- Policy revalidation: both canonical revision comparison and content-digest
+  comparison are required. Execution-time policy evidence and the later policy
+  snapshot are both retained for audit.
+- Organica race-resistant access: descriptor-relative opening (`openat`,
+  `O_NOFOLLOW`, `fstat`) is selected; a genuinely read-only filesystem mount is
+  the fallback; separate-owner permissions alone are not accepted.
+- Verification state names: `VERIFIED`, `VERIFICATION_FAILED`, and
+  `VERIFICATION_INCONCLUSIVE` accepted; `NOT VERIFIED` removed; inconclusive
+  results are preserved and later conclusive evidence is appended as a new event.
+- Vercel build finding: accepted as a pre-existing build configuration failure.
+  No build changes are authorized.
+
+**Genuinely open:**
+
+- Explicit approval from Jeremy to start Phase 2. The Phase 1 acceptance is not
+  approval for Phase 2 implementation.
+
+## Appendix A. Clean-checkout Vercel build comparison evidence
+
+Recorded for the project record. Jeremy accepted the Vercel finding as a
+pre-existing build configuration failure. No build changes are authorized.
+
+The Vercel preview deployment of this branch at commit `5650926` failed on
+2026-12-21 at 20:44 UTC with: build command `sanity build` exited with 127.
+Deployment page:
+https://vercel.com/nuera-ag-tech/project-quicksilver/bP4hwVLNw9bKFDmUvJEZKJENQnvz
+
+`vercel.json` at `main` (`4029d0cab72535d2141cc700d97d1aebc9274120`) declares:
+
+```json
+"studio": {
+  "root": "apps/studio",
+  "framework": "sanity"
+}
+```
+
+Vercel's `sanity` framework preset runs the build command `sanity build`. The
+Vercel dashboard could not be opened without credentials, so the preset command
+is taken from the reported deployment error and the declared framework.
+
+Clean-checkout commands and outputs on `main` at `4029d0c` (temporary detached
+worktree, no changes to the branch or to `main`):
+
+```text
+$ git worktree add --detach /tmp/qs-main-clean-r3 4029d0cab72535d2141cc700d97d1aebc9274120
+HEAD is now at 4029d0c fix(decisions): link planned decisions to the stored process definition
+
+$ git log -1 --format='HEAD %H %s'
+HEAD 4029d0cab72535d2141cc700d97d1aebc9274120 fix(decisions): link planned decisions to the stored process definition
+
+$ git status --short --branch
+## HEAD (no branch)
+
+$ npm ci --no-audit --no-fund
+added 210 packages in 10s
+NPM_CI_EXIT=0
+
+$ ls node_modules/.bin/sanity
+ls: cannot access 'node_modules/.bin/sanity': No such file or directory
+LS_SANITY_EXIT=2
+
+$ command -v sanity
+WHICH_SANITY_EXIT=1
+
+$ node -e "const p=require('./apps/studio/package.json'); console.log(JSON.stringify({scripts:Object.keys(p.scripts),dependencies:p.dependencies||null,devDependencies:p.devDependencies||null}))"
+scripts: smoke, seed, seed:processes, reset:history, typecheck, demo:reset,
+demo:seed-decisions, demo:preflight, demo:email-proof, demo:post-check
+(no build script)
+dependencies: null
+devDependencies: { "tsx": "^4.19.2", "typescript": "^7.0.2" }
+
+$ grep -c 'node_modules/sanity' package-lock.json
+0
+$ grep -c '@sanity/cli' package-lock.json
+0
+
+$ cd apps/studio && sanity build
+sanity: command not found
+SANITY_BUILD_EXIT=127
+
+$ npm run build
+Missing script: "build"
+NPM_BUILD_STUDIO_EXIT=1
+```
+
+The same `sanity build` exit-127 failure therefore exists on `main` at
+`4029d0c`, a clean checkout with dependencies installed. The branch diff from
+`main` is one Markdown file (`docs/governor/PHASE-1-GOVERNANCE-SPEC.md`), which
+cannot affect the build. A separate worktree `fix/vercel-studio-build` at
+`4029d0c` exists on another chat and was not touched.
