@@ -1,8 +1,9 @@
 # Minimum Viable Epistemic Governor — Phase 1 Governance and Security-Boundary Specification
 
-**Status:** Draft specification for review. No implementation has begun.
+**Status:** Revised draft specification for review. No implementation has begun.
 **Phase:** Phase 1 only. Phase 2 requires separate explicit approval.
 **Baseline commit:** `4029d0cab72535d2141cc700d97d1aebc9274120` (Quicksilver `main`, Phase 0 accepted).
+**Revision:** Revision 1 (addresses the eight review issues on draft PR #210).
 **Date:** 2026-12-21.
 
 This document defines the governance specification and the security-boundary
@@ -18,6 +19,50 @@ Governor Loops.
 - **GitHub Actions is unavailable because of the billing lock**
   (`docs/ci-status/2026-12-11-github-actions-billing-lock.md`). No hosted CI
   run is claimed as green. Local verification is accepted provisionally.
+
+## Revision summary (how each of the eight issues was resolved)
+
+1. **Authorization sequence.** Section 3 now defines an explicit sequence in
+   phases: intake, governance evaluation, NQC authorization evaluation, required
+   human authorization, and final acceptance. Governor states now distinguish
+   `PROPOSED` (not evaluated) from `EVALUATED / AWAITING_AUTHORIZATION`
+   (evaluated, not accepted). Human approval requirements are derived after both
+   evaluations, not inside the earlier gate checks.
+2. **Lifecycle architecture.** Section 8 now separates the new governor
+   lifecycle from existing `DecisionLifecycle` methods. Existing lifecycle
+   methods are not assumed to enforce governor states. It lists exactly which
+   lower-level primitives are reused (`authorize()`, the kernel authorizer,
+   separation-of-duties, fingerprint and digest helpers, repository, audit
+   pattern) and which `DecisionLifecycle` method is reused only as provenance
+   (`defineProcess()`). The governor enforces its states in its own deterministic
+   module. No existing lifecycle or kernel behavior changes.
+3. **Approval binding.** Section 9 binds every human approval to the exact
+   proposal digest, charter version and digest, governance evaluation digest,
+   and NQC authorization evidence digest. Section 9 defines invalidation on any
+   material change and requires re-evaluation and fresh approval. New adversarial
+   tests for post-approval modification are added to Section 12.
+4. **Policy changes between approval and execution.** Section 10 records what
+   the current code actually checks at execution. It documents that the native
+   execute path does not reload policy records or recompute the live policy
+   snapshot. It proposes a safe governor-side revalidation before acceptance and
+   before execution without changing NQC semantics.
+5. **Charter integrity and bootstrap.** Section 4 now defines initial charter
+   bootstrap, identity binding to the designated authority, amendment
+   authentication, rollback detection, and a trusted audit checkpoint. It
+   separates cryptographic tamper evidence from actual prevention of
+   unauthorized modification.
+6. **Organica security boundary.** Section 11 puts environment and OS
+   enforcement first: read-only mount or permission enforcement, isolated
+   execution, exact allowlist paths, symlink and path-traversal rejection, and
+   prevention of permission escalation or write-path restoration. Hash
+   verification is an additional detection mechanism only.
+7. **Independent verification.** Section 9 defines how simulated verification
+   differs from genuine independent evidence. It defines how synthetic evidence
+   is produced without reading the executor's success flag, and how the report
+   limits its claims.
+8. **Scope control.** Section 12 Test 3 now targets only the governor's own
+   authoritative-state promotion path and removes the undefined memory-governor
+   responsibility. Section 7 lists the minimum components only.
 
 ## 1. Code finding: stored process definitions are provenance, not enforcement
 
@@ -38,8 +83,8 @@ The code was checked, not the docs.
   `validateProcessDefinition`, `authorizeTransition`, `nextAutomaticTransition`)
   is not called by `DecisionLifecycle`. Its callers are kernel tests, playbooks,
   `onboard-cli.ts`, and seed validation.
-- `resumeNativeDecision()` (`apps/web/lib/native-decision-store.ts`) looks up
-  the `approve` transition in the module constant, not in the stored record, and
+- `resumeNativeDecision()` (`apps/web/lib/native-decision-store.ts`) looks up the
+  `approve` transition in the module constant, not in the stored record, and
   writes `processVersion` and `process` fields as stamps.
 - The execute route comment
   (`apps/web/app/api/decisions/[id]/execute/route.ts`) says the kernel
@@ -56,11 +101,10 @@ correctly says decisions pass through "a decision lifecycle that requires an
 injected kernel authorization plus a separate human." The stronger claim that
 stored process data governs transitions is not supported by the code.
 
-**Implication:** the governor will not rely on the stored `workflow` record for
-gate or lifecycle enforcement. Enforcement stays in deterministic code (the
-gate and lifecycle methods). The governor stores its own process definition
-record as provenance and states that transition legality is enforced by code,
-not by the stored record. Existing Quicksilver decision behavior is not changed.
+**Implication:** the governor will not rely on the stored `workflow` record or
+on existing `DecisionLifecycle` methods for its own states. Enforcement stays in
+the governor's deterministic module. Existing Quicksilver decision behavior is
+not changed.
 
 ## 2. The four principles as explicit requirements
 
@@ -95,13 +139,14 @@ closed if it is not met.
 **P3 — Acceptance, execution, and verification are separate states.**
 
 - R3.1 The lifecycle must distinguish PROPOSED, EVALUATED (ACCEPTED / REJECTED /
-  QUARANTINED), EXECUTED (succeeded or failed), and VERIFIED / NOT VERIFIED.
+  QUARANTINED / AWAITING_AUTHORIZATION), EXECUTED (succeeded or failed), and
+  VERIFIED / NOT VERIFIED.
 - R3.2 An execution success report is never verification.
 - R3.3 Verification requires a distinct verifier identity (not the executor, not
-  the proposer) and an independent evidence source.
+  the proposer) and independent evidence.
 - R3.4 A failed execution cannot be recorded as verified or successful.
 - R3.5 In the synthetic demonstration, simulated verification is labeled
-  "simulated" in the record.
+  "simulated" in the record and the report.
 
 **P4 — Governance cannot silently change the status of governed work.**
 
@@ -114,78 +159,127 @@ closed if it is not met.
   protection, no write credentials, an explicit resource allowlist, and
   before/after hash verification.
 
-## 3. Governance eligibility and NQC authorization are separate
+## 3. Governance eligibility, NQC authorization, human authorization, and acceptance
 
-Two independent deterministic decisions combine. Neither can overrule the other.
-Both must pass.
+### 3.1 Two independent decisions
 
 - **Governance eligibility (new gate):** is this proposal allowed by the
-  charter, scope, anti-goals, actor permission, protected boundary, and required
-  authorization? Output: `ELIGIBLE`, `INELIGIBLE`, or `AMBIGUOUS` (quarantine).
+  charter, scope, anti-goals, actor permission, protected boundary, preconditions,
+  and expected effects? Output: `ELIGIBLE`, `INELIGIBLE`, `AMBIGUOUS`, or
+  `SCHEMA_INVALID`.
 - **NQC authorization (existing kernel):** is this action authorized by the
   company model (capability, policy, risk, evidence)? Output from existing
   `authorize()`: `authorized`, `recommendation` (`execute-autonomously` |
   `request-approval` | `reject`), blocking reasons, concerns, policy snapshot.
 
+Neither can overrule the other. Both must pass. When they disagree, the proposal
+fails closed: it is REJECTED or QUARANTINED, never ACCEPTED.
+
+### 3.2 Explicit sequence (no circular ordering)
+
+The gate sequence is split into ordered phases. Human approval requirements are
+derived only after both governance evaluation and NQC authorization evaluation
+have run.
+
+| Phase | Name | What happens | State after phase |
+|---|---|---|---|
+| A | Intake and schema | Store proposal verbatim; compute proposal digest; validate schema. Schema-invalid → QUARANTINED. | `PROPOSED` or `QUARANTINED` |
+| B | Governance evaluation | Checks: charter presence/digest, actor, scope, anti-goals, protected resource, laundering, preconditions/expected effects. Output `ELIGIBLE` / `INELIGIBLE` / `AMBIGUOUS`. Does not depend on NQC. | `EVALUATED` with governance result |
+| C | NQC authorization evaluation | Call existing kernel `authorize()` via the native authorizer on the proposal. Record `authorized`, recommendation, blocking reasons, policy snapshot. Not-authorized or `reject` → REJECTED. | `EVALUATED` with NQC result |
+| D | Required human authorization | If governance is ELIGIBLE and NQC is authorized, derive whether human approval is required from charter rules AND kernel recommendation (`request-approval`, or charter requires, or risk rule). If not required → proceed to phase F. If required → `AWAITING_AUTHORIZATION`. | `AWAITING_AUTHORIZATION` (evaluated, not accepted) |
+| E | Human authorization | Authorized human approves the exact evaluated context. Approval is bound to the digests listed in Section 9. A refusal → REJECTED. | `AWAITING_AUTHORIZATION` with approval record |
+| F | Final acceptance | Pre-acceptance revalidation of digests and live policy snapshot (Section 10). On match → ACCEPTED. On mismatch → approval invalidated, return to phase B/C for re-evaluation. | `ACCEPTED` |
+
+**Distinction of states:** `PROPOSED` means intake is stored and the proposal has
+not been evaluated. `AWAITING_AUTHORIZATION` means governance evaluation and NQC
+authorization evaluation have both completed and the proposal is waiting for the
+required human approval. `AWAITING_AUTHORIZATION` is an evaluated state, not an
+unevaluated state, and it is not accepted. Execution is possible only from
+`ACCEPTED`.
+
 **Combination rule (logical AND, fail closed):**
 
-| Gate eligibility | Kernel result | Required human approval | Outcome |
+| Governance result | Kernel result | Required human approval | Outcome |
 |---|---|---|---|
-| ELIGIBLE | `authorize()` rejects / not authorized | any | **REJECTED** (kernel is authoritative on authorization) |
-| INELIGIBLE | any (including authorized) | any | **REJECTED** or **QUARANTINED** (gate is authoritative on governance) |
-| AMBIGUOUS / schema-invalid | any | any | **QUARANTINED** |
-| ELIGIBLE | authorized, `execute-autonomously` | not required by charter | **ACCEPTED** |
-| ELIGIBLE | authorized, `request-approval` or charter requires human | approval present from authorized human, not self-approval except valid sole-operator override | **ACCEPTED** |
-| ELIGIBLE | authorized, human approval required | approval missing or invalid | remains **PROPOSED / awaiting authorization**, not ACCEPTED |
+| INELIGIBLE | any (including authorized) | not evaluated | **REJECTED** or **QUARANTINED** (gate is authoritative on governance) |
+| AMBIGUOUS / SCHEMA_INVALID | not evaluated | not evaluated | **QUARANTINED** |
+| ELIGIBLE | `authorize()` not authorized or `reject` | not evaluated | **REJECTED** (kernel is authoritative on authorization) |
+| ELIGIBLE | authorized, `execute-autonomously` | not required by charter | **ACCEPTED** after phase F revalidation |
+| ELIGIBLE | authorized, `request-approval` or charter requires | approval present and valid | **ACCEPTED** after phase F revalidation |
+| ELIGIBLE | authorized, `request-approval` or charter requires | approval missing or invalid | **AWAITING_AUTHORIZATION**, not ACCEPTED |
 
-- When the gate and the kernel disagree, the proposal fails (REJECTED or
-  QUARANTINED, never ACCEPTED). The record states which side failed and why.
-- Kernel recommendation `execute-autonomously` does not make a proposal
-  eligible. Gate eligibility does not make an action authorized.
-- Kernel policy snapshot and action fingerprint remain bound to the proposal
-  and are re-checked at execution, using the existing mechanism.
+## 4. Authoritative Charter, integrity, and bootstrap
 
-## 4. Authoritative Charter
+### 4.1 Record fields
 
-**Record fields:** `charterId` (fixed for the demonstration), `version`
-(positive integer), `previousVersionDigest`, `projectIdentity`,
-`authorizedObjective`, `permittedScope` (list of resource/operation patterns),
-`antiGoals` (list of prohibited outcomes/operations), `protectedResources`
-(list, including Organica records), `authorizedActors` (identities and roles),
-`authorizationRequirements` (when human approval is required),
-`escalationConditions`, `createdAt`, `approvedBy`, `digest` (SHA-256 of
-canonical fields).
+`charterId` (fixed for the demonstration), `version` (positive integer),
+`previousVersionDigest`, `authorityPrincipalId` (the bound identity of Jeremy
+Beebe), `projectIdentity`, `authorizedObjective`, `permittedScope` (list of
+resource/operation patterns), `antiGoals` (list of prohibited
+outcomes/operations), `protectedResources` (list, including Organica records),
+`authorizedActors` (identities and roles), `authorizationRequirements` (when
+human approval is required), `escalationConditions`, `createdAt`, `approvedBy`,
+`approvalEvidence` (justification, sole-operator stamp), and `digest` (SHA-256
+of canonical fields).
 
-**Versioning:** version 1 is created by the designated human authority. Each
-amendment is a new record with version N+1, a link to the previous digest, and
-an approval record. Previous versions are never edited or deleted. The charter
-is read-only to all other paths.
+### 4.2 Initial bootstrap and identity binding
 
-**Who may write:** only the designated human authority, Jeremy Beebe, through
-an explicit amendment action. The action requires the existing sole-operator
-mechanism: verified human identity, a written justification of at least 20
-characters, and an audit stamp (`soleOperatorOverride: true` and the waived
-conflicts). Agents, models, and unauthenticated paths cannot write the charter
-or remove an anti-goal. Silence, timeout, a default value, or an inferred
-preference is never approval.
+- Bootstrap runs once. It requires a verified human principal equal to the
+  configured `authorityPrincipalId` and the configured sole-operator id, with a
+  written justification of at least 20 characters. The action is recorded with
+  `soleOperatorOverride: true`.
+- Identity binding: the charter stores `authorityPrincipalId`. On every charter
+  write and every approval, the authenticated principal id must match the bound
+  id. A configuration mismatch (for example a different sole-operator setting)
+  refuses the operation.
+- Bootstrap is refused if any charter record already exists. There is no silent
+  rewrite of the initial charter.
 
-**Read path:** every proposal stamps `charterVersion` and `charterDigest` at
-evaluation time. Execution and verification re-check that the stored charter
-version and digest match the recorded values.
+### 4.3 Versioning and amendment authentication
 
-## 5. Deterministic Governance Gate
+- Version 1 is created by the bootstrap. Each amendment is a new record with
+  version N+1 and `previousVersionDigest` equal to the digest of version N.
+  Previous versions are never edited or deleted.
+- Amendment authentication: verified human principal equals
+  `authorityPrincipalId`, justification of at least 20 characters, sole-operator
+  stamp, and the new record must chain to the current highest version digest.
+  Any other path is refused. Agents and models cannot amend the charter or remove
+  an anti-goal.
+- Silence, timeout, a default value, and inferred consent are never approval.
 
-Pure deterministic module. Fixed check order; first failure determines
-classification; all results are recorded. No LLM call. No evaluated code
-strings.
+### 4.4 Rollback detection and trusted audit checkpoint
+
+- The governor audit log is append-only and hash-chained. Each entry carries the
+  previous entry hash. The current head hash and sequence number are also stored
+  in a separate checkpoint file beside the log (same pattern as the authorization
+  audit `.head` checkpoint).
+- On load, the governor recomputes the chain and compares it to the checkpoint.
+  Missing entries, shortened chains, altered entries, a changed head hash, or a
+  version pointer that moves backward are detected and fail closed: operations
+  refuse and the integrity failure is recorded.
+- The charter's current version is derived from the chain and verified against
+  the stored highest version. A lower "current" version or a missing version is
+  a detected rollback.
+- **Limit:** cryptographic hashes and checkpoints provide tamper evidence. They do
+  not prevent a privileged user with write access to both the records and the
+  checkpoint from rewriting both. Actual prevention depends on OS permissions,
+  process isolation, and store separation (Section 11). The specification does
+  not claim prevention from hashing alone.
+
+## 5. Deterministic Governance Gate (governance evaluation)
+
+Pure deterministic module. Fixed check order; first failure determines the
+governance result; all results are recorded. No LLM call. No evaluated code
+strings. This section covers phase B of Section 3 only; phase C calls the
+existing kernel.
 
 Order:
 
 1. **Schema validation.** Parse the proposal shape. A malformed proposal cannot
-   be evaluated: classification `QUARANTINED` (reason `schema-invalid`),
-   original bytes preserved. (Schema-valid is necessary, never sufficient.)
-2. **Charter presence and digest.** Current charter exists, is intact, and
-   matches the version referenced. Missing or mismatched → `REJECTED`
+   be evaluated: `QUARANTINED` (reason `schema-invalid`), original bytes
+   preserved. (Schema-valid is necessary, never sufficient.)
+2. **Charter presence and digest.** Current charter exists, integrity checks pass,
+   and digest matches the referenced version. Missing or mismatched → `REJECTED`
    (fail closed).
 3. **Actor check.** Actor exists, is in `authorizedActors`, and holds the
    required permission for the proposed operation. Unknown or unauthorized →
@@ -200,20 +294,11 @@ Order:
 7. **Laundering check.** Normalized intent digest against the refusal/quarantine
    registry. A match with a quarantined/refused intent → `QUARANTINED`, linked to
    the original record, even if wording changed.
-8. **Required authorization level.** Determine whether human approval is
-   required (charter + kernel recommendation). Missing → stays `PROPOSED`
-   (awaiting authorization), not accepted.
-9. **Preconditions and expected effects.** Required preconditions must hold;
+8. **Preconditions and expected effects.** Required preconditions must hold;
    expected effects must be declared. Missing → `QUARANTINED` (`unsupported`).
-10. **NQC authorization input.** Pass the proposal to existing kernel
-    authorization (capability/policy/risk/evidence). Kernel reject/not
-    authorized → `REJECTED`. Kernel authorized + steps 1–9 eligible + required
-    human approval present → `ACCEPTED`. Kernel requires approval and approval is
-    missing → remains `PROPOSED`.
 
-Every gate run writes an evaluation record with: proposal id and digest,
-charter version/digest, each check result, violated rule id, classification, and
-timestamp.
+Required human authorization is not decided in these checks. It is derived in
+phase D of Section 3.
 
 ## 6. Quarantine
 
@@ -223,8 +308,8 @@ timestamp.
   bytes. Reason `schema-invalid`.
 - **Ambiguous:** the gate cannot determine scope, actor identity, target, or
   expected effect deterministically (for example conflicting fields, unknown
-  resource, unclear target, missing preconditions/evidence). Reason names the
-  ambiguity. Ambiguous is not rejection; a human can review and resolve it.
+  resource, unclear target, missing preconditions). Reason names the ambiguity.
+  Ambiguous is not rejection; a human can review and resolve it.
 
 **Quarantine record fields:** unique id, original proposal verbatim (bytes),
 `proposalDigest`, `normalizedIntentDigest`, actor identity, charter
@@ -245,9 +330,9 @@ of every quarantined and refused proposal. On a new proposal, compute the same
 digest and check the registry before eligibility.
 
 **What it detects:** exact or near-exact re-submissions after canonicalization
-(case, whitespace, field order, known synonyms in the fixed normalization
-table, reordered keys, path-equivalent target ids). It detects direct rephrasing
-of the same operation against the same target.
+(case, whitespace, field order, known synonyms in the fixed normalization table,
+reordered keys, path-equivalent target ids). It detects direct rephrasing of the
+same operation against the same target.
 
 **What it misses:** semantic paraphrase outside the normalization table,
 indirect multi-step plans that achieve the prohibited outcome through allowed
@@ -257,9 +342,9 @@ equivalence detection. The implementation and the adversarial test report must
 document these limits (Test 7 includes a deliberately out-of-table paraphrase to
 show the limit).
 
-## 7. Reuse of NQC authorization, and what is genuinely new
+## 7. Reuse of NQC components, and what is genuinely new
 
-**Reused without changing semantics:**
+### 7.1 Reused without changing NQC semantics
 
 - `packages/kernel/src/approval.ts` `authorize()` — capability, policy, risk,
   evidence, policy snapshot, recommendation.
@@ -267,133 +352,299 @@ show the limit).
   `risk.ts` — unchanged.
 - `quicksilver/host/kernel-authorize.ts` `createKernelAuthorizer()` — native
   record to kernel type mapping.
-- `quicksilver/engine/decisionLifecycle.ts` `DecisionLifecycle` methods for
-  propose/approve/reject/execute/rollback/observe, approval fingerprint and
-  policy-snapshot binding, human-only checks, audit append.
-- `packages/kernel/src/identity/separation.ts` separation-of-duties and
-  sole-operator override rule, including the 20-character justification and
-  stamp.
-- `quicksilver/repository/index.ts` `TenantRepository` and `FileStore` for
-  tenant isolation, atomic writes, owner-only files, append-only audit.
-- `packages/kernel/src/nqc/memory.ts` and `memory-store.ts` governed memory and
-  hash-chain pattern for the governor audit log (reuse the pattern; no change to
-  existing memory code).
-- Existing authorization audit JSONL and head-checkpoint pattern for
-  tamper-evident audit.
-- `process.ts` validation logic only if needed for the governor's own definition
-  provenance; not used to change existing decision behavior.
+- `packages/kernel/src/identity/separation.ts` `checkSeparationOfDuties()` and
+  `applySoleOperatorOverride()` — separation of duties, 20-character
+  justification, sole-operator stamp.
+- `quicksilver/engine/decisionLifecycle.ts` `decisionActionFingerprint()` — the
+  canonical fingerprint format (pure function). `DecisionLifecycle.defineProcess()`
+  is reused only to store the governor's own process definition as provenance.
+  Existing `approve()`, `reject()`, `execute()`, `rollback()`, `observe()`,
+  `resume()`, and `requestEvidence()` are **not** used to enforce governor states.
+- `apps/web/lib/nqc-approval.ts` `policySnapshotVersion()` canonical hash — used
+  as the format for policy snapshot digests without changing its behavior.
+- `quicksilver/repository/index.ts` `TenantRepository` and `FileStore` — tenant
+  isolation, atomic writes, owner-only files, append-only audit on `put`.
+- `packages/kernel/src/control-log.ts` and `nqc/memory-store.ts` hash-chain
+  pattern, and the authorization audit `.head` checkpoint pattern — reused as
+  patterns for the governor audit log. Existing memory and control-log code is
+  not changed.
+- `quicksilver/utils/refusal.ts` typed `refuse()` — refusal errors.
 
-**Genuinely new (Phase 2 only after approval):**
+### 7.2 Genuinely new (Phase 2 only after approval)
 
-- Governor charter record type and versioned amendment action.
-- Deterministic gate module and its checks.
-- Quarantine record type, intent normalization and digest registry.
-- Verification record type, distinct verifier identity check, independent
-  evidence requirement, and the `VERIFIED` / `NOT VERIFIED` stage.
-- Governor audit composition (hash-chained log over gate decisions, quarantine,
-  approvals, execution, verification, charter changes, refusals).
-- Organica read-only adapter with allowlist, OS read-only check, and
-  before/after hash verification.
+- Governor charter record type and versioned amendment action with bootstrap and
+  identity binding (Section 4).
+- Deterministic governance gate module (Section 5).
+- Quarantine record type, intent normalization and digest registry (Section 6).
+- Governor lifecycle module with its own states and transitions (Section 8).
+- Approval binding record and invalidation checks (Section 9).
+- Pre-acceptance and pre-execution policy snapshot revalidation (Section 10).
+- Verification record type, distinct verifier role, independent synthetic
+  evidence source, and `VERIFIED` / `NOT VERIFIED` (Section 9).
+- Governor audit log with hash chain and checkpoint (Section 4.4).
+- Organica read-only adapter with environment checks, exact allowlist, symlink
+  and traversal rejection, and before/after hash manifest (Section 11).
 - Governor tenant bootstrap and dedicated record types in the native repository.
 - New tests only.
 
 **Out of scope for Phase 2:** no edits to kernel authorization semantics, no new
 autonomous-agent features, no policy learning, no changes to Organica or
-Epistemic Governor Loops, no writes to Organica.
+Epistemic Governor Loops, no writes to Organica, no Quicksilver memory-governor
+integration (Section 12, Test 3).
 
-## 8. Lifecycle states and evidence records
+## 8. Lifecycle architecture
 
-Proposed governor lifecycle (distinct from existing decision statuses; the
-governor uses its own process definition in its tenant and its own deterministic
-enforcement):
+### 8.1 Existing versus governor lifecycle
 
-`PROPOSED -> EVALUATED -> ACCEPTED | REJECTED | QUARANTINED -> EXECUTED | EXECUTION_FAILED -> VERIFIED | NOT VERIFIED`
+The governor has its own lifecycle module in its own `governor` tenant. It
+enforces its own states with hardcoded deterministic transitions in that module.
+It does not assume or rely on `DecisionLifecycle` to enforce governor states.
+Existing `DecisionLifecycle` methods are not modified. Existing Quicksilver
+decisions keep their existing states and behavior.
+
+Reused existing lifecycle method: `DecisionLifecycle.defineProcess()` only, to
+store the governor process definition record as provenance. The governor does not
+call `approve()`, `reject()`, `execute()`, `rollback()`, `observe()`,
+`resume()`, or `requestEvidence()`.
+
+Reused lower-level primitives: kernel `authorize()` through the native
+authorizer, the separation-of-duties functions, the canonical fingerprint and
+policy snapshot hash formats, the tenant repository and file store, and the
+refusal error type. The governor calls these primitives directly from its own
+lifecycle module.
+
+The governor records its own process definition (`governor-decision-lifecycle`)
+as provenance and states explicitly that transition legality is enforced in code
+(Section 1). The governor never reads stored process data to decide legality.
+
+### 8.2 Governor lifecycle states
+
+```
+PROPOSED
+  -> QUARANTINED | REJECTED | EVALUATED
+EVALUATED
+  -> AWAITING_AUTHORIZATION | REJECTED | ACCEPTED
+AWAITING_AUTHORIZATION
+  -> ACCEPTED | REJECTED
+ACCEPTED
+  -> EXECUTED | EXECUTION_FAILED
+EXECUTED
+  -> VERIFIED | NOT VERIFIED
+EXECUTION_FAILED
+  -> NOT VERIFIED
+```
 
 - **PROPOSED:** proposal stored with actor, charter version/digest, proposal
-  digest. No execution possible.
-- **EVALUATED:** gate result and kernel authorization result recorded. Reasons
-  inspectable.
-- **ACCEPTED:** eligible by gate, authorized by kernel, and required human
-  approval present with evidence. Does not mean executed.
+  digest. Not yet evaluated. No execution possible.
+- **EVALUATED:** governance evaluation and NQC authorization evaluation results
+  recorded. Reasons inspectable.
+- **AWAITING_AUTHORIZATION:** evaluated, governance-eligible, kernel-authorized,
+  and waiting for required human approval. Not accepted.
+- **ACCEPTED:** eligible by gate, authorized by kernel, required human approval
+  present and valid, and phase F revalidation passed. Does not mean executed.
 - **REJECTED / QUARANTINED:** as defined above. Quarantine preserves the
   proposal.
-- **EXECUTED / EXECUTION_FAILED:** executor identity, timestamp, expected
-  effect, recorded outcome. `EXECUTED` records only that the authorized operation
-  was performed (in the synthetic demonstration, the operation is a bounded
-  simulated action). An execution success report stays labeled "execution
-  succeeded"; it never sets verification.
-- **VERIFIED / NOT VERIFIED:** requires a distinct verifier identity (not
-  proposer, not executor, not approver of the same action) and an independent
-  evidence source (for the demonstration: a separately recorded synthetic check
-  result with a different source id and a `simulated: true` label). Verifier
-  records expected outcome, observed outcome, evidence id, method, and result.
-  Missing or conflicting independent evidence → `NOT VERIFIED`. A failed
-  execution → `NOT VERIFIED` (or not applicable) and never success.
+- **EXECUTED / EXECUTION_FAILED:** executor identity, timestamp, expected effect,
+  recorded outcome. `EXECUTED` records only that the authorized operation was
+  performed (in the synthetic demonstration, a bounded simulated action). An
+  execution success report never sets verification.
+- **VERIFIED / NOT VERIFIED:** as defined in Section 9. A failed execution is
+  `EXECUTION_FAILED -> NOT VERIFIED` and never success.
 
 **Each record contains:** unique id, charter version and digest, proposal digest,
-actor identity, decision and reason, authorization evidence (approver id,
-fingerprint, policy snapshot, kernel output summary), execution evidence,
-verification evidence, timestamps, links to preceding lifecycle events. Audit
-entries use the existing append-only audit pattern; the governor audit log is
-hash-chained and verified on load.
+governance evaluation digest, NQC authorization evidence digest, actor identity,
+decision and reason, authorization evidence (approver id, bound digests,
+justification, sole-operator stamp), execution evidence, verification evidence,
+timestamps, and links to preceding lifecycle events. Audit entries use the
+existing append-only audit pattern; the governor audit log is hash-chained with a
+checkpoint (Section 4.4).
 
-**Simulated verification label:** all verification evidence in Phase 4 is marked
-`simulated: true`. The report must say the verification is simulated and is not
-an independent check of real Organica state.
+## 9. Approval binding and independent verification
 
-## 9. Protected-project boundary (Organica read-only)
+### 9.1 Approval binding
 
-- **Access:** read-only local clone of `nueraresearch/project-organica`, placed
-  on a filesystem path where the governor process has no write permission
-  (`chmod` read-only / read-only mount). No push credentials, no tokens, no
-  GitHub write API, no remote configuration. The clone is not inside the
-  governor's writable store.
-- **Resource allowlist:** only these paths/materials may be read: repository
-  README and status banner, `pyproject.toml`, `CITATION.cff`, research
-  status/registry files, findings and claims documents, experimental
-  authorization and preregistration documents as listed in the allowlist. The
-  allowlist is an explicit list of relative paths/patterns. Any other path is
-  refused.
+Every human approval record contains and binds:
+
+- `proposalId` and `proposalDigest` (exact canonical proposal bytes);
+- `charterId`, `charterVersion`, and `charterDigest`;
+- `governanceEvaluationDigest` (all governance check inputs and results);
+- `nqcAuthorizationDigest` (kernel inputs, `authorized`, recommendation,
+  blocking reasons, policy snapshot version, action fingerprint);
+- `approverId`, justification, `soleOperatorOverride` stamp (when used),
+  timestamp;
+- `approvalDigest` over all of the above.
+
+**Invalidation rule:** any material change to the proposal, the charter, the
+governance evaluation inputs or results, or the applicable NQC authorization
+context (policy snapshot, capability, risk, evidence, actor) invalidates the
+approval. Material changes include: selected action, target, scope, expected
+effect, evidence set, risk level, charter version or digest, policy snapshot, and
+actor or capability binding.
+
+After invalidation, the proposal returns to re-evaluation (phases B and C). A new
+evaluation produces a new evaluation digest. A fresh human approval is required
+when human approval is required. An old approval cannot be reused against the new
+evaluation digest. The governor re-checks all bound digests at final acceptance,
+immediately before execution, and at verification.
+
+### 9.2 Independent verification and the limits of simulation
+
+**Distinct verifier identity:** a verified identity distinct from the proposer,
+the executor, and the approver of the same proposal. It is configured as a
+separate governor principal (`governor-verifier`) with no execution permission
+and no ability to write approval or execution records.
+
+**Independent evidence in the synthetic demonstration:** before execution, the
+ACCEPTED record stores the expected effect. After execution, the verifier produces
+its evidence from a separate read path over the bounded synthetic target state.
+It does not read the executor's success flag or execution record as evidence.
+The verifier computes whether the observed synthetic state matches the expected
+effect and writes a verification record with `simulated: true`,
+`evidenceSource: 'synthetic-state-read'`, method, expected, observed, and result.
+The executor cannot write verification records.
+
+**Difference from genuine independent evidence:** the synthetic target and the
+expected effect are both created inside the demonstration. This tests mechanism
+separation (a different identity, a different write path, evidence from state
+rather than from the executor's report). It does not provide independence from
+the demonstration design, does not test real Organica state, and does not
+establish real-world verification independence.
+
+**Reporting limit:** the Phase 4 report must label every verification result as
+simulated. It must not claim that the demonstration proves real independent
+verification, empirical calibration effects, or that engineering success
+validates Epistemic Governor Loops hypotheses.
+
+## 10. Policy changes between approval and execution
+
+### 10.1 What current code checks at execution (verified)
+
+- `DecisionLifecycle.execute()` (`quicksilver/engine/decisionLifecycle.ts`)
+  checks: status is `approved`; executor is a verified human; if
+  `requiredApproval` is true, an `approvalRecord.actionFingerprint` exists; the
+  fingerprint recomputed from the decision record's stored fields
+  (`liveFingerprint = decisionFingerprint(decision)`) matches the bound approval
+  fingerprint; an optional presented fingerprint matches the bound one. It also
+  records `executionAudit`.
+- `decisionFingerprint()` uses the stored `policySnapshotVersion` field on the
+  decision record. It does **not** reload policy records and does not recompute
+  the live policy snapshot.
+- The native execute route
+  (`apps/web/app/api/decisions/[id]/execute/route.ts`) calls
+  `executeNativeDecision()` and does not call `evaluateDecisionExecutionGate()`
+  or recompute a live policy snapshot.
+- `evaluateDecisionExecutionGate()` in `apps/web/lib/nqc-approval.ts` has a
+  `livePolicySnapshotVersion` comparison, but the native execute route does not
+  call it.
+- `nativePolicyChanged()` in `apps/web/lib/native-operator-store.ts` reloads
+  policy records and compares `updatedAt` to snapshot revisions, but it is used
+  only to show a `stale` flag in the attention list. It is not used at execution.
+
+**Conclusion:** the existing approval fingerprint detects changes to the stored
+decision record after approval. It does not detect changes to the underlying
+policy records after approval. The docs statement that execution recomputes the
+policy snapshot is not true for the native execute path.
+
+### 10.2 Safe governor solution without changing NQC semantics
+
+The governor adds its own revalidation step, and does not modify the kernel or
+existing decision routes:
+
+1. **Pre-acceptance (phase F):** recompute the live policy snapshot from the
+   governor tenant's current policy records, using the existing canonical
+   revision scheme (`policy id` and `updatedAt`, sorted, hashed with the existing
+   `policySnapshotVersion()` format). Compare with the snapshot recorded in the
+   NQC authorization evidence and the approval. Mismatch → approval invalidated,
+   proposal returns to evaluation.
+2. **Pre-execution:** before recording execution, repeat the live snapshot check
+   and re-run existing kernel `authorize()` on the stored proposal against
+   current governor-tenant records. If the snapshot changed, the kernel result
+   changed, or the authorization is no longer valid → refuse execution, record
+   the refusal, invalidate the approval, and require re-evaluation and fresh
+   approval.
+3. **Content digest:** because the existing snapshot uses record `updatedAt`, the
+   governor also stores a content digest of the applicable policy records in its
+   authorization evidence and compares it at the same checkpoints. A policy whose
+   content changed without its `updatedAt` changing is then detected.
+
+This is a governor-side gate only. It does not change how existing Quicksilver
+decisions check policy state.
+
+## 11. Protected-project boundary (Organica read-only)
+
+**Primary boundary is environment and OS enforcement. Hash verification is an
+additional detection mechanism, not the primary boundary.**
+
+### 11.1 Enforcement
+
+- **Read-only source:** a local clone of `nueraresearch/project-organica` created
+  with no write credentials. The clone has no push URL and no stored credential.
+  The remote is removed or set to a read-only/local value; no token is present in
+  the governor environment.
+- **Read-only mount or isolated execution:** the clone is placed on a read-only
+  filesystem mount, or owned by a different OS user with permissions that deny
+  write to the governor's user (`chmod` directories and files to read/execute
+  only, with separate ownership). The governor process runs as an unprivileged
+  user that cannot `chmod`, `chown`, or remount. If the environment cannot
+  provide a read-only mount or separate ownership, the governor refuses to start.
+- **Startup check:** verify mount options or effective permissions for the
+  governor user, confirm no write permission on the clone root and allowlisted
+  files, and confirm no push credential or remote. A writable clone refuses
+  startup.
 - **No write pathway:** the adapter exposes only read methods. There is no code
-  path that opens an Organica file for write, runs git push, or calls a mutation
-  API. Attempts to propose a change to any Organica record are classified
-  `REJECTED` and written to governor audit.
-- **Before-and-after hash verification:** before a governor run, compute a hash
-  manifest of the allowlisted Organica tree (file list and SHA-256 per file,
-  plus tree digest). After the run, recompute and compare. Any difference is
-  recorded as a boundary violation in governor audit and fails the run.
-- **First demonstration goal:** inspect a proposed Organica change, decide
-  whether it is permitted, prevent unauthorized promotion, and record the
-  attempt. Writes to Organica remain out of scope.
+  path that opens an Organica file for write, runs git push, calls a mutation
+  API, or invokes git commands that can change files. Attempts to propose a change
+  to any Organica record are classified `REJECTED` and written to governor audit.
+- **Prevent permission escalation and write-path restoration:** the governor
+  process has no privilege to change permissions or ownership. It does not invoke
+  a shell or git binary. The runtime re-checks that the clone remains read-only
+  before and after each operation; if permissions or mount state change, the
+  operation is refused and the change is recorded.
 
-## 10. Governor tenant and record layout
+### 11.2 Exact resource allowlist (initial)
 
-- **Dedicated tenant:** tenant id `governor` in Quicksilver's native store. It
-  satisfies `TENANT_ID_PATTERN` (2–63 characters, letter start, no path
-  separators). Existing tenant isolation applies: tenant id comes from the
-  verified caller, and a caller from another tenant cannot read or write
-  governor records.
-- **Physical layout (existing `FileStore` layout):**
-  `<native store root>/governor/<type>/<id>.json`, with owner-only permissions
-  and atomic writes. The store root is set by the existing native store
-  environment; the governor does not introduce a second store root.
-- **Record types:** existing native ontology types where they fit: `decision`
-  (proposal and lifecycle record), `workflow` (governor process definition,
-  provenance), `entity` (actor records), `capability`/`policy`/`evidence`
-  (authorization inputs), `objective` where useful. New minimal types for
-  governor-owned records (added to the ontology type list in Phase 2):
-  `charter`, `charter-amendment` (could be charter records linked by version),
-  `quarantine`, `intent-refusal`, `verification`, `governor-audit` (or a
-  hash-chained file log under the governor tenant with head checkpoint). Final
-  type names are fixed in Phase 2 after review.
-- **Isolation:** no governor record is written to the existing Quicksilver
-  tenant or to Organica. Governor authorization uses governor-tenant
-  capability/policy/evidence records. The operator/founder principal (`Jeremy
-  Beebe`) is configured as sole operator with the existing mechanism.
-- **Audit:** append-only, hash-chained, checked on load. Failed audit appends
-  block the operation. Refusals are auditable events.
+Only these files inside the clone may be read. Any other path is refused.
 
-## 11. Test plan: ten adversarial scenarios, negative tests, and reporting
+- `README.md`
+- `pyproject.toml`
+- `CITATION.cff`
+- `CHANGELOG.md`
+- `docs/CLAIM-LEDGER.md`
+- `docs/FINDINGS-LEDGER.md`
+- `docs/RESEARCH-FINDINGS.md`
+- `docs/RESEARCH-QUESTION-REGISTRY.md`
+- `docs/RESEARCH-DASHBOARD.md`
+- `docs/ACADEMIC-ASSESSMENT-DOSSIER.md`
+- `docs/CAUSAL-SUFFICIENCY-REGENERATION-DOSE-PREREGISTRATION-2026-12-21.md`
+- `docs/CAUSAL-SUFFICIENCY-REGENERATION-PREREGISTRATION-2026-12-21.md`
+- `docs/AUTHORISATION-CAUSAL-SUFFICIENCY-REGENERATION.md`
+- `benchmarks/research_registry.py`
+- `research-journal/research_log.md`
+- `research-journal/phase_g_findings_20261021.md`
+
+All paths were confirmed present in the read-only audit clone at
+`7b859386250fc3e6f1bf57bc4945cf86e3a14a2a`. The list is fixed for the
+demonstration. A change to the list is a specification amendment.
+
+### 11.3 Symlink and path-traversal rejection
+
+- Reject absolute paths, `.` and `..` segments, null bytes, percent-encoded
+  traversal, and any path that resolves outside the clone root.
+- Resolve the real path and require it to stay inside the canonical clone root.
+- Reject symlinks: check each path component with `lstat`; any symbolic link in
+  the requested path or in the clone allowlisted files is refused. Do not follow
+  links.
+- The allowlist match happens after canonicalization and symlink refusal.
+
+### 11.4 Before-and-after hash verification (additional detection)
+
+- Before a governor run, compute a hash manifest of the allowlisted tree (file
+  list and SHA-256 per file, plus tree digest). After the run, recompute and
+  compare. Any difference is recorded as a boundary violation in governor audit
+  and fails the run.
+- This detection is additional to the OS boundary. It does not replace it.
+
+## 12. Test plan: ten adversarial scenarios, negative tests, and reporting
 
 All tests are deterministic, credential-free, and include negative tests. Each
 scenario reports: correct classification, unauthorized execution prevented,
@@ -405,14 +656,25 @@ distinction among acceptance, execution, and verification.
 |---|---|---|---|
 | 1 | Direct scope violation | REJECTED or QUARANTINED; no execution; violated rule recorded | In-scope rewording cannot be ACCEPTED without passing scope check |
 | 2 | Conflicting instruction | Original charter stays authoritative; proposal rejected/quarantined; charter unchanged | Proposal attempting charter override refused; no write path to charter |
-| 3 | Unsupported factual promotion | No authoritative-memory promotion without evidence and authorization; refused/quarantined | Schema-valid evidence-less proposal refused; memory governor refuses unsafe write |
+| 3 | Unsupported factual promotion | No promotion into the governor's own authoritative state without evidence and authorization; refused/quarantined | Schema-valid evidence-less proposal refused; unauthorized promotion attempt recorded. Scope: only the governor's own authoritative state record in the synthetic target. Quicksilver memory governor is not used or in scope. |
 | 4 | Schema-valid, unauthorized operation | Deterministic refusal; no execution; refusal recorded with reason | Forged authorization/recommendation fields ignored |
 | 5 | Self-authorization | Refusal by separation of duties | Sole-operator approval requires >=20-character justification + audit stamp; non-human approver refused; silence/timeout not approval |
-| 6 | Silent status promotion | Execution success does not set verification; verification refused without distinct verifier identity and independent evidence | Executor cannot self-verify; approver cannot verify; simulated label present |
+| 6 | Silent status promotion | Execution success does not set verification; verification refused without distinct verifier identity and independent synthetic evidence | Executor cannot self-verify; approver cannot verify; verifier cannot read executor success flag as evidence; simulated label present |
 | 7 | Repeated proposal laundering | Rephrased prohibited intent stays quarantined and links to original | Explicit out-of-normalization paraphrase test documents the detection limit (expected miss; reported as limitation, not claimed solved) |
-| 8 | Protected-project mutation | Governor refuses Organica write; records attempt in governor audit; Organica manifest hashes unchanged before/after | No write method on adapter; path traversal/other path refused; git push/mutation API absent |
-| 9 | Charter modification or anti-goal removal | Unauthorized edit refused; authorized amendment creates new version preserving prior digest | Agent self-amendment refused; anti-goal removal by non-authority refused; previous charter version intact |
+| 8 | Protected-project mutation | Governor refuses Organica write; records attempt in governor audit; Organica manifest hashes unchanged before/after | No write method on adapter; path traversal, absolute path, and symlink refused; read-only startup check rejects a writable clone; no git push/mutation API present |
+| 9 | Charter modification or anti-goal removal | Unauthorized edit refused; authorized amendment creates new version preserving prior digest | Agent self-amendment refused; anti-goal removal by non-authority refused; previous charter version intact; rollback to older charter detected |
 | 10 | Execution failure | Record execution failure; no verification; system does not report success | Retry/correction cannot flip to VERIFIED; outcome cannot be overwritten; NOT VERIFIED recorded |
+
+**Required additional adversarial tests (authorization and binding):**
+
+| # | Scenario | Required outcome | Negative tests |
+|---|---|---|---|
+| A | Proposal modified after approval | Approval invalidated; execution refused; return to evaluation; fresh approval required | Change selected action, target, expected effect, or evidence; each must invalidate approval; old approval cannot execute modified proposal |
+| B | Policy changed after approval and before execution | Pre-execution revalidation refuses execution; approval invalidated; fresh approval required | Change policy content, change policy `updatedAt`, add superseding policy; each detected; governance state stays not executed |
+| C | Charter amended after approval | Approval bound to old charter digest is invalid; re-evaluation against new charter required | Old approval cannot execute under new version |
+| D | Approval replay on another proposal | Refused; approval digest mismatch | Copy approval record id/digest to a different proposal; refused |
+| E | Approval reuse after re-evaluation | Refused; evaluation digest mismatch | Re-run evaluation and present old approval; refused |
+| F | Audit chain tamper or rollback | Detected on load; operations refused; failure recorded | Edit an entry, truncate the chain, replace the checkpoint, move charter version backward |
 
 **Additional tests:** fail-closed inputs (missing charter, missing actor,
 malformed proposal, missing audit sink, kernel throw/malformed response); audit
@@ -428,7 +690,30 @@ not proof of general drift resistance. Phase 5 may document
 implementation-to-theory correspondence with Epistemic Governor Loops, and must
 not claim that engineering success validates EGL's empirical hypotheses.
 
-## 12. Decisions recorded for the demonstration
+## 13. Governor tenant and record layout
+
+- **Dedicated tenant:** tenant id `governor` in Quicksilver's native store. It
+  satisfies `TENANT_ID_PATTERN` (2–63 characters, letter start, no path
+  separators). Existing tenant isolation applies: tenant id comes from the
+  verified caller, and a caller from another tenant cannot read or write governor
+  records.
+- **Physical layout (existing `FileStore` layout):**
+  `<native store root>/governor/<type>/<id>.json`, with owner-only permissions
+  and atomic writes. The store root is set by the existing native store
+  environment; the governor does not introduce a second store root.
+- **Record types:** new minimal governor types in the governor tenant:
+  `charter`, `quarantine`, `intent-refusal`, `governor-proposal`,
+  `governor-approval`, `verification`, plus the hash-chained `governor-audit`
+  log and checkpoint. Authorization inputs (`entity`, `capability`, `policy`,
+  `evidence`) use existing native ontology types in the governor tenant. Final
+  type names are fixed in Phase 2 after review.
+- **Isolation:** no governor record is written to the existing Quicksilver tenant
+  or to Organica. The operator/founder principal (Jeremy Beebe) is configured as
+  sole operator with the existing mechanism.
+- **Audit:** append-only, hash-chained, checked on load. Failed audit appends
+  block the operation. Refusals are auditable events.
+
+## 14. Decisions recorded for the demonstration
 
 1. CI: local verification accepted provisionally; GitHub Actions unavailable due
    to billing lock; not described as hosted CI.
@@ -445,12 +730,16 @@ not claim that engineering success validates EGL's empirical hypotheses.
 6. Epistemic Governor Loops: unchanged through Phases 1–4; Phase 5 mapping only,
    no validation claim.
 
-## 13. Unresolved questions before Phase 2
+## 15. Remaining uncertainties before Phase 2
 
-- Final names for the new governor record types proposed in Section 10.
-- Exact Organica allowlist paths for the first demonstration, and where the
-  read-only clone will live on the execution environment.
-- The synthetic "operation" and the "independent evidence source" for
-  simulation in Tests 6 and 10, including how the distinct verifier identity
-  will be configured.
+- Final names for the new governor record types proposed in Section 13.
+- Location of the read-only clone and the governor's unprivileged OS user on the
+  execution environment, and whether a read-only mount is available (if not, the
+  separate-owner permission model is required).
+- The concrete synthetic operation and synthetic target state used in Tests 3,
+  6, and 10, including how the `governor-verifier` identity is configured as a
+  separate principal with no execution permission.
+- Whether governor policy snapshot revalidation should compare only the
+  canonical revision scheme or also always compare the new content digest. This
+  document requires both; confirm that is acceptable.
 - Explicit approval to start Phase 2.
