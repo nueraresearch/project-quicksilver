@@ -202,7 +202,12 @@ test('NW6: startup probe fails closed when the configured path is not a filesyst
     const file = join(dir, 'not-a-directory')
     await writeFile(file, 'x', 'utf8')
     assert.throws(() => probeDurableFilesystemSync(file), refusesCode('store-failure'))
-    assert.throws(() => new FileStore(file), refusesCode('store-failure'))
+    const unopenable = new FileStore(file)
+    assert.throws(() => unopenable.assertReady(), refusesCode('store-failure'))
+    await assert.rejects(
+      new TenantRepository(unopenable).list(OTHER_SCOPE, 'policy'),
+      refusesCode('store-failure'),
+    )
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

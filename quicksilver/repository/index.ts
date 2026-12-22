@@ -464,12 +464,29 @@ export function probeDurableFilesystemSync(root: string): void {
 export class FileStore implements RepositoryStore {
   private readonly root: string
   private faultInjector: DurableWriteFaultInjector | undefined
+  private probeFailure: QuicksilverRefusal | undefined
 
   constructor(root: string, options: FileStoreOptions = {}) {
     if (typeof root !== 'string' || root.trim() === '') refuse('invalid-input', 'A storage directory is required for the file store.')
     this.root = root
-    if (options.skipProbe !== true) probeDurableFilesystemSync(root)
+    if (options.skipProbe !== true) {
+      try {
+        probeDurableFilesystemSync(root)
+      } catch (error) {
+        // Keep the refusal for every operation instead of throwing from a
+        // constructor that callers may run inside a larger promise chain.
+        this.probeFailure =
+          error instanceof QuicksilverRefusal
+            ? error
+            : new QuicksilverRefusal('store-failure', `Durable storage startup probe failed on ${root}: ${errorMessage(error)}.`)
+      }
+    }
     this.faultInjector = options.faults
+  }
+
+  /** Refuse when the startup probe failed. */
+  assertReady(): void {
+    if (this.probeFailure !== undefined) throw this.probeFailure
   }
 
   /** Install or clear a test fault injector after the startup probe. */
@@ -492,6 +509,7 @@ export class FileStore implements RepositoryStore {
   }
 
   async read(scope: TenantScope, type: OntologyType, id: string): Promise<OntologyRecord | undefined> {
+    this.assertReady()
     const file = this.file(scope, type, id)
     try {
       return parseStoredRecord(await readFile(file, 'utf8'), scope, type, id)
@@ -503,6 +521,7 @@ export class FileStore implements RepositoryStore {
   }
 
   async readAll(scope: TenantScope, type: OntologyType): Promise<OntologyRecord[]> {
+    this.assertReady()
     const directory = this.directory(scope, type)
     let names: string[]
     try {
@@ -526,6 +545,7 @@ export class FileStore implements RepositoryStore {
   }
 
   async remove(scope: TenantScope, type: OntologyType, id: string): Promise<boolean> {
+    this.assertReady()
     const file = this.file(scope, type, id)
     try {
       await unlink(file)
@@ -537,6 +557,7 @@ export class FileStore implements RepositoryStore {
   }
 
   async tenantOf(type: OntologyType, id: string): Promise<string | null> {
+    this.assertReady()
     let names: string[]
     try {
       names = await readdir(this.root)
@@ -583,6 +604,7 @@ export class FileStore implements RepositoryStore {
   }
 
   async write(scope: TenantScope, record: OntologyRecord): Promise<void> {
+    this.assertReady()
     const directory = this.directory(scope, record.type)
     const file = this.file(scope, record.type, record.id)
     const temporary = `${file}.${randomUUID()}.tmp`

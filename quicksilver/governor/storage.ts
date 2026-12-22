@@ -37,6 +37,7 @@ import {
   FileStore,
   TenantRepository,
   fieldsDigestOf,
+  probeDurableFilesystemSync,
   type DurableWriteFaultInjector,
 } from '../repository/index.ts'
 import { errorMessage, isPlainObject, QuicksilverRefusal, refuse, type RefusalCode } from '../utils/refusal.ts'
@@ -727,7 +728,11 @@ export class GovernorStorage {
       const clock = options.clock ?? (() => new Date())
       // The native startup probe runs after the single-host lock is held and
       // before recovery or serving. Failure refuses with no fallback.
-      const store = new FileStore(recordsDir, options.faults === undefined ? {} : { faults: options.faults })
+      probeDurableFilesystemSync(recordsDir)
+      const store = new FileStore(recordsDir, {
+        skipProbe: true,
+        ...(options.faults === undefined ? {} : { faults: options.faults }),
+      })
       const repository = new TenantRepository(store, { now: clock, requireGovernorWriteToken: true })
       const audit = new GovernorAuditLog(auditPath, clock)
       const recoveryLog = new GovernorRecoveryLog(
