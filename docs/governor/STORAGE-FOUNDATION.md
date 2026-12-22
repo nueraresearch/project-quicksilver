@@ -68,12 +68,13 @@ design requires an interface.
   no token.
 - Revisions: optional `expectedRev` conditional writes refuse a stale revision
   with `conflict`. Every native write increments `recordRev`.
-- Single-host locking and serialization: a kernel `flock` (`LOCK_EX|LOCK_NB`
-  via the helper described under Deviations) covers the whole governor state
-  directory before startup probe, recovery, and serving. Lock files are never
-  unlinked or replaced. Unsupported platforms and filesystems fail closed with
-  no PID or socket fallback. An in-process FIFO `serialize` point orders all
-  storage operations.
+- Single-host locking and serialization: a kernel `flock` (`LOCK_EX|LOCK_NB`)
+  on the governor state directory lock file covers the whole directory before
+  startup probe, recovery, and serving. The lock is attached to a descriptor
+  owned by the Governor host process itself (see "Process lock correction"
+  below). Lock files are never unlinked or replaced. Unsupported platforms and
+  filesystems fail closed with no PID or socket fallback. An in-process FIFO
+  `serialize` point orders all storage operations.
 - Durable protocol and recovery: the attempt event, per-record tokenized
   writes, `operation-writes-applied` receipt, business commit event, and ledger
   completion are stored in a hash-chained recovery log plus the business audit
@@ -99,10 +100,13 @@ design requires an interface.
 ## Deviations and scope notes
 
 1. **Kernel lock helper:** Node in this repository has no native `flock`
-   binding. The storage layer uses the util-linux `flock` helper process
-   (`flock -n -x -E 42 <lockfile> /bin/cat`) held for the parent process
-   lifetime through a pipe. Unsupported platforms or a missing helper fail
-   closed. This is a helper deviation from a direct in-process native binding.
+   binding. The storage layer opens the lock file in the Governor host process,
+   keeps that descriptor open, and passes it to the util-linux `flock` helper as
+   child fd 3 (`flock -n -x -E 42 3`). The helper applies the lock to the
+   parent's open file description and exits immediately. Lock readiness is the
+   helper exit status, not a timer. The lock does not depend on the helper
+   staying alive. Unsupported platforms or a missing helper fail closed. This is
+   a helper deviation from a direct in-process native binding.
 2. **No lifecycle integration in this stage:** the storage primitives and the
    governed repository path are implemented and tested. The existing Gate 1
    lifecycle still uses the plain repository path, because this stage is
@@ -119,12 +123,69 @@ design requires an interface.
    the test filesystem only. Actual filesystem/hardware power-loss durability
    remains an assumption.
 
+## Process lock correction (owner-authorized narrow correction)
+
+Feasibility was checked on Node v24.22.1 and util-linux flock 2.39.3. Node has
+no native `flock` binding (`fs.flockSync` is undefined). Passing an open file
+descriptor from the parent to a child process keeps the same open file
+description, and `flock <fd>` applies the lock to that shared description. A
+non-blocking probe from another process sees the lock as busy after the helper
+exits, and sees it free after the parent closes the descriptor or the parent
+process is killed. This is the chosen mechanism.
+
+- **Ownership:** the Governor host process opens `governor.lock` and keeps the
+  descriptor open. The helper only applies `flock` to that descriptor and
+  exits. The kernel releases the lock when the parent closes its last
+  descriptor to the open file description or the parent process exits or
+  crashes. Helper death after acquisition cannot release the lock.
+- **Readiness:** `spawnSync` waits for the short-lived helper. Exit status `0`
+  means the lock was acquired; `42` means conflict; any signal or other status
+  fails closed and closes the parent descriptor. No timer is used.
+- **Per-operation ownership check:** `GovernorStorage.ensureReady()` runs
+  before every protected public operation (reads and writes). It calls
+  `lock.isHeld()`, which checks that the parent descriptor is still open and
+  still refers to the same device and inode as the lock file. A failed check
+  sets permanent fail-closed state with reason `governor process lock ownership
+  was lost` and refuses the operation. Loss is never retried or recovered from
+  in-process.
+- **Loss-to-shutdown transition:** normal `close()` marks storage closed before
+  releasing the descriptor. The only lock release path marks the lock not held
+  and closes the parent descriptor only if it still refers to the lock file.
+  After ownership is lost, the original storage object refuses all operations
+  while another process can acquire the lock; it cannot keep writing.
+
+### Advisory-lock boundary
+
+The kernel `flock` is advisory. It protects only processes that use this lock
+protocol on the same lock file path:
+
+- Protected: Governor host processes that use `openGovernorStorage` (or
+  `acquireGovernorProcessLock`) on the same `stateDir`, and therefore the same
+  `governor.lock` and state files. In this repository the only supported
+  Governor host entry point is this module. `GovernorStorage` public methods
+  check ownership before every read and write.
+- Not protected: any process or tool that writes `records/`,
+  `governor-audit.jsonl`, `recovery-log.jsonl`, or their checkpoints directly
+  without taking the same `flock`. This includes manual edits, scripts, backup
+  restore, and unsupported direct-write paths. Advisory locking does not
+  prevent those writers and must not be described as if it does.
+- Not yet protected: the existing Gate 1 lifecycle (`quicksilver/governor/lifecycle.ts`
+  and `charter.ts`) still uses the plain repository path. This correction does
+  not wire the storage foundation into Gate 1. Gate 1 writes are not protected
+  by this lock and must not be represented as protected.
+- Direct access to exposed fields `GovernorStorage.repository`, `.audit`, and
+  `.recoveryLog` bypasses the `GovernorStorage` operation wrapper. Supported
+  callers must use the `GovernorStorage` methods; direct field access is an
+  internal/test path, not a protected host operation.
+
 ## Test coverage in this stage
 
 Executed tests are in `quicksilver/governor/storage.test.ts` and the existing
 repository regression tests. The storage test names carry the design IDs that
 were exercised: NS1, NW1-NW7, AT1-AT5, DI1-DI5, RC1-RC7, RO1-RO8, CW1-CW3,
-LK1-LK3.
+LK1-LK7. The lock correction adds LK4 (per-operation ownership check and lock
+loss), LK5 (helper death after acquisition and live helper exit), LK6 (second
+process conflict and normal-close release), and LK7 (crash release).
 
 Proposed design tests not executed in this stage: the remaining NS2-NS16,
 DI6-DI12, CW4-CW13, NW8-NW10, RC8-RC12, RO9-RO13, AT6-AT8, LK4-LK8, and

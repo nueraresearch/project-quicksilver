@@ -17,12 +17,13 @@
  * power-loss durability.
  */
 
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   closeSync,
   existsSync,
   fsyncSync,
+  fstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -52,13 +53,15 @@ export const GOVERNOR_STATE_SCOPE: TenantScope = {
 }
 
 // ---------------------------------------------------------------------------
-// Process lock (flock helper)
+// Process lock (parent-owned descriptor, flock applied by a helper)
 // ---------------------------------------------------------------------------
 
 export interface GovernorProcessLock {
   readonly path: string
+  /** PID of the short-lived util-linux `flock` helper that applied the lock. */
   readonly helperPid: number | undefined
   release(): Promise<void>
+  /** True only while the parent still owns the open descriptor carrying the lock. */
   isHeld(): boolean
 }
 
@@ -74,10 +77,15 @@ function fsyncDirectorySync(path: string): void {
 
 /**
  * Acquire a non-blocking exclusive kernel `flock` over the governor state
- * directory. Node in this repository has no native `flock` binding, so this
- * uses the small util-linux `flock` helper process. The lock file is created
- * once and never unlinked or replaced. Unsupported platforms fail closed;
- * there is no PID/socket fallback.
+ * directory. Node has no native `flock` binding, so the parent opens the lock
+ * file and keeps that descriptor open. The short-lived util-linux `flock`
+ * helper receives the descriptor as child fd 3 and locks that inherited open
+ * file description (`flock -n -x -E 42 3`), then exits. The lock therefore
+ * belongs to the parent's descriptor, not to the helper process: helper exit
+ * or death cannot release it. Ownership ends only when the parent closes the
+ * descriptor (normal release) or the parent process exits or crashes. The
+ * lock file is created once and never unlinked or replaced. Unsupported
+ * platforms fail closed; there is no PID/socket fallback.
  */
 export async function acquireGovernorProcessLock(lockPath: string): Promise<GovernorProcessLock> {
   if (typeof lockPath !== 'string' || lockPath.trim() === '') refuse('invalid-input', 'A governor lock path is required.')
@@ -89,84 +97,101 @@ export async function acquireGovernorProcessLock(lockPath: string): Promise<Gove
     refuse('store-failure', 'The kernel flock helper is unavailable; governor storage fails closed with no fallback.')
   }
   mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 })
-  // Create, but never unlink or replace, the lock file.
-  const fd = openSync(lockPath, 'a', 0o600)
-  closeSync(fd)
-
-  const child = spawn('flock', ['-n', '-x', '-E', '42', lockPath, '/bin/cat'], {
-    stdio: ['pipe', 'ignore', 'ignore'],
-  })
-  // Do not keep the caller alive if it abandons the storage object; closing
-  // the parent or its stdin releases the helper and the lock.
-  child.unref()
-  ;(child.stdin as unknown as { unref?: () => void }).unref?.()
-  let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined
-  child.once('exit', (code, signal) => {
-    exited = { code, signal }
-  })
-
-  await new Promise<void>((resolveReady, rejectReady) => {
-    let settled = false
-    const done = (error?: QuicksilverRefusal): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      child.off('error', onError)
-      if (error) rejectReady(error)
-      else resolveReady()
-    }
-    const onError = (error: Error): void => {
-      done(new QuicksilverRefusal('store-failure', `The governor lock helper could not start: ${error.message}`))
-    }
-    const timer = setTimeout(() => {
-      if (exited !== undefined) {
-        if (exited.code === 42) {
-          done(new QuicksilverRefusal('conflict', `The governor state directory is already locked by another process: ${lockPath}`))
-        } else {
-          done(new QuicksilverRefusal('store-failure', `The governor lock helper exited with status ${String(exited.code)}.`))
-        }
-      } else {
-        done()
-      }
-    }, 40)
-    child.once('error', onError)
-  }).catch((error: unknown) => {
+  // Create, but never unlink or replace, the lock file. Keep this descriptor
+  // open for the whole lock lifetime: the flock is attached to its open file
+  // description, which the parent owns.
+  const lockFd = openSync(lockPath, 'a', 0o600)
+  let lockDev: number
+  let lockIno: number
+  try {
+    const descriptor = fstatSync(lockFd)
+    lockDev = descriptor.dev
+    lockIno = descriptor.ino
+  } catch (error) {
     try {
-      child.kill('SIGTERM')
+      closeSync(lockFd)
     } catch {
-      // Ignore cleanup errors on the failure path.
+      // The lock was never acquired.
     }
-    throw error
+    refuse('store-failure', `The governor lock file descriptor could not be checked: ${errorMessage(error)}`)
+  }
+  // Pass the open descriptor as child fd 3. `flock 3` applies LOCK_EX|LOCK_NB to
+  // the same open file description the parent holds and exits. Readiness is
+  // the helper's exit status, never a timer. Do not treat a helper crash after
+  // it applied the lock as failure to own it: on failure we close the parent
+  // descriptor, which releases any lock held on that description.
+  const helper = spawnSync('flock', ['-n', '-x', '-E', '42', '3'], {
+    stdio: ['ignore', 'ignore', 'ignore', lockFd],
   })
+  if (helper.error !== undefined) {
+    try {
+      closeSync(lockFd)
+    } catch {
+      // Best effort on the failure path.
+    }
+    refuse('store-failure', `The governor lock helper could not start: ${helper.error.message}`)
+  }
+  if (helper.signal !== null) {
+    try {
+      closeSync(lockFd)
+    } catch {
+      // Best effort on the failure path.
+    }
+    refuse('store-failure', `The governor lock helper was terminated by signal ${helper.signal} before ownership was confirmed.`)
+  }
+  if (helper.status === 42) {
+    try {
+      closeSync(lockFd)
+    } catch {
+      // Best effort on the failure path.
+    }
+    refuse('conflict', `The governor state directory is already locked by another process: ${lockPath}`)
+  }
+  if (helper.status !== 0) {
+    try {
+      closeSync(lockFd)
+    } catch {
+      // Best effort on the failure path.
+    }
+    refuse('store-failure', `The governor lock helper exited with status ${String(helper.status)}.`)
+  }
 
   let held = true
+  const ownsDescriptor = (): boolean => {
+    if (!held) return false
+    try {
+      const descriptor = fstatSync(lockFd)
+      return descriptor.dev === lockDev && descriptor.ino === lockIno
+    } catch {
+      return false
+    }
+  }
   return {
     path: lockPath,
-    helperPid: child.pid,
-    isHeld: () => held && exited === undefined,
+    helperPid: helper.pid,
+    isHeld: ownsDescriptor,
     async release(): Promise<void> {
       if (!held) return
+      // Close the descriptor only if it still refers to the locked file. A
+      // descriptor closed or lost outside this lock object may have been
+      // reused by the runtime; never close an unrelated descriptor.
+      let ownsLockFile = false
+      try {
+        const descriptor = fstatSync(lockFd)
+        ownsLockFile = descriptor.dev === lockDev && descriptor.ino === lockIno
+      } catch {
+        ownsLockFile = false
+      }
+      // Mark not held before closing. Closing the parent's last descriptor to
+      // this open file description releases the kernel lock.
       held = false
-      await new Promise<void>((resolveRelease) => {
-        if (exited !== undefined) return resolveRelease()
-        const timer = setTimeout(() => {
-          try {
-            child.kill('SIGTERM')
-          } catch {
-            // The helper may already have exited.
-          }
-          resolveRelease()
-        }, 200)
-        child.once('exit', () => {
-          clearTimeout(timer)
-          resolveRelease()
-        })
+      if (ownsLockFile) {
         try {
-          child.stdin.end()
+          closeSync(lockFd)
         } catch {
-          // If stdin is already closed, the helper will exit on its own.
+          // The descriptor was already lost; the lock is not held.
         }
-      })
+      }
     },
   }
 }
@@ -769,7 +794,17 @@ export class GovernorStorage {
     )
   }
 
+  /**
+   * Confirm lock ownership before every protected storage operation. The lock
+   * belongs to the parent's open descriptor; `isHeld()` checks that the
+   * descriptor is still open and still refers to the locked file. Loss of
+   * ownership is permanent fail-closed, never a retry or fallback.
+   */
   ensureReady(): void {
+    if (!this.closed && !this.failClosed && !this.lock.isHeld()) {
+      this.failClosed = true
+      this.failClosedReason = 'governor process lock ownership was lost'
+    }
     const error = this.failClosedError()
     if (error !== undefined) throw error
   }
@@ -922,12 +957,18 @@ export class GovernorStorage {
   }
 
   async readRecordForRecovery(type: NewOntologyRecord['type'], id: string): Promise<OntologyRecord | undefined> {
-    return this.repository.readForRecovery(this.scope, type, id)
+    return this.serialize(() => {
+      this.ensureReady()
+      return this.repository.readForRecovery(this.scope, type, id)
+    })
   }
 
   /** Internal-recovery read that always reads the actual recovered durable file. */
   async readRecovered(type: NewOntologyRecord['type'], id: string): Promise<OntologyRecord | undefined> {
-    return this.serialize(() => this.repository.readForRecovery(this.scope, type, id))
+    return this.serialize(() => {
+      this.ensureReady()
+      return this.repository.readForRecovery(this.scope, type, id)
+    })
   }
 
   // -------------------------------------------------------------------------

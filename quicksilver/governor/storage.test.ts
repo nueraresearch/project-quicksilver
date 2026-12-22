@@ -7,9 +7,12 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { closeSync, existsSync, openSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import {
   DurableWriteError,
@@ -1111,6 +1114,213 @@ test('LK3: a direct process lock refuses a second holder and releases cleanly', 
     const next = await acquireGovernorProcessLock(lockPath)
     await next.release()
   } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+function probeFlock(lockPath: string): number | null {
+  const result = spawnSync('flock', ['-n', '-x', '-E', '42', lockPath, '/bin/true'], { encoding: 'utf8' })
+  return result.status
+}
+
+const STORAGE_MODULE_URL = pathToFileURL(resolve(process.cwd(), 'quicksilver/governor/storage.ts')).href
+
+function startStorageChild(stateDir: string): { child: ChildProcess; ready: Promise<void> } {
+  const code = [
+    `import { openGovernorStorage } from ${JSON.stringify(STORAGE_MODULE_URL)};`,
+    'const storage = await openGovernorStorage({ stateDir: process.env.GOVERNOR_TEST_STATE_DIR });',
+    `process.stdout.write('READY\\n');`,
+    `process.stdin.setEncoding('utf8');`,
+    `process.stdin.on('data', async (chunk) => {`,
+    `  if (chunk.includes('close')) {`,
+    '    await storage.close();',
+    `    process.stdout.write('CLOSED\\n');`,
+    '    process.exit(0);',
+    '  }',
+    '});',
+  ].join('\n')
+  const child = spawn(
+    process.execPath,
+    ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', code],
+    {
+      env: { ...process.env, GOVERNOR_TEST_STATE_DIR: stateDir },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    },
+  )
+  let stderr = ''
+  child.stderr?.on('data', (chunk: Buffer) => {
+    stderr += chunk.toString('utf8')
+  })
+  const ready = new Promise<void>((resolveReady, rejectReady) => {
+    let stdout = ''
+    const timer = setTimeout(() => {
+      rejectReady(new Error(`storage child did not become ready: ${stderr}`))
+    }, 15000)
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+      if (stdout.includes('READY')) {
+        clearTimeout(timer)
+        resolveReady()
+      }
+    })
+    child.once('exit', (exitCode, signal) => {
+      clearTimeout(timer)
+      if (!stdout.includes('READY')) {
+        rejectReady(new Error(`storage child exited early (code=${String(exitCode)}, signal=${String(signal)}): ${stderr}`))
+      }
+    })
+  })
+  return { child, ready }
+}
+
+function waitForExit(child: ChildProcess): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({ code: child.exitCode, signal: child.signalCode })
+  }
+  return new Promise((resolveExit) => {
+    child.once('exit', (code, signal) => resolveExit({ code, signal }))
+  })
+}
+
+function findOpenFdForPath(target: string): number {
+  const resolvedTarget = realpathSync(target)
+  const matches = readdirSync('/proc/self/fd').filter((name) => {
+    try {
+      return readlinkSync(`/proc/self/fd/${name}`) === resolvedTarget
+    } catch {
+      return false
+    }
+  })
+  assert.equal(matches.length, 1, `expected exactly one open descriptor for ${resolvedTarget}`)
+  return Number(matches[0])
+}
+
+test('LK4: ownership is confirmed before each protected operation; lock loss makes storage fail closed', { skip: process.platform !== 'linux' }, async () => {
+  const dir = await tempDir('governor-lk4-')
+  const storage = await openGovernorStorage({ stateDir: dir, clock })
+  try {
+    await storage.performOperation({
+      attemptId: 'attempt-before-loss',
+      actor: 'tester',
+      writes: [{ type: 'governor-proposal', id: 'proposal-before-loss', fields: { value: 'ok' } }],
+      businessEvent: { event: 'proposal-submitted' },
+    })
+    const lockFd = findOpenFdForPath(storage.lockPath)
+    // Failure injection: close the parent-owned lock descriptor behind the
+    // storage object. This releases the kernel lock, like an unexpected loss.
+    closeSync(lockFd)
+    assert.equal(probeFlock(storage.lockPath), 0, 'the kernel lock is released when the parent descriptor closes')
+    await assert.rejects(
+      storage.get('governor-proposal', 'proposal-before-loss'),
+      (error: unknown) =>
+        error instanceof QuicksilverRefusal &&
+        error.code === 'store-failure' &&
+        error.message.includes('lock ownership was lost'),
+    )
+    assert.equal(storage.isFailClosed(), true)
+    await assert.rejects(
+      storage.performOperation({
+        attemptId: 'attempt-after-loss',
+        actor: 'tester',
+        writes: [{ type: 'governor-proposal', id: 'proposal-after-loss', fields: { value: 'must-not-write' } }],
+        businessEvent: { event: 'proposal-submitted' },
+      }),
+      refusesCode('store-failure'),
+    )
+    assert.equal(
+      existsSync(join(dir, 'records', 'governor', 'governor-proposal', 'proposal-after-loss.json')),
+      false,
+      'no record is written after lock loss',
+    )
+    await assert.rejects(storage.list('governor-proposal'), refusesCode('store-failure'))
+    await assert.rejects(storage.readRecordForRecovery('governor-proposal', 'proposal-before-loss'), refusesCode('store-failure'))
+  } finally {
+    await storage.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('LK5: helper death after acquisition cannot release the parent-owned kernel lock', async () => {
+  const dir = await tempDir('governor-lk5-')
+  const lockPath = join(dir, 'helper-death.lock')
+  const fd = openSync(lockPath, 'a', 0o600)
+  try {
+    // Failure injection: a helper locks the inherited parent descriptor and
+    // is then killed with SIGKILL before it can exit normally.
+    const killed = spawnSync('/bin/sh', ['-c', 'flock -n -x -E 42 3 || exit 42; kill -KILL $$'], {
+      stdio: ['ignore', 'ignore', 'ignore', fd],
+    })
+    assert.equal(killed.signal, 'SIGKILL', 'the helper was terminated after applying the lock')
+    assert.equal(probeFlock(lockPath), 42, 'the lock remains held after helper death because the parent descriptor owns it')
+  } finally {
+    closeSync(fd)
+  }
+  assert.equal(probeFlock(lockPath), 0, 'closing the parent descriptor releases the lock')
+
+  const lock = await acquireGovernorProcessLock(join(dir, 'product.lock'))
+  try {
+    assert.ok(lock.helperPid !== undefined)
+    assert.throws(
+      () => process.kill(lock.helperPid!, 0),
+      (error: unknown) => (error as NodeJS.ErrnoException).code === 'ESRCH',
+      'the flock helper has already exited while the parent still owns the lock',
+    )
+    assert.equal(lock.isHeld(), true)
+    assert.equal(probeFlock(lock.path), 42, 'a second process cannot acquire the lock after the helper exits')
+  } finally {
+    await lock.release()
+  }
+  assert.equal(probeFlock(lock.path), 0)
+  await rm(dir, { recursive: true, force: true })
+})
+
+test('LK6: a second process cannot enter the protected storage operation while the owner is active, and normal close releases the lock', async () => {
+  const dir = await tempDir('governor-lk6-')
+  const lockPath = join(dir, 'governor.lock')
+  const owner = startStorageChild(dir)
+  try {
+    await owner.ready
+    assert.equal(probeFlock(lockPath), 42)
+    await assert.rejects(openGovernorStorage({ stateDir: dir, clock }), refusesCode('conflict'))
+    owner.child.stdin?.write('close')
+    const exit = await waitForExit(owner.child)
+    assert.equal(exit.code, 0, 'the owner closed normally')
+    const reopened = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      await reopened.performOperation({
+        attemptId: 'attempt-after-normal-close',
+        actor: 'tester',
+        writes: [{ type: 'governor-proposal', id: 'proposal-after-close', fields: { value: 'ok' } }],
+        businessEvent: { event: 'proposal-submitted' },
+      })
+    } finally {
+      await reopened.close()
+    }
+  } finally {
+    if (owner.child.exitCode === null && owner.child.signalCode === null) owner.child.kill('SIGKILL')
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('LK7: a crashed owner process releases the lock so no second owner can overlap with a live one', async () => {
+  const dir = await tempDir('governor-lk7-')
+  const lockPath = join(dir, 'governor.lock')
+  const owner = startStorageChild(dir)
+  try {
+    await owner.ready
+    assert.equal(probeFlock(lockPath), 42)
+    owner.child.kill('SIGKILL')
+    const exit = await waitForExit(owner.child)
+    assert.equal(exit.signal, 'SIGKILL')
+    assert.equal(probeFlock(lockPath), 0, 'the kernel releases the parent descriptor lock on process crash')
+    const next = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      await next.get('governor-proposal', 'any')
+    } finally {
+      await next.close()
+    }
+  } finally {
+    if (owner.child.exitCode === null && owner.child.signalCode === null) owner.child.kill('SIGKILL')
     await rm(dir, { recursive: true, force: true })
   }
 })
