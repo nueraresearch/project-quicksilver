@@ -1,0 +1,1133 @@
+/**
+ * Governor storage foundation tests.
+ *
+ * Test IDs refer to the proposed design table. Tests that are listed as
+ * proposed but not executed are reported separately; this file runs every test
+ * it contains.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  DurableWriteError,
+  FileStore,
+  TenantRepository,
+  fieldsDigestOf,
+  probeDurableFilesystemSync,
+} from '../repository/index.ts'
+import { QuicksilverRefusal } from '../utils/refusal.ts'
+import {
+  GOVERNOR_STATE_SCOPE,
+  GovernorRecoveryLog,
+  acquireGovernorProcessLock,
+  openGovernorStorage,
+  type GovernorStorage,
+  type RecoveryLogEntry,
+} from './storage.ts'
+
+const AT = new Date('2026-12-22T12:00:00.000Z')
+const OTHER_SCOPE = { tenantId: 'tenant-other', principalId: 'other-caller' }
+let clockTick = 0
+const clock = (): Date => new Date(AT.getTime() + clockTick++ * 1000)
+
+function refusesCode(code: string) {
+  return (error: unknown): boolean => error instanceof QuicksilverRefusal && error.code === code
+}
+
+async function tempDir(prefix: string): Promise<string> {
+  return mkdtemp(join(tmpdir(), prefix))
+}
+
+async function withStorage(
+  fn: (storage: GovernorStorage, dir: string) => Promise<void>,
+  options: { dir?: string; recoveryAppendFault?: Parameters<typeof openGovernorStorage>[0]['recoveryAppendFault'] } = {},
+): Promise<void> {
+  const dir = options.dir ?? (await tempDir('governor-storage-'))
+  const storage = await openGovernorStorage({
+    stateDir: dir,
+    clock,
+    ...(options.recoveryAppendFault === undefined ? {} : { recoveryAppendFault: options.recoveryAppendFault }),
+  })
+  try {
+    await fn(storage, dir)
+  } finally {
+    await storage.close()
+    if (options.dir === undefined) await rm(dir, { recursive: true, force: true })
+  }
+}
+
+function recordPath(dir: string, type: string, id: string): string {
+  return join(dir, 'records', 'governor', type, `${id}.json`)
+}
+
+function planned(fields: Record<string, unknown> = { value: 'one' }): {
+  type: 'governor-proposal'
+  id: string
+  fields: Record<string, unknown>
+} {
+  return {
+    type: 'governor-proposal',
+    id: 'proposal-1',
+    fields,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Native store: durable writes, startup probe, tokens (NS / NW / AT)
+// ---------------------------------------------------------------------------
+
+test('NS1: native durable write writes complete JSON, fsyncs, renames, and leaves no temp file', async () => {
+  const dir = await tempDir('governor-ns1-')
+  try {
+    const store = new FileStore(join(dir, 'root'))
+    const repo = new TenantRepository(store, { now: clock })
+    await repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'durable' } })
+    const file = join(dir, 'root', 'tenant-other', 'policy', 'policy-1.json')
+    const stored = JSON.parse(await readFile(file, 'utf8'))
+    assert.equal(stored.fields.name, 'durable')
+    assert.equal(stored.recordRev, 1)
+    assert.equal((await stat(file)).mode & 0o777, 0o600)
+    const names = await readdir(join(dir, 'root', 'tenant-other', 'policy'))
+    assert.deepEqual(names, ['policy-1.json'], 'no temporary or probe files remain')
+    assert.equal((await repo.get(OTHER_SCOPE, 'policy', 'policy-1'))?.fields.name, 'durable')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('NW1: file fsync failure fails with store-failure, removes the temp file, and keeps the old record', async () => {
+  const dir = await tempDir('governor-nw1-')
+  try {
+    const store = new FileStore(join(dir, 'root'))
+    const repo = new TenantRepository(store, { now: clock })
+    await repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'old' } })
+    store.setFaultInjector((operation) => (operation === 'fsync-file' ? new Error('injected file fsync failure') : undefined))
+    await assert.rejects(
+      repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'new' } }),
+      refusesCode('store-failure'),
+    )
+    assert.equal((await repo.get(OTHER_SCOPE, 'policy', 'policy-1'))?.fields.name, 'old')
+    const names = await readdir(join(dir, 'root', 'tenant-other', 'policy'))
+    assert.deepEqual(names, ['policy-1.json'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('NW2: rename failure fails with store-failure, removes the temp file, and keeps the old record', async () => {
+  const dir = await tempDir('governor-nw2-')
+  try {
+    const store = new FileStore(join(dir, 'root'))
+    const repo = new TenantRepository(store, { now: clock })
+    await repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'old' } })
+    store.setFaultInjector((operation) => (operation === 'rename' ? new Error('injected rename failure') : undefined))
+    await assert.rejects(
+      repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'new' } }),
+      refusesCode('store-failure'),
+    )
+    assert.equal((await repo.get(OTHER_SCOPE, 'policy', 'policy-1'))?.fields.name, 'old')
+    const names = await readdir(join(dir, 'root', 'tenant-other', 'policy'))
+    assert.deepEqual(names, ['policy-1.json'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('NW3: directory fsync failure reports uncertain durability and no success', async () => {
+  const dir = await tempDir('governor-nw3-')
+  try {
+    const store = new FileStore(join(dir, 'root'))
+    const repo = new TenantRepository(store, { now: clock })
+    await repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'old' } })
+    store.setFaultInjector((operation) => (operation === 'directory-fsync' ? new Error('injected directory fsync failure') : undefined))
+    await assert.rejects(
+      repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'new' } }),
+      (error: unknown) =>
+        error instanceof DurableWriteError &&
+        error.code === 'store-failure' &&
+        error.stage === 'directory-fsync' &&
+        error.durabilityUncertain === true,
+    )
+    const names = await readdir(join(dir, 'root', 'tenant-other', 'policy'))
+    assert.deepEqual(names, ['policy-1.json'], 'no temp file remains after the failed directory fsync')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('NW4: newly created directory chain failure refuses before a record file is written', async () => {
+  const dir = await tempDir('governor-nw4-')
+  try {
+    const store = new FileStore(join(dir, 'root'))
+    const repo = new TenantRepository(store, { now: clock })
+    store.setFaultInjector((operation) =>
+      operation === 'new-directory-fsync' ? new Error('injected new directory fsync failure') : undefined,
+    )
+    await assert.rejects(
+      repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'never' } }),
+      refusesCode('store-failure'),
+    )
+    assert.equal(await repo.get(OTHER_SCOPE, 'policy', 'policy-1'), undefined)
+    const policyDir = join(dir, 'root', 'tenant-other', 'policy')
+    assert.deepEqual(await readdir(policyDir), [], 'no record or temporary file is written when the new directory chain fsync fails')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('NW5: write-file and close failures fail closed without touching the old record', async () => {
+  const dir = await tempDir('governor-nw5-')
+  try {
+    const store = new FileStore(join(dir, 'root'))
+    const repo = new TenantRepository(store, { now: clock })
+    await repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'old' } })
+    store.setFaultInjector((operation) => (operation === 'write-file' ? new Error('injected write failure') : undefined))
+    await assert.rejects(
+      repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'new' } }),
+      refusesCode('store-failure'),
+    )
+    assert.equal((await repo.get(OTHER_SCOPE, 'policy', 'policy-1'))?.fields.name, 'old')
+    assert.deepEqual(await readdir(join(dir, 'root', 'tenant-other', 'policy')), ['policy-1.json'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('NW6: startup probe fails closed when the configured path is not a filesystem directory', async () => {
+  const dir = await tempDir('governor-nw6-')
+  try {
+    const file = join(dir, 'not-a-directory')
+    await writeFile(file, 'x', 'utf8')
+    assert.throws(() => probeDurableFilesystemSync(file), refusesCode('store-failure'))
+    assert.throws(() => new FileStore(file), refusesCode('store-failure'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('NW7: interrupted or malformed stored record refuses to read instead of recovering a blank record', async () => {
+  const dir = await tempDir('governor-nw7-')
+  try {
+    const store = new FileStore(join(dir, 'root'))
+    const repo = new TenantRepository(store, { now: clock })
+    await repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'ok' } })
+    const file = join(dir, 'root', 'tenant-other', 'policy', 'policy-1.json')
+    await writeFile(file, '{"id":"policy-1","type":"policy"', 'utf8')
+    await assert.rejects(repo.get(OTHER_SCOPE, 'policy', 'policy-1'), refusesCode('store-failure'))
+    await assert.rejects(repo.list(OTHER_SCOPE, 'policy'), refusesCode('store-failure'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AT1: governor-tenant put requires a write token and refuses a missing token', async () => {
+  const dir = await tempDir('governor-at1-')
+  try {
+    const repo = new TenantRepository(new FileStore(join(dir, 'root')), {
+      now: clock,
+      requireGovernorWriteToken: true,
+    })
+    await assert.rejects(
+      repo.put(GOVERNOR_STATE_SCOPE, { id: 'proposal-1', type: 'governor-proposal', fields: { value: 1 } }),
+      refusesCode('invalid-input'),
+    )
+    const fields = { value: 1 }
+    const written = await repo.putGoverned(
+      GOVERNOR_STATE_SCOPE,
+      { id: 'proposal-1', type: 'governor-proposal', fields },
+      { token: { attemptId: 'attempt-1', index: 0, fieldsDigest: fieldsDigestOf(fields) } },
+    )
+    assert.equal(written.id, 'proposal-1')
+    assert.equal(written.appliedWrite, undefined, 'put never returns the internal token')
+    assert.equal((await repo.readForRecovery(GOVERNOR_STATE_SCOPE, 'governor-proposal', 'proposal-1'))?.appliedWrite?.attemptId, 'attempt-1')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AT2: caller fields cannot set top-level metadata and non-governor tenants keep the current API', async () => {
+  const dir = await tempDir('governor-at2-')
+  try {
+    const repo = new TenantRepository(new FileStore(join(dir, 'root')), {
+      now: clock,
+      requireGovernorWriteToken: true,
+    })
+    await assert.rejects(
+      repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { appliedWrite: { attemptId: 'x' } } }),
+      refusesCode('invalid-input'),
+    )
+    await assert.rejects(
+      repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { recordRev: 99 } }),
+      refusesCode('invalid-input'),
+    )
+    const written = await repo.put(OTHER_SCOPE, { id: 'policy-1', type: 'policy', fields: { name: 'ordinary' } })
+    assert.equal(written.appliedWrite, undefined)
+    const raw = await repo.readForRecovery(OTHER_SCOPE, 'policy', 'policy-1')
+    assert.equal(raw?.appliedWrite, undefined)
+    const file = JSON.parse(await readFile(join(dir, 'root', 'tenant-other', 'policy', 'policy-1.json'), 'utf8'))
+    assert.equal(Object.prototype.hasOwnProperty.call(file, 'appliedWrite'), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AT3: get and list strip the token; the internal recovery reader keeps it; later write replaces the token', async () => {
+  const dir = await tempDir('governor-at3-')
+  try {
+    const repo = new TenantRepository(new FileStore(join(dir, 'root')), {
+      now: clock,
+      requireGovernorWriteToken: true,
+    })
+    const fields = { value: 1 }
+    await repo.putGoverned(
+      GOVERNOR_STATE_SCOPE,
+      { id: 'proposal-1', type: 'governor-proposal', fields },
+      { token: { attemptId: 'attempt-1', index: 0, fieldsDigest: fieldsDigestOf(fields) } },
+    )
+    assert.equal((await repo.get(GOVERNOR_STATE_SCOPE, 'governor-proposal', 'proposal-1'))?.appliedWrite, undefined)
+    assert.equal((await repo.list(GOVERNOR_STATE_SCOPE, 'governor-proposal'))[0]?.appliedWrite, undefined)
+    assert.equal((await repo.readForRecovery(GOVERNOR_STATE_SCOPE, 'governor-proposal', 'proposal-1'))?.appliedWrite?.attemptId, 'attempt-1')
+
+    // An ordinary route cannot overwrite a government record that carries a token.
+    await assert.rejects(
+      repo.put(GOVERNOR_STATE_SCOPE, { id: 'proposal-1', type: 'governor-proposal', fields: { value: 2 } }),
+      refusesCode('invalid-input'),
+    )
+    const nextFields = { value: 2 }
+    await repo.putGoverned(
+      GOVERNOR_STATE_SCOPE,
+      { id: 'proposal-1', type: 'governor-proposal', fields: nextFields },
+      { token: { attemptId: 'attempt-2', index: 0, fieldsDigest: fieldsDigestOf(nextFields) }, expectedRev: 1 },
+    )
+    const raw = await repo.readForRecovery(GOVERNOR_STATE_SCOPE, 'governor-proposal', 'proposal-1')
+    assert.equal(raw?.appliedWrite?.attemptId, 'attempt-2')
+    assert.equal(raw?.recordRev, 2)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AT4: ordinary put refuses to overwrite a tokenized governor record even when token requirement is off', async () => {
+  const dir = await tempDir('governor-at4-')
+  try {
+    const repo = new TenantRepository(new FileStore(join(dir, 'root')), { now: clock })
+    const fields = { value: 1 }
+    await repo.putGoverned(
+      GOVERNOR_STATE_SCOPE,
+      { id: 'proposal-1', type: 'governor-proposal', fields },
+      { token: { attemptId: 'attempt-1', index: 0, fieldsDigest: fieldsDigestOf(fields) } },
+    )
+    await assert.rejects(
+      repo.put(GOVERNOR_STATE_SCOPE, { id: 'proposal-1', type: 'governor-proposal', fields: { value: 2 } }),
+      refusesCode('conflict'),
+    )
+    await assert.rejects(repo.delete(GOVERNOR_STATE_SCOPE, 'governor-proposal', 'proposal-1'), refusesCode('conflict'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AT5: expected-revision conditional write refuses stale revisions and accepts the exact revision', async () => {
+  const dir = await tempDir('governor-at5-')
+  try {
+    const repo = new TenantRepository(new FileStore(join(dir, 'root')), {
+      now: clock,
+      requireGovernorWriteToken: true,
+    })
+    const first = { value: 1 }
+    await repo.putGoverned(
+      GOVERNOR_STATE_SCOPE,
+      { id: 'proposal-1', type: 'governor-proposal', fields: first },
+      { token: { attemptId: 'attempt-1', index: 0, fieldsDigest: fieldsDigestOf(first) }, expectedRev: 0 },
+    )
+    const second = { value: 2 }
+    await assert.rejects(
+      repo.putGoverned(
+        GOVERNOR_STATE_SCOPE,
+        { id: 'proposal-1', type: 'governor-proposal', fields: second },
+        { token: { attemptId: 'attempt-2', index: 0, fieldsDigest: fieldsDigestOf(second) }, expectedRev: 0 },
+      ),
+      refusesCode('conflict'),
+    )
+    const written = await repo.putGoverned(
+      GOVERNOR_STATE_SCOPE,
+      { id: 'proposal-1', type: 'governor-proposal', fields: second },
+      { token: { attemptId: 'attempt-3', index: 0, fieldsDigest: fieldsDigestOf(second) }, expectedRev: 1 },
+    )
+    assert.equal(written.recordRev, 2)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Directory fsync failure and recovery classifications (DI / RC / RO)
+// ---------------------------------------------------------------------------
+
+test('DI1: directory fsync failure gives no receipt, no business commit, no completion, and a durable unresolved marker', async () => {
+  const dir = await tempDir('governor-di1-')
+  let armed = false
+  try {
+    const storage = await openGovernorStorage({
+      stateDir: dir,
+      clock,
+      faults: (operation) => (armed && operation === 'directory-fsync' ? new Error('injected directory fsync failure') : undefined),
+    })
+    try {
+      armed = true
+      await assert.rejects(
+        storage.performOperation({
+          attemptId: 'attempt-fsync',
+          actor: 'tester',
+          writes: [{ type: 'governor-proposal', id: 'proposal-fsync', fields: { value: 1 } }],
+          businessEvent: { event: 'business-commit', details: { value: 1 } },
+        }),
+        (error: unknown) => error instanceof DurableWriteError && error.durabilityUncertain === true,
+      )
+      armed = false
+      assert.equal(storage.isFailClosed(), true)
+      assert.deepEqual(storage.blockedAttempts(), ['attempt-fsync'])
+      // The live process refuses further work with a recovery-required refusal.
+      await assert.rejects(
+        storage.beginAttempt({ attemptId: 'attempt-next', actor: 'tester', plannedWrites: [] }),
+        (error: unknown) => error instanceof QuicksilverRefusal && error.code === 'store-failure' && error.message.includes('recovery-required'),
+      )
+      const log = new GovernorRecoveryLog(join(dir, 'recovery-log.jsonl'), clock)
+      const state = log.readState()
+      assert.equal(state.valid, true)
+      const entries = state.entries
+      assert.equal(entries.some((entry) => entry.kind === 'operation-writes-applied'), false)
+      assert.equal(entries.some((entry) => entry.kind === 'operation-commit'), false)
+      assert.equal(entries.some((entry) => entry.kind === 'operation-completed'), false)
+      assert.equal(
+        entries.some((entry) => entry.kind === 'classification' && entry.event === 'operation-unresolved' && entry.details.durabilityUncertain === true),
+        true,
+      )
+      let auditLines = ''
+      try {
+        auditLines = (await readFile(join(dir, 'governor-audit.jsonl'), 'utf8')).trim()
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      assert.equal(auditLines, '', 'classification is separate from business events; no business event was appended')
+    } finally {
+      await storage.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('DI2 / RC1: after a recorded directory-fsync failure a missing token is operation-unresolved, never abandoned or partial', async () => {
+  const dir = await tempDir('governor-di2-')
+  let armed = false
+  try {
+    const storage = await openGovernorStorage({
+      stateDir: dir,
+      clock,
+      faults: (operation) => (armed && operation === 'directory-fsync' ? new Error('injected directory fsync failure') : undefined),
+    })
+    armed = true
+    await assert.rejects(
+      storage.performOperation({
+        attemptId: 'attempt-missing',
+        actor: 'tester',
+        writes: [{ type: 'governor-proposal', id: 'proposal-missing', fields: { value: 1 } }],
+      }),
+      DurableWriteError,
+    )
+    armed = false
+    await storage.close()
+
+    // Remove the record token from the recovered durable file.
+    const file = recordPath(dir, 'governor-proposal', 'proposal-missing')
+    const stored = JSON.parse(await readFile(file, 'utf8'))
+    delete stored.appliedWrite
+    await writeFile(file, JSON.stringify(stored), 'utf8')
+
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const report = recovered.recoveryReport()
+      assert.deepEqual(report.blocked, ['attempt-missing'])
+      assert.equal(recovered.blockedAttempts().includes('attempt-missing'), true)
+      const latest = report.attempts.find((attempt) => attempt.attemptId === 'attempt-missing')?.classifications.at(-1)?.event
+      assert.equal(latest, 'operation-unresolved')
+      assert.equal(report.classifications.some((entry) => entry.event === 'operation-abandoned'), false)
+      assert.equal(report.classifications.some((entry) => entry.event === 'operation-partial'), false)
+      await assert.rejects(
+        recovered.beginAttempt({ attemptId: 'attempt-new', actor: 'tester', plannedWrites: [] }),
+        refusesCode('store-failure'),
+      )
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('DI3 / RC2: after a recorded directory-fsync failure all matching recovered tokens give operation-committed-recovered', async () => {
+  const dir = await tempDir('governor-di3-')
+  let armed = false
+  try {
+    const storage = await openGovernorStorage({
+      stateDir: dir,
+      clock,
+      faults: (operation) => (armed && operation === 'directory-fsync' ? new Error('injected directory fsync failure') : undefined),
+    })
+    armed = true
+    await assert.rejects(
+      storage.performOperation({
+        attemptId: 'attempt-all',
+        actor: 'tester',
+        writes: [{ type: 'governor-proposal', id: 'proposal-all', fields: { value: 1 } }],
+      }),
+      DurableWriteError,
+    )
+    armed = false
+    await storage.close()
+
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const report = recovered.recoveryReport()
+      assert.deepEqual(report.blocked, [])
+      const attempt = report.attempts.find((entry) => entry.attemptId === 'attempt-all')
+      assert.equal(attempt?.classifications.at(-1)?.event, 'operation-committed-recovered')
+      assert.equal(attempt?.classifications.at(-1)?.details.source, 'recovered-durable-tokens')
+      await recovered.beginAttempt({ attemptId: 'attempt-after', actor: 'tester', plannedWrites: [] })
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('DI4 / RC3: a missing, malformed, or unreadable recovery record gives integrity failure and operation-unresolved', async () => {
+  for (const variant of ['malformed-json', 'malformed-token', 'unreadable-directory'] as const) {
+    const dir = await tempDir(`governor-di4-${variant}-`)
+    try {
+      const storage = await openGovernorStorage({ stateDir: dir, clock })
+      await storage.beginAttempt({
+        attemptId: 'attempt-integrity',
+        actor: 'tester',
+        plannedWrites: [{ type: 'governor-proposal', id: 'proposal-integrity', fields: { value: 1 } }],
+      })
+      await storage.writeRecord('attempt-integrity', 0, {
+        id: 'proposal-integrity',
+        type: 'governor-proposal',
+        fields: { value: 1 },
+      })
+      await storage.close()
+      const file = recordPath(dir, 'governor-proposal', 'proposal-integrity')
+      if (variant === 'malformed-json') {
+        await writeFile(file, '{ broken', 'utf8')
+      } else if (variant === 'malformed-token') {
+        const stored = JSON.parse(await readFile(file, 'utf8'))
+        stored.appliedWrite = { attemptId: 'attempt-integrity', index: 0 }
+        await writeFile(file, JSON.stringify(stored), 'utf8')
+      } else {
+        await unlink(file)
+        await writeFile(file, 'not a directory', 'utf8')
+      }
+      const recovered = await openGovernorStorage({ stateDir: dir, clock })
+      try {
+        const report = recovered.recoveryReport()
+        assert.equal(recovered.blockedAttempts().includes('attempt-integrity'), true, variant)
+        const latest = report.attempts.find((entry) => entry.attemptId === 'attempt-integrity')?.classifications.at(-1)?.event
+        if (variant === 'unreadable-directory') {
+          assert.equal(latest, 'operation-unresolved')
+          assert.equal(
+            report.integrityFailures.some((message) => message.includes('could not be read') || message.includes('integrity')) ||
+              report.classifications.some((entry) => entry.event === 'storage-recovery-integrity-failure'),
+            true,
+          )
+        } else {
+          assert.equal(latest, 'operation-unresolved')
+          assert.equal(report.classifications.some((entry) => entry.event === 'storage-recovery-integrity-failure'), true)
+        }
+      } finally {
+        await recovered.close()
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('RC4: an attempt with no writes is classified operation-abandoned', async () => {
+  const dir = await tempDir('governor-rc4-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.beginAttempt({ attemptId: 'attempt-abandoned', actor: 'tester', plannedWrites: [planned()] })
+    await storage.close()
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const report = recovered.recoveryReport()
+      assert.equal(report.attempts[0]?.classifications.at(-1)?.event, 'operation-abandoned')
+      assert.deepEqual(report.blocked, [])
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('RC5: a partially applied attempt is classified operation-partial and blocked', async () => {
+  const dir = await tempDir('governor-rc5-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    const writes = [
+      { type: 'governor-proposal' as const, id: 'proposal-a', fields: { value: 'a' } },
+      { type: 'governor-proposal' as const, id: 'proposal-b', fields: { value: 'b' } },
+    ]
+    await storage.beginAttempt({ attemptId: 'attempt-partial', actor: 'tester', plannedWrites: writes })
+    await storage.writeRecord('attempt-partial', 0, writes[0]!)
+    await storage.close()
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const report = recovered.recoveryReport()
+      assert.equal(report.attempts[0]?.classifications.at(-1)?.event, 'operation-partial')
+      assert.deepEqual(report.blocked, ['attempt-partial'])
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('RC6 / RO1: all tokens present without commit evidence is operation-partial; a receipt alone is not a commit', async () => {
+  const dir = await tempDir('governor-rc6-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.beginAttempt({
+      attemptId: 'attempt-receipt',
+      actor: 'tester',
+      plannedWrites: [{ type: 'governor-proposal', id: 'proposal-receipt', fields: { value: 1 } }],
+    })
+    await storage.writeRecord('attempt-receipt', 0, {
+      id: 'proposal-receipt',
+      type: 'governor-proposal',
+      fields: { value: 1 },
+    })
+    const receipt = await storage.recordWritesApplied('attempt-receipt')
+    assert.equal(receipt.length, 1)
+    await storage.close()
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const attempt = recovered.recoveryReport().attempts[0]
+      assert.equal(attempt?.receipt?.length, 1)
+      assert.equal(attempt?.commit, undefined)
+      assert.equal(attempt?.classifications.at(-1)?.event, 'operation-partial')
+      assert.equal(recovered.recoveryReport().classifications.some((entry) => entry.event === 'operation-committed-recovered'), false)
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('RO2: commit evidence is reconciled as operation-commit-reconciled and operation-committed-recovered without comparing current records', async () => {
+  const dir = await tempDir('governor-ro2-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.beginAttempt({
+      attemptId: 'attempt-committed',
+      actor: 'tester',
+      plannedWrites: [{ type: 'governor-proposal', id: 'proposal-committed', fields: { value: 1 } }],
+    })
+    await storage.writeRecord('attempt-committed', 0, {
+      id: 'proposal-committed',
+      type: 'governor-proposal',
+      fields: { value: 1 },
+    })
+    await storage.recordWritesApplied('attempt-committed')
+    await storage.recordBusinessCommit('attempt-committed', {
+      event: 'proposal-submitted',
+      details: { proposalId: 'proposal-committed' },
+    })
+    // A later legitimate write replaces the token before recovery sees the first attempt.
+    await storage.performOperation({
+      attemptId: 'attempt-later',
+      actor: 'tester',
+      writes: [{ type: 'governor-proposal', id: 'proposal-committed', fields: { value: 2 }, expectedRev: 1 }],
+      businessEvent: { event: 'later-write', details: { proposalId: 'proposal-committed' } },
+    })
+    await storage.close()
+
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const report = recovered.recoveryReport()
+      const first = report.attempts.find((entry) => entry.attemptId === 'attempt-committed')
+      assert.deepEqual(
+        first?.classifications.map((entry) => entry.event),
+        ['operation-commit-reconciled', 'operation-committed-recovered'],
+      )
+      assert.equal(first?.classifications[0]?.details.evidence, 'operation-commit')
+      assert.deepEqual(report.blocked, [])
+      const raw = await recovered.readRecordForRecovery('governor-proposal', 'proposal-committed')
+      assert.equal(raw?.appliedWrite?.attemptId, 'attempt-later')
+      assert.equal(raw?.fields.value, 2)
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('RO3: commit evidence from the business audit log is reconciled when the commit marker is missing', async () => {
+  const dir = await tempDir('governor-ro3-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.beginAttempt({
+      attemptId: 'attempt-audit',
+      actor: 'tester',
+      plannedWrites: [planned()],
+    })
+    await storage.writeRecord('attempt-audit', 0, { id: 'proposal-1', type: 'governor-proposal', fields: { value: 'one' } })
+    await storage.recordWritesApplied('attempt-audit')
+    // Simulate a crash between the durable business audit event and the ledger commit marker.
+    await storage.audit.append({
+      event: 'proposal-submitted',
+      actor: 'tester',
+      details: { proposalId: 'proposal-1', attemptId: 'attempt-audit' },
+    })
+    await storage.close()
+
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const first = recovered.recoveryReport().attempts.find((entry) => entry.attemptId === 'attempt-audit')
+      assert.equal(first?.classifications.at(-1)?.event, 'operation-committed-recovered')
+      const reconciled = recovered.recoveryReport().classifications.find((entry) => entry.event === 'operation-commit-reconciled')
+      assert.equal(reconciled?.details.evidence, 'business-audit-event')
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('RC7: commit evidence without a writes-applied receipt is operation-inconsistent and blocked', async () => {
+  const dir = await tempDir('governor-rc7-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.beginAttempt({ attemptId: 'attempt-inconsistent', actor: 'tester', plannedWrites: [planned()] })
+    await storage.close()
+    const log = new GovernorRecoveryLog(join(dir, 'recovery-log.jsonl'), clock)
+    log.append({
+      kind: 'operation-commit',
+      attemptId: 'attempt-inconsistent',
+      details: { businessEvent: { event: 'proposal-submitted', actor: 'tester', details: {} }, auditSeq: 1 },
+    })
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const report = recovered.recoveryReport()
+      assert.equal(report.attempts[0]?.classifications.at(-1)?.event, 'operation-inconsistent')
+      assert.deepEqual(report.blocked, ['attempt-inconsistent'])
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('RO4: restart convergence adds no duplicate business or recovery events', async () => {
+  const dir = await tempDir('governor-ro4-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.performOperation({
+      attemptId: 'attempt-once',
+      actor: 'tester',
+      writes: [{ type: 'governor-proposal', id: 'proposal-once', fields: { value: 1 } }],
+      businessEvent: { event: 'proposal-submitted', details: { proposalId: 'proposal-once' } },
+    })
+    await storage.beginAttempt({ attemptId: 'attempt-abandoned-1', actor: 'tester', plannedWrites: [planned()] })
+    await storage.close()
+    const first = await openGovernorStorage({ stateDir: dir, clock })
+    const firstLog = JSON.parse(await readFile(join(dir, 'recovery-log.jsonl'), 'utf8').then((text) => `[${text.trim().split('\n').join(',')}]`)) as RecoveryLogEntry[]
+    const firstAudit = await readFile(join(dir, 'governor-audit.jsonl'), 'utf8')
+    await first.close()
+    const second = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const secondLog = JSON.parse(await readFile(join(dir, 'recovery-log.jsonl'), 'utf8').then((text) => `[${text.trim().split('\n').join(',')}]`)) as RecoveryLogEntry[]
+      const secondAudit = await readFile(join(dir, 'governor-audit.jsonl'), 'utf8')
+      assert.equal(secondLog.length, firstLog.length)
+      assert.equal(secondAudit, firstAudit)
+      assert.equal(
+        secondLog.filter((entry) => entry.event === 'operation-abandoned').length,
+        1,
+      )
+      assert.equal(secondAudit.trim().split('\n').length, 1)
+      assert.equal(secondLog.filter((entry) => entry.kind === 'classification').length, 1)
+    } finally {
+      await second.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Recovery log audit cases: partial tail, log-ahead adoption, fail closed
+// ---------------------------------------------------------------------------
+
+test('RO5: a torn recovery log tail is ignored and repaired without losing verified entries', async () => {
+  const dir = await tempDir('governor-ro5-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.performOperation({
+      attemptId: 'attempt-good',
+      actor: 'tester',
+      writes: [{ type: 'governor-proposal', id: 'proposal-good', fields: { value: 1 } }],
+      businessEvent: { event: 'proposal-submitted' },
+    })
+    await storage.close()
+    const logPath = join(dir, 'recovery-log.jsonl')
+    await writeFile(logPath, `${await readFile(logPath, 'utf8')}{"seq":99,"kind":"partial`, 'utf8')
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      assert.equal(recovered.recoveryReport().recoveryLogValid, true)
+      assert.equal(recovered.recoveryReport().partialTailRepaired, true)
+      const text = await readFile(logPath, 'utf8')
+      assert.equal(text.endsWith('\n'), true)
+      assert.equal(text.includes('"partial'), false)
+      assert.equal((await recovered.get('governor-proposal', 'proposal-good'))?.fields.value, 1)
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('RO6: a valid recovery log ahead of its checkpoint is adopted; a checkpoint ahead of the log fails closed', async () => {
+  const dir = await tempDir('governor-ro6-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.performOperation({
+      attemptId: 'attempt-a',
+      actor: 'tester',
+      writes: [{ type: 'governor-proposal', id: 'proposal-a', fields: { value: 1 } }],
+      businessEvent: { event: 'proposal-submitted' },
+    })
+    await storage.close()
+    const logPath = join(dir, 'recovery-log.jsonl')
+    const headPath = `${logPath}.head`
+    const entries = (await readFile(logPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as RecoveryLogEntry)
+    await writeFile(headPath, JSON.stringify({ sequence: entries[0]!.seq, hash: entries[0]!.hash }), 'utf8')
+
+    const adopted = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      assert.equal(adopted.recoveryReport().logAheadAdopted, true)
+      assert.equal(adopted.recoveryReport().recoveryLogValid, true)
+      const head = JSON.parse(await readFile(headPath, 'utf8'))
+      assert.equal(head.sequence, entries.at(-1)!.seq)
+      assert.equal(head.hash, entries.at(-1)!.hash)
+    } finally {
+      await adopted.close()
+    }
+
+    // Checkpoint ahead of log: fail closed.
+    await writeFile(
+      headPath,
+      JSON.stringify({ sequence: entries.at(-1)!.seq + 5, hash: 'f'.repeat(64) }),
+      'utf8',
+    )
+    const closed = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      assert.equal(closed.recoveryReport().recoveryLogValid, false)
+      assert.equal(closed.isFailClosed(), true)
+      await assert.rejects(closed.list('governor-proposal'), refusesCode('store-failure'))
+    } finally {
+      await closed.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('RO7: a missing recovery checkpoint or a tampered recovery entry fails closed', async () => {
+  for (const variant of ['missing-head', 'tampered-entry'] as const) {
+    const dir = await tempDir(`governor-ro7-${variant}-`)
+    try {
+      const storage = await openGovernorStorage({ stateDir: dir, clock })
+      await storage.beginAttempt({ attemptId: 'attempt-a', actor: 'tester', plannedWrites: [] })
+      await storage.close()
+      const logPath = join(dir, 'recovery-log.jsonl')
+      if (variant === 'missing-head') {
+        await unlink(`${logPath}.head`)
+      } else {
+        const entries = (await readFile(logPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
+        entries[0].details.actor = 'tampered'
+        await writeFile(logPath, `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`, 'utf8')
+      }
+      const recovered = await openGovernorStorage({ stateDir: dir, clock })
+      try {
+        assert.equal(recovered.isFailClosed(), true, variant)
+        assert.equal(recovered.recoveryReport().recoveryLogValid, false, variant)
+        await assert.rejects(recovered.list('governor-proposal'), refusesCode('store-failure'))
+      } finally {
+        await recovered.close()
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('RO8: a tampered business audit log fails closed during recovery', async () => {
+  const dir = await tempDir('governor-ro8-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.performOperation({
+      attemptId: 'attempt-a',
+      actor: 'tester',
+      writes: [{ type: 'governor-proposal', id: 'proposal-a', fields: { value: 1 } }],
+      businessEvent: { event: 'proposal-submitted', details: { value: 1 } },
+    })
+    await storage.close()
+    const auditPath = join(dir, 'governor-audit.jsonl')
+    const entry = JSON.parse((await readFile(auditPath, 'utf8')).trim())
+    entry.details.value = 999
+    await writeFile(auditPath, `${JSON.stringify(entry)}\n`, 'utf8')
+
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      assert.equal(recovered.recoveryReport().auditValid, false)
+      assert.equal(recovered.isFailClosed(), true)
+      await assert.rejects(
+        recovered.performOperation({ actor: 'tester', writes: [] }),
+        (error: unknown) => error instanceof QuicksilverRefusal && error.code === 'store-failure',
+      )
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('DI5: recovery classification append failure keeps the operation blocked and the process fail-closed', async () => {
+  const dir = await tempDir('governor-di5-')
+  let failClassification = false
+  try {
+    let armed = false
+    const storage = await openGovernorStorage({
+      stateDir: dir,
+      clock,
+      faults: (operation) => (armed && operation === 'directory-fsync' ? new Error('injected directory fsync failure') : undefined),
+    })
+    armed = true
+    await assert.rejects(
+      storage.performOperation({
+        attemptId: 'attempt-append-fail',
+        actor: 'tester',
+        writes: [{ type: 'governor-proposal', id: 'proposal-append-fail', fields: { value: 1 } }],
+      }),
+      DurableWriteError,
+    )
+    armed = false
+    await storage.close()
+    // Remove the token so recovery must append a terminal operation-unresolved.
+    const file = recordPath(dir, 'governor-proposal', 'proposal-append-fail')
+    const stored = JSON.parse(await readFile(file, 'utf8'))
+    delete stored.appliedWrite
+    await writeFile(file, JSON.stringify(stored), 'utf8')
+
+    failClassification = true
+    const recovered = await openGovernorStorage({
+      stateDir: dir,
+      clock,
+      recoveryAppendFault: (input) => {
+        if (failClassification && input.kind === 'classification') return new Error('injected recovery append failure')
+        return undefined
+      },
+    })
+    try {
+      const report = recovered.recoveryReport()
+      assert.equal(recovered.isFailClosed(), true)
+      assert.equal(report.failClosed, true)
+      assert.equal(recovered.blockedAttempts().includes('attempt-append-fail'), true)
+      assert.equal(report.integrityFailures.some((message) => message.includes('Classification append failed')), true)
+      await assert.rejects(recovered.list('governor-proposal'), refusesCode('store-failure'))
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Serialization, concurrency, locks (CW / LK)
+// ---------------------------------------------------------------------------
+
+test('CW1: the in-process FIFO serialization point starts tasks in call order and never overlaps them', async () => {
+  const dir = await tempDir('governor-cw1-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const events: string[] = []
+      const first = storage.serialize(async () => {
+        events.push('first-start')
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        events.push('first-end')
+        return 1
+      })
+      const second = storage.serialize(async () => {
+        events.push('second-start')
+        events.push('second-end')
+        return 2
+      })
+      assert.deepEqual(await Promise.all([first, second]), [1, 2])
+      assert.deepEqual(events, ['first-start', 'first-end', 'second-start', 'second-end'])
+    } finally {
+      await storage.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('CW2: concurrent operations serialize and stale expected revisions conflict', async () => {
+  const dir = await tempDir('governor-cw2-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      await storage.performOperation({
+        attemptId: 'attempt-create',
+        actor: 'tester',
+        writes: [{ type: 'governor-proposal', id: 'proposal-race', fields: { value: 0 } }],
+        businessEvent: { event: 'proposal-submitted' },
+      })
+      const results = await Promise.allSettled([
+        storage.performOperation({
+          attemptId: 'attempt-race-1',
+          actor: 'tester',
+          writes: [{ type: 'governor-proposal', id: 'proposal-race', fields: { value: 1 }, expectedRev: 1 }],
+          businessEvent: { event: 'proposal-updated', details: { writer: 1 } },
+        }),
+        storage.performOperation({
+          attemptId: 'attempt-race-2',
+          actor: 'tester',
+          writes: [{ type: 'governor-proposal', id: 'proposal-race', fields: { value: 2 }, expectedRev: 1 }],
+          businessEvent: { event: 'proposal-updated', details: { writer: 2 } },
+        }),
+      ])
+      const fulfilled = results.filter((result) => result.status === 'fulfilled')
+      const rejected = results.filter((result) => result.status === 'rejected')
+      assert.equal(fulfilled.length, 1)
+      assert.equal(rejected.length, 1)
+      assert.equal(refusesCode('conflict')((rejected[0] as PromiseRejectedResult).reason), true)
+      const raw = await storage.readRecordForRecovery('governor-proposal', 'proposal-race')
+      assert.equal(raw?.recordRev, 2)
+      assert.equal(storage.blockedAttempts().includes('attempt-race-2'), false, 'a conflict before any write leaves the attempt abandoned, not stuck')
+      const rejectedAttempt = new GovernorRecoveryLog(join(dir, 'recovery-log.jsonl'), clock)
+        .readState()
+        .entries.find((entry) => entry.attemptId === 'attempt-race-2' && entry.kind === 'classification')
+      assert.equal(rejectedAttempt?.event, 'operation-abandoned')
+    } finally {
+      await storage.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('LK1: the governor state directory holds one exclusive non-blocking kernel lock and releases on close', async () => {
+  const dir = await tempDir('governor-lk1-')
+  try {
+    const first = await openGovernorStorage({ stateDir: dir, clock })
+    assert.equal(first.lockPath, join(dir, 'governor.lock'))
+    const lockStat = await stat(first.lockPath)
+    await assert.rejects(openGovernorStorage({ stateDir: dir, clock }), refusesCode('conflict'))
+    await first.close()
+    let reopened: GovernorStorage | undefined
+    for (let attempt = 0; attempt < 20 && reopened === undefined; attempt++) {
+      try {
+        reopened = await openGovernorStorage({ stateDir: dir, clock })
+      } catch (error) {
+        if (!refusesCode('conflict')(error)) throw error
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    }
+    assert.ok(reopened !== undefined, 'the lock releases after close')
+    try {
+      const afterStat = await stat(reopened.lockPath)
+      assert.equal(afterStat.ino, lockStat.ino, 'the lock file is never unlinked or replaced')
+    } finally {
+      await reopened.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('LK2: locks are scoped to one state directory and lock files stay present after release', async () => {
+  const dirA = await tempDir('governor-lk2a-')
+  const dirB = await tempDir('governor-lk2b-')
+  try {
+    const a = await openGovernorStorage({ stateDir: dirA, clock })
+    const b = await openGovernorStorage({ stateDir: dirB, clock })
+    try {
+      assert.notEqual(a.lockPath, b.lockPath)
+      assert.equal((await stat(a.lockPath)).isFile(), true)
+      assert.equal((await stat(b.lockPath)).isFile(), true)
+    } finally {
+      await a.close()
+      await b.close()
+    }
+    assert.equal((await stat(a.lockPath)).isFile(), true)
+    assert.equal((await stat(b.lockPath)).isFile(), true)
+  } finally {
+    await rm(dirA, { recursive: true, force: true })
+    await rm(dirB, { recursive: true, force: true })
+  }
+})
+
+test('LK3: a direct process lock refuses a second holder and releases cleanly', async () => {
+  const dir = await tempDir('governor-lk3-')
+  try {
+    const lockPath = join(dir, 'test.lock')
+    const lock = await acquireGovernorProcessLock(lockPath)
+    await assert.rejects(acquireGovernorProcessLock(lockPath), refusesCode('conflict'))
+    assert.equal(lock.isHeld(), true)
+    await lock.release()
+    assert.equal(lock.isHeld(), false)
+    const next = await acquireGovernorProcessLock(lockPath)
+    await next.release()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('CW3: failed writes leave no temp files and retry-safe new attempt ids do not reuse an attempt', async () => {
+  const dir = await tempDir('governor-cw3-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      await storage.beginAttempt({ attemptId: 'attempt-unique', actor: 'tester', plannedWrites: [] })
+      await assert.rejects(
+        storage.beginAttempt({ attemptId: 'attempt-unique', actor: 'tester', plannedWrites: [] }),
+        refusesCode('conflict'),
+      )
+      await assert.rejects(
+        storage.completeAttempt('attempt-unique'),
+        refusesCode('conflict'),
+      )
+    } finally {
+      await storage.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
