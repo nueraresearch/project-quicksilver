@@ -30,14 +30,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
   fsyncSync,
-  mkdirSync,
   openSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from 'node:fs'
 import { mkdir, open, readFile, readdir, rename, stat, unlink } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 
 import { errorMessage, isPlainObject, refuse, QuicksilverRefusal } from '../utils/refusal.ts'
 import {
@@ -423,12 +423,37 @@ export function probeDurableFilesystemSync(root: string): void {
   if (process.platform === 'win32') {
     refuse('store-failure', 'Durable storage is unsupported on this platform: directory fsync is unavailable.')
   }
-  const temporary = join(root, `.durable-probe-${randomUUID()}.tmp`)
-  const final = join(root, `.durable-probe-${randomUUID()}.final`)
+  // Probe the configured directory if it exists. If it does not exist yet,
+  // probe the nearest existing ancestor without creating the root: a read-only
+  // open of an absent root must not create it.
+  let probeRoot = root
+  let inspected = false
+  let candidate = root
+  while (!inspected) {
+    try {
+      const info = statSync(candidate)
+      if (!info.isDirectory()) {
+        refuse('store-failure', `Durable storage startup probe failed on ${root}: the path is not a directory.`)
+      }
+      probeRoot = candidate
+      inspected = true
+    } catch (error) {
+      if (error instanceof QuicksilverRefusal) throw error
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        refuse('store-failure', `Durable storage startup probe failed on ${root}: ${errorMessage(error)}`)
+      }
+      const parent = dirname(candidate)
+      if (parent === candidate) {
+        refuse('store-failure', `Durable storage startup probe failed on ${root}: no existing parent directory.`)
+      }
+      candidate = parent
+    }
+  }
+  const temporary = join(probeRoot, `.durable-probe-${randomUUID()}.tmp`)
+  const final = join(probeRoot, `.durable-probe-${randomUUID()}.final`)
   let fd: number | undefined
   let renamed = false
   try {
-    mkdirSync(root, { recursive: true, mode: 0o700 })
     fd = openSync(temporary, 'wx', 0o600)
     writeSync(fd, JSON.stringify({ probe: true }), undefined, 'utf8')
     fsyncSync(fd)
@@ -436,10 +461,10 @@ export function probeDurableFilesystemSync(root: string): void {
     fd = undefined
     renameSync(temporary, final)
     renamed = true
-    fsyncDirectorySync(root)
+    fsyncDirectorySync(probeRoot)
     unlinkSync(final)
     renamed = false
-    fsyncDirectorySync(root)
+    fsyncDirectorySync(probeRoot)
   } catch (error) {
     if (fd !== undefined) {
       try {
@@ -581,6 +606,15 @@ export class FileStore implements RepositoryStore {
    * directory and its parent are fsynced before a record is written inside it.
    */
   private async ensureDirectoryChain(directory: string): Promise<void> {
+    // The root itself may not exist on a first write. Create it durably before
+    // the tenant/type chain.
+    try {
+      await mkdir(this.root, { mode: 0o700 })
+      await fsyncDirectory(dirname(this.root))
+      await fsyncDirectory(this.root)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
     const relativePath = relative(this.root, directory)
     const segments = relativePath === '' ? [] : relativePath.split(sep)
     let current = this.root
