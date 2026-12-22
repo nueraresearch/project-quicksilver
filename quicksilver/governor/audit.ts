@@ -62,6 +62,16 @@ export interface GovernorAuditVerification {
   errors: string[]
 }
 
+function fsyncDirectorySync(path: string): void {
+  let fd: number | undefined
+  try {
+    fd = openSync(path, 'r')
+    fsyncSync(fd)
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
 function entryHash(body: Omit<StoredAuditEnvelope, 'hash'>): string {
   return sha256Hex(
     canonicalJson({
@@ -249,6 +259,7 @@ export class GovernorAuditLog {
       } finally {
         closeSync(fd)
       }
+      fsyncDirectorySync(dirname(this.path))
       const tempPath = `${this.headPath}.${randomUUID()}.tmp`
       const headFd = openSync(tempPath, 'wx', 0o600)
       try {
@@ -258,6 +269,7 @@ export class GovernorAuditLog {
         closeSync(headFd)
       }
       renameSync(tempPath, this.headPath)
+      fsyncDirectorySync(dirname(this.headPath))
     } catch (error) {
       throw new QuicksilverRefusal('store-failure', `The governor audit entry could not be written: ${errorMessage(error)}`)
     }
