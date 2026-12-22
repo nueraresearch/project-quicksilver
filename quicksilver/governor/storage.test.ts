@@ -1325,6 +1325,97 @@ test('LK7: a crashed owner process releases the lock so no second owner can over
   }
 })
 
+test('LK8: replacing or deleting the lock file path is detected and storage stays fail closed', async () => {
+  for (const mutation of ['replace', 'delete'] as const) {
+    const dir = await tempDir(`governor-lk8-${mutation}-`)
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      await storage.performOperation({
+        attemptId: 'attempt-before-path-loss',
+        actor: 'tester',
+        writes: [{ type: 'governor-proposal', id: 'proposal-before-path-loss', fields: { value: 'ok' } }],
+        businessEvent: { event: 'proposal-submitted' },
+      })
+      const lockPath = storage.lockPath
+      if (mutation === 'replace') {
+        // Outside mutation: unlink the lock file and create a new file at the
+        // same path, with a different inode from the locked descriptor.
+        await unlink(lockPath)
+        await writeFile(lockPath, '', { mode: 0o600 })
+        const other = await acquireGovernorProcessLock(lockPath)
+        try {
+          assert.equal(storage.isFailClosed(), false)
+          await assert.rejects(
+            storage.get('governor-proposal', 'proposal-before-path-loss'),
+            (error: unknown) =>
+              error instanceof QuicksilverRefusal &&
+              error.code === 'store-failure' &&
+              error.message.includes('lock ownership was lost'),
+          )
+        } finally {
+          await other.release()
+        }
+      } else {
+        await unlink(lockPath)
+        await assert.rejects(
+          storage.get('governor-proposal', 'proposal-before-path-loss'),
+          (error: unknown) =>
+            error instanceof QuicksilverRefusal &&
+            error.code === 'store-failure' &&
+            error.message.includes('lock ownership was lost'),
+        )
+      }
+      assert.equal(storage.isFailClosed(), true)
+      await assert.rejects(
+        storage.performOperation({
+          attemptId: 'attempt-after-path-loss',
+          actor: 'tester',
+          writes: [{ type: 'governor-proposal', id: 'proposal-after-path-loss', fields: { value: 'must-not-write' } }],
+          businessEvent: { event: 'proposal-submitted' },
+        }),
+        refusesCode('store-failure'),
+      )
+      assert.equal(
+        existsSync(join(dir, 'records', 'governor', 'governor-proposal', 'proposal-after-path-loss.json')),
+        false,
+        'no record is written after lock path loss',
+      )
+      await assert.rejects(storage.list('governor-proposal'), refusesCode('store-failure'))
+      await assert.rejects(
+        storage.close(),
+        (error: unknown) =>
+          error instanceof QuicksilverRefusal &&
+          error.code === 'store-failure' &&
+          error.message.includes('lock ownership was lost'),
+        'close does not report success when the lock file path was replaced or deleted',
+      )
+    } finally {
+      await storage.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('LK9: the process lock refuses non-Linux platforms with no fallback', async () => {
+  const dir = await tempDir('governor-lk9-')
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  try {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    await assert.rejects(
+      acquireGovernorProcessLock(join(dir, 'governor.lock')),
+      (error: unknown) =>
+        error instanceof QuicksilverRefusal &&
+        error.code === 'store-failure' &&
+        error.message.includes('unsupported on darwin') &&
+        error.message.includes('no fallback'),
+    )
+    assert.equal(existsSync(join(dir, 'governor.lock')), false, 'no lock file is created on an unsupported platform')
+  } finally {
+    Object.defineProperty(process, 'platform', originalPlatform)
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('CW3: failed writes leave no temp files and retry-safe new attempt ids do not reuse an attempt', async () => {
   const dir = await tempDir('governor-cw3-')
   try {

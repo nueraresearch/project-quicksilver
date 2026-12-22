@@ -28,6 +28,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from 'node:fs'
@@ -84,13 +85,16 @@ function fsyncDirectorySync(path: string): void {
  * belongs to the parent's descriptor, not to the helper process: helper exit
  * or death cannot release it. Ownership ends only when the parent closes the
  * descriptor (normal release) or the parent process exits or crashes. The
- * lock file is created once and never unlinked or replaced. Unsupported
- * platforms fail closed; there is no PID/socket fallback.
+ * lock file is created once and never unlinked or replaced. Only Linux is
+ * accepted by the platform gate; other platforms fail closed with no
+ * PID/socket fallback. Ownership checks also verify that the lock file path
+ * still resolves to the open locked descriptor's device and inode, so an
+ * external replacement or deletion of the path is detected and fails closed.
  */
 export async function acquireGovernorProcessLock(lockPath: string): Promise<GovernorProcessLock> {
   if (typeof lockPath !== 'string' || lockPath.trim() === '') refuse('invalid-input', 'A governor lock path is required.')
-  if (process.platform !== 'linux' && process.platform !== 'darwin') {
-    refuse('store-failure', `Single-host governor storage locking is unsupported on ${process.platform}; no fallback is used.`)
+  if (process.platform !== 'linux') {
+    refuse('store-failure', `Single-host governor storage locking is supported only on linux; unsupported on ${process.platform}; no fallback is used.`)
   }
   const check = spawnSync('flock', ['--version'], { encoding: 'utf8' })
   if (check.error !== undefined || check.status !== 0) {
@@ -156,15 +160,37 @@ export async function acquireGovernorProcessLock(lockPath: string): Promise<Gove
     refuse('store-failure', `The governor lock helper exited with status ${String(helper.status)}.`)
   }
 
+  // Verify that the lock file path still resolves to the same device and
+  // inode as the open locked descriptor. A missing path, permission or stat
+  // failure, or a different file at the path returns false and fails closed.
+  const pathMatchesDescriptor = (): boolean => {
+    try {
+      const current = statSync(lockPath)
+      return current.dev === lockDev && current.ino === lockIno
+    } catch {
+      return false
+    }
+  }
+  // Confirm path identity before returning success on acquisition.
+  if (!pathMatchesDescriptor()) {
+    try {
+      closeSync(lockFd)
+    } catch {
+      // Best effort on the failure path.
+    }
+    refuse('store-failure', `Governor process lock ownership was lost: the lock file path no longer refers to the locked file after acquisition: ${lockPath}`)
+  }
+
   let held = true
   const ownsDescriptor = (): boolean => {
     if (!held) return false
     try {
       const descriptor = fstatSync(lockFd)
-      return descriptor.dev === lockDev && descriptor.ino === lockIno
+      if (descriptor.dev !== lockDev || descriptor.ino !== lockIno) return false
     } catch {
       return false
     }
+    return pathMatchesDescriptor()
   }
   return {
     path: lockPath,
@@ -182,6 +208,7 @@ export async function acquireGovernorProcessLock(lockPath: string): Promise<Gove
       } catch {
         ownsLockFile = false
       }
+      const pathIntact = pathMatchesDescriptor()
       // Mark not held before closing. Closing the parent's last descriptor to
       // this open file description releases the kernel lock.
       held = false
@@ -191,6 +218,11 @@ export async function acquireGovernorProcessLock(lockPath: string): Promise<Gove
         } catch {
           // The descriptor was already lost; the lock is not held.
         }
+      }
+      // Never report a successful close when the path no longer refers to the
+      // locked file. The descriptor is closed above; the loss stays permanent.
+      if (!pathIntact) {
+        refuse('store-failure', `Governor process lock ownership was lost: the lock file path no longer refers to the locked file: ${lockPath}`)
       }
     },
   }
