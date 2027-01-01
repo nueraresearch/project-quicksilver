@@ -16,9 +16,11 @@
 
 import { randomUUID } from 'node:crypto'
 import {
-  appendFileSync,
   closeSync,
+  constants,
   existsSync,
+  fchmodSync,
+  fstatSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -28,7 +30,7 @@ import {
 } from 'node:fs'
 import { dirname } from 'node:path'
 
-import { QuicksilverRefusal, errorMessage, isPlainObject } from '../utils/refusal.ts'
+import { QuicksilverRefusal, errorMessage, isPlainObject, refuse } from '../utils/refusal.ts'
 import { canonicalJson, sha256Hex } from './canonical.ts'
 
 export const GOVERNOR_AUDIT_GENESIS = '0'.repeat(64)
@@ -46,7 +48,7 @@ export interface GovernorAuditEntry extends GovernorAuditEventInput {
   hash: string
 }
 
-interface StoredAuditEnvelope {
+export interface StoredAuditEnvelope {
   seq: number
   at: string
   event: string
@@ -62,6 +64,15 @@ export interface GovernorAuditVerification {
   errors: string[]
 }
 
+/**
+ * Narrow audit integrity failure port. It exposes only the ability to record
+ * verification errors; it does not expose the audit log, its path, or any
+ * other storage internals.
+ */
+export interface AuditIntegrityScope {
+  recordIntegrityFailure(errors: readonly string[]): void
+}
+
 function fsyncDirectorySync(path: string): void {
   let fd: number | undefined
   try {
@@ -70,6 +81,86 @@ function fsyncDirectorySync(path: string): void {
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
+}
+
+/**
+ * Append one integrity-failure record to the failure file. The path is
+ * hardened on Linux only, with no fallback:
+ * - the final path component must not be a symlink (O_NOFOLLOW),
+ * - the target must be a regular file,
+ * - an existing file must be owned by the effective user and have mode 0600,
+ * - a new file is created with mode 0600.
+ * Unexpected permissions, ownership, symlinks, and non-regular files refuse with
+ * `store-failure` before anything is written.
+ */
+export function appendIntegrityFailureRecord(path: string, at: string, errors: readonly string[]): void {
+  if (process.platform !== 'linux') {
+    refuse(
+      'store-failure',
+      `Audit integrity failure records are supported only on linux; unsupported on ${process.platform}; no fallback is used.`,
+    )
+  }
+  const expectedUid = process.geteuid?.() ?? process.getuid?.()
+  if (typeof expectedUid !== 'number') {
+    refuse('store-failure', 'The current process user could not be determined for the audit integrity failure record.')
+  }
+  const line = `${JSON.stringify({ at, errors: [...errors] })}\n`
+  const baseFlags = constants.O_WRONLY | constants.O_APPEND | constants.O_NONBLOCK
+  let fd: number | undefined
+  let created = false
+  try {
+    try {
+      fd = openSync(path, baseFlags | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+      created = true
+    } catch (createError) {
+      if ((createError as NodeJS.ErrnoException).code !== 'EEXIST') {
+        refuse('store-failure', `The governor audit integrity failure record could not be created safely: ${errorMessage(createError)}`)
+      }
+      try {
+        fd = openSync(path, baseFlags | constants.O_NOFOLLOW)
+      } catch (openError) {
+        if ((openError as NodeJS.ErrnoException).code === 'ELOOP') {
+          refuse('store-failure', `The governor audit integrity failure record path must not be a symlink: ${path}`)
+        }
+        refuse('store-failure', `The governor audit integrity failure record could not be opened safely: ${errorMessage(openError)}`)
+      }
+    }
+    const info = fstatSync(fd)
+    if (!info.isFile()) {
+      refuse('store-failure', `The governor audit integrity failure record path must be a regular file: ${path}`)
+    }
+    if (info.uid !== expectedUid) {
+      refuse('store-failure', `The governor audit integrity failure record must be owned by the current process user: ${path}`)
+    }
+    if (created) {
+      fchmodSync(fd, 0o600)
+    } else if ((info.mode & 0o7777) !== 0o600) {
+      const found = (info.mode & 0o7777).toString(8).padStart(4, '0')
+      refuse(
+        'store-failure',
+        `The governor audit integrity failure record has unexpected permissions ${found}; expected 0600: ${path}`,
+      )
+    }
+    writeSync(fd, line, undefined, 'utf8')
+    fsyncSync(fd)
+    closeSync(fd)
+    fd = undefined
+    fsyncDirectorySync(dirname(path))
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd)
+      } catch {
+        // Preserve the original refusal.
+      }
+    }
+    if (error instanceof QuicksilverRefusal) throw error
+    refuse('store-failure', `The governor audit integrity failure record could not be written: ${errorMessage(error)}`)
+  }
+}
+
+function appendIntegrityFailure(path: string, clock: () => Date, errors: readonly string[]): void {
+  appendIntegrityFailureRecord(path, clock().toISOString(), errors)
 }
 
 function entryHash(body: Omit<StoredAuditEnvelope, 'hash'>): string {
@@ -136,11 +227,11 @@ export class GovernorAuditLog {
   }
 
   /**
-   * Verify the chain and its checkpoint from disk. A failure is recorded in
-   * the append-only integrity-failure file before it is returned, so a
-   * tampered log leaves evidence even when the operation refuses.
+   * Verify the chain and its checkpoint from disk without writing anything.
+   * Callers that need failure persistence call `verify` or their own
+   * integrity-failure scope.
    */
-  verify(): GovernorAuditVerification {
+  inspect(): GovernorAuditVerification {
     const errors: string[] = []
     const entries: StoredAuditEnvelope[] = []
 
@@ -206,8 +297,28 @@ export class GovernorAuditLog {
       errors.push('The audit head checkpoint exists but the audit log is missing.')
     }
 
-    const verification: GovernorAuditVerification = { valid: errors.length === 0, entries, errors }
-    if (!verification.valid) this.recordIntegrityFailure(errors)
+    return { valid: errors.length === 0, entries, errors }
+  }
+
+  /**
+   * Verify the chain and its checkpoint from disk. A failure is recorded in
+   * the append-only integrity-failure file before it is returned, so a
+   * tampered log leaves evidence even when the operation refuses. A caller
+   * may pass a narrow integrity scope instead of the default failure file.
+   */
+  verify(scope?: AuditIntegrityScope): GovernorAuditVerification {
+    const verification = this.inspect()
+    if (!verification.valid) {
+      if (scope !== undefined) {
+        scope.recordIntegrityFailure(verification.errors)
+      } else {
+        try {
+          appendIntegrityFailure(this.failurePath, this.clock, verification.errors)
+        } catch {
+          // The refusal is thrown regardless; the failure file is best effort.
+        }
+      }
+    }
     return verification
   }
 
@@ -276,15 +387,4 @@ export class GovernorAuditLog {
     return { ...entry, details: { ...entry.details } }
   }
 
-  private recordIntegrityFailure(errors: readonly string[]): void {
-    try {
-      appendFileSync(
-        this.failurePath,
-        `${JSON.stringify({ at: this.clock().toISOString(), errors: [...errors] })}\n`,
-        { encoding: 'utf8', mode: 0o600 },
-      )
-    } catch {
-      // The refusal is thrown regardless; the failure file is best effort.
-    }
-  }
 }

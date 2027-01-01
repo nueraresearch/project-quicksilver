@@ -44,7 +44,15 @@ import {
 } from '../repository/index.ts'
 import { errorMessage, isPlainObject, QuicksilverRefusal, refuse, type RefusalCode } from '../utils/refusal.ts'
 import type { NewOntologyRecord, OntologyRecord, TenantScope } from '../utils/types.ts'
-import { GovernorAuditLog } from './audit.ts'
+import {
+  GovernorAuditLog,
+  appendIntegrityFailureRecord,
+  type AuditIntegrityScope,
+  type GovernorAuditEntry,
+  type GovernorAuditEventInput,
+  type GovernorAuditVerification,
+  type StoredAuditEnvelope,
+} from './audit.ts'
 import { canonicalJson, sha256Hex } from './canonical.ts'
 import { GOVERNOR_PRINCIPALS, GOVERNOR_TENANT_ID } from './types.ts'
 
@@ -243,6 +251,7 @@ export type RecoveryClassification =
 
 export type RecoveryLogKind =
   | 'operation-attempt'
+  | 'audit-only'
   | 'operation-writes-applied'
   | 'operation-commit'
   | 'operation-completed'
@@ -561,10 +570,30 @@ export interface BusinessEventInput {
   details?: Record<string, unknown>
 }
 
+export type AuditOnlyOutcome = 'completed' | 'failed'
+
+export interface AuditOnlyAttemptInput {
+  attemptId?: string
+  actor: string
+  action?: string
+  purpose: string
+}
+
+export interface AuditOnlyCompletionInput {
+  outcome: AuditOnlyOutcome
+  sideEffect: string
+}
+
 export interface AttemptState {
   attemptId: string
   actor: string
   action?: string
+  auditOnly?: boolean
+  purpose?: string
+  outcome?: AuditOnlyOutcome
+  sideEffect?: string
+  businessWrites?: number
+  completedAt?: string
   plannedWrites: PlannedWrite[]
   receipt?: ReceiptWrite[]
   commit?: { businessEvent?: BusinessEventInput; auditSeq?: number }
@@ -613,6 +642,52 @@ export interface OperationResult {
   classification?: never
 }
 
+export interface BeginAttemptInput {
+  attemptId?: string
+  actor: string
+  action?: string
+  plannedWrites: Array<OperationWriteInput>
+}
+
+export interface PerformOperationInput {
+  attemptId?: string
+  actor: string
+  action?: string
+  writes: OperationWriteInput[]
+  businessEvent?: BusinessEventInput
+}
+
+/**
+ * Narrow gated port for lifecycle code. It exposes only serialized gated
+ * operations inside one operation scope. It does not expose the repository,
+ * the raw audit log, the recovery log, the lock path, or `serialize`.
+ */
+interface GovernorOperationScopeHandle {
+  scope: GovernorOperationScope
+  deactivate(): Promise<void>
+}
+
+export interface GovernorOperationScope {
+  now(): Date
+  appendAuditEvidence(input: GovernorAuditEventInput): GovernorAuditEntry
+  verifyAudit(): GovernorAuditVerification
+  auditEntries(): StoredAuditEnvelope[]
+  get(type: NewOntologyRecord['type'], id: string): Promise<OntologyRecord | undefined>
+  list(type: NewOntologyRecord['type']): Promise<OntologyRecord[]>
+  readRecordForRecovery(type: NewOntologyRecord['type'], id: string): Promise<OntologyRecord | undefined>
+  beginAttempt(input: BeginAttemptInput): Promise<AttemptState>
+  writeRecord(attemptId: string, index: number, record: NewOntologyRecord): Promise<OntologyRecord>
+  recordWritesApplied(attemptId: string): Promise<ReceiptWrite[]>
+  recordBusinessCommit(
+    attemptId: string,
+    businessEvent: BusinessEventInput,
+  ): Promise<{ attemptId: string; businessEvent: BusinessEventInput; auditSeq: number }>
+  completeAttempt(attemptId: string): Promise<void>
+  performOperation(input: PerformOperationInput): Promise<OperationResult>
+  beginAuditOnlyAttempt(input: AuditOnlyAttemptInput): Promise<AttemptState>
+  completeAuditOnlyAttempt(attemptId: string, input: AuditOnlyCompletionInput): Promise<void>
+}
+
 function assertInside(parent: string, child: string): void {
   const relativePath = relative(resolve(parent), resolve(child))
   if (relativePath === '' || relativePath.startsWith('..') || isAbsolute(relativePath) || relativePath.split(sep).includes('..')) {
@@ -658,11 +733,39 @@ function readAttempts(entries: RecoveryLogEntry[], errors: string[]): Map<string
       })
       continue
     }
+    if (entry.kind === 'audit-only') {
+      if (existing !== undefined) {
+        errors.push(`Attempt ${entry.attemptId} has more than one open event.`)
+        continue
+      }
+      const planned = entry.details.plannedWrites
+      const actor = typeof entry.details.actor === 'string' ? entry.details.actor : ''
+      const purpose = typeof entry.details.purpose === 'string' ? entry.details.purpose : ''
+      if (!Array.isArray(planned) || planned.length !== 0 || actor === '' || purpose.trim() === '') {
+        errors.push(`Attempt ${entry.attemptId} has a malformed audit-only open event.`)
+        continue
+      }
+      attempts.set(entry.attemptId, {
+        attemptId: entry.attemptId,
+        actor,
+        ...(typeof entry.details.action === 'string' ? { action: entry.details.action } : {}),
+        auditOnly: true,
+        purpose,
+        plannedWrites: [],
+        completed: false,
+        classifications: [],
+      })
+      continue
+    }
     if (existing === undefined) {
       errors.push(`Recovery entry ${entry.seq} refers to unknown attempt ${entry.attemptId}.`)
       continue
     }
     if (entry.kind === 'operation-writes-applied') {
+      if (existing.auditOnly === true) {
+        errors.push(`Attempt ${entry.attemptId} is audit-only and cannot have a writes-applied receipt.`)
+        continue
+      }
       if (existing.receipt !== undefined) {
         errors.push(`Attempt ${entry.attemptId} has more than one writes-applied receipt.`)
         continue
@@ -673,6 +776,10 @@ function readAttempts(entries: RecoveryLogEntry[], errors: string[]): Map<string
       }
       existing.receipt = entry.details.writes as ReceiptWrite[]
     } else if (entry.kind === 'operation-commit') {
+      if (existing.auditOnly === true) {
+        errors.push(`Attempt ${entry.attemptId} is audit-only and cannot have a commit event.`)
+        continue
+      }
       if (existing.commit !== undefined) {
         errors.push(`Attempt ${entry.attemptId} has more than one commit event.`)
         continue
@@ -684,7 +791,34 @@ function readAttempts(entries: RecoveryLogEntry[], errors: string[]): Map<string
         ...(typeof entry.details.auditSeq === 'number' ? { auditSeq: entry.details.auditSeq } : {}),
       }
     } else if (entry.kind === 'operation-completed') {
-      existing.completed = true
+      if (existing.completed) {
+        errors.push(`Attempt ${entry.attemptId} has more than one completion event.`)
+        continue
+      }
+      if (existing.auditOnly === true) {
+        const outcome = entry.details.outcome
+        const sideEffect = entry.details.sideEffect
+        const businessWrites = entry.details.businessWrites
+        const completedAt = entry.details.completedAt
+        if (
+          (outcome !== 'completed' && outcome !== 'failed') ||
+          typeof sideEffect !== 'string' ||
+          sideEffect.trim() === '' ||
+          businessWrites !== 0 ||
+          typeof completedAt !== 'string' ||
+          completedAt.trim() === ''
+        ) {
+          errors.push(`Attempt ${entry.attemptId} has a malformed audit-only completion event.`)
+          continue
+        }
+        existing.completed = true
+        existing.outcome = outcome
+        existing.sideEffect = sideEffect
+        existing.businessWrites = 0
+        existing.completedAt = completedAt
+      } else {
+        existing.completed = true
+      }
     } else if (entry.kind === 'classification') {
       if (typeof entry.event !== 'string' || entry.event.trim() === '') {
         errors.push(`Attempt ${entry.attemptId} has a classification without an event name.`)
@@ -728,6 +862,9 @@ export class GovernorStorage {
   readonly recoveryLog: GovernorRecoveryLog
   private readonly lock: GovernorProcessLock
   private readonly scope: TenantScope
+  private readonly clock: () => Date
+  private readonly auditIntegrityFailurePath: string
+  private readonly auditIntegrityScope: AuditIntegrityScope
   private readonly attempts = new Map<string, AttemptState>()
   private readonly blocked = new Set<string>()
   private failClosed = false
@@ -738,6 +875,7 @@ export class GovernorStorage {
 
   private constructor(
     options: GovernorStorageOptions,
+    clock: () => Date,
     lock: GovernorProcessLock,
     repository: TenantRepository,
     audit: GovernorAuditLog,
@@ -753,6 +891,20 @@ export class GovernorStorage {
     this.audit = audit
     this.recoveryLog = recoveryLog
     this.scope = GOVERNOR_STATE_SCOPE
+    this.clock = clock
+    this.auditIntegrityFailurePath = join(options.stateDir, 'governor-audit.jsonl.integrity-failures')
+    this.auditIntegrityScope = Object.freeze({
+      recordIntegrityFailure: (errors: readonly string[]): void => {
+        if (!Array.isArray(errors) || errors.some((entry) => typeof entry !== 'string')) {
+          refuse('invalid-input', 'Audit integrity failure errors must be a list of strings.')
+        }
+        try {
+          appendIntegrityFailureRecord(this.auditIntegrityFailurePath, this.clock().toISOString(), errors)
+        } catch (error) {
+          refuse('store-failure', `The governor audit integrity failure record could not be written: ${errorMessage(error)}`)
+        }
+      },
+    })
     this.report = {
       performed: false,
       attempts: [],
@@ -799,6 +951,7 @@ export class GovernorStorage {
       )
       const storage = new GovernorStorage(
         { ...options, stateDir },
+        clock,
         lock,
         repository,
         audit,
@@ -876,12 +1029,53 @@ export class GovernorStorage {
   // Public queued primitives
   // -------------------------------------------------------------------------
 
-  async beginAttempt(input: {
-    attemptId?: string
-    actor: string
-    action?: string
-    plannedWrites: Array<OperationWriteInput>
-  }): Promise<AttemptState> {
+  /** Time from the same injected clock used by the repository and the audit log. This has no durable side effect and does not check lock ownership. */
+  now(): Date {
+    return new Date(this.clock().getTime())
+  }
+
+  async appendAuditEvidence(input: GovernorAuditEventInput): Promise<GovernorAuditEntry> {
+    return this.serialize(() => this.appendAuditEvidenceInternal(input))
+  }
+
+  async verifyAudit(): Promise<GovernorAuditVerification> {
+    return this.serialize(() => this.verifyAuditInternal())
+  }
+
+  async auditEntries(): Promise<StoredAuditEnvelope[]> {
+    return this.serialize(() => this.auditEntriesInternal())
+  }
+
+  async beginAuditOnlyAttempt(input: AuditOnlyAttemptInput): Promise<AttemptState> {
+    return this.serialize(() => this.beginAuditOnlyAttemptInternal(input))
+  }
+
+  async completeAuditOnlyAttempt(attemptId: string, input: AuditOnlyCompletionInput): Promise<void> {
+    await this.serialize(() => this.completeAuditOnlyAttemptInternal(attemptId, input))
+  }
+
+  /**
+   * Run one lifecycle operation inside one FIFO serialized scope. Audit evidence
+   * access and governed writes in the task stay ordered together, and the task
+   * receives only the narrow gated port, never raw storage internals.
+   */
+  async withOperationScope<T>(task: (scope: GovernorOperationScope) => Promise<T> | T): Promise<T> {
+    if (typeof task !== 'function') refuse('invalid-input', 'An operation scope needs a task function.')
+    return this.serialize(async () => {
+      this.ensureReady()
+      const handle = this.createOperationScope()
+      try {
+        return await task(handle.scope)
+      } finally {
+        // The scope ends when the callback settles. New scope calls refuse at
+        // once, and the serialization slot is held until every async scope
+        // operation already started has settled.
+        await handle.deactivate()
+      }
+    })
+  }
+
+  async beginAttempt(input: BeginAttemptInput): Promise<AttemptState> {
     return this.serialize(() => this.beginAttemptInternal(input))
   }
 
@@ -913,86 +1107,20 @@ export class GovernorStorage {
    * attempt event -> per-record tokenized writes -> writes-applied receipt ->
    * business commit event -> ledger completion.
    */
-  async performOperation(input: {
-    attemptId?: string
-    actor: string
-    action?: string
-    writes: OperationWriteInput[]
-    businessEvent?: BusinessEventInput
-  }): Promise<OperationResult> {
-    return this.serialize(async () => {
-      this.ensureReady()
-      if (!Array.isArray(input.writes)) refuse('invalid-input', 'Operation writes must be a list.')
-      const attempt = await this.beginAttemptInternal({
-        ...(input.attemptId === undefined ? {} : { attemptId: input.attemptId }),
-        actor: input.actor,
-        ...(input.action === undefined ? {} : { action: input.action }),
-        plannedWrites: input.writes,
-      })
-      const records: OntologyRecord[] = []
-      try {
-        for (const [index, write] of input.writes.entries()) {
-          records.push(
-            await this.writeRecordInternal(attempt.attemptId, index, {
-              id: write.id,
-              type: write.type,
-              fields: write.fields,
-              ...(write.expectedRev === undefined ? {} : { expectedRev: write.expectedRev }),
-            }),
-          )
-        }
-      } catch (error) {
-        if (error instanceof DurableWriteError && error.durabilityUncertain) {
-          this.recordDurabilityUncertain(attempt.attemptId, error)
-          throw error
-        }
-        // A non-directory-fsync failure never produces a receipt or commit.
-        // Leave the attempt for recovery classification; do not retry.
-        if (this.latest(attempt.attemptId) === undefined) {
-          this.tryClassify(attempt.attemptId, records.length === 0 ? 'operation-abandoned' : 'operation-partial', {
-            reason: `live write failure: ${errorMessage(error)}`,
-          })
-        }
-        throw error
-      }
-      if (this.blocked.has(attempt.attemptId)) {
-        refuse('store-failure', `Attempt ${attempt.attemptId} is blocked and requires explicit resolution.`)
-      }
-      const receipt = await this.recordWritesAppliedInternal(attempt.attemptId)
-      let committedBusinessEvent: OperationResult['businessEvent']
-      if (input.businessEvent !== undefined) {
-        const committed = await this.recordBusinessCommitInternal(attempt.attemptId, input.businessEvent)
-        committedBusinessEvent = { ...committed.businessEvent, auditSeq: committed.auditSeq }
-      }
-      await this.completeAttemptInternal(attempt.attemptId)
-      return {
-        attemptId: attempt.attemptId,
-        records,
-        receipt,
-        ...(committedBusinessEvent === undefined ? {} : { businessEvent: committedBusinessEvent }),
-      }
-    })
+  async performOperation(input: PerformOperationInput): Promise<OperationResult> {
+    return this.serialize(() => this.performOperationInternal(input))
   }
 
   async get(type: NewOntologyRecord['type'], id: string): Promise<OntologyRecord | undefined> {
-    return this.serialize(() => {
-      this.ensureReady()
-      return this.repository.get(this.scope, type, id)
-    })
+    return this.serialize(() => this.getInternal(type, id))
   }
 
   async list(type: NewOntologyRecord['type']): Promise<OntologyRecord[]> {
-    return this.serialize(() => {
-      this.ensureReady()
-      return this.repository.list(this.scope, type)
-    })
+    return this.serialize(() => this.listInternal(type))
   }
 
   async readRecordForRecovery(type: NewOntologyRecord['type'], id: string): Promise<OntologyRecord | undefined> {
-    return this.serialize(() => {
-      this.ensureReady()
-      return this.repository.readForRecovery(this.scope, type, id)
-    })
+    return this.serialize(() => this.readRecordForRecoveryInternal(type, id))
   }
 
   /** Internal-recovery read that always reads the actual recovered durable file. */
@@ -1006,6 +1134,281 @@ export class GovernorStorage {
   // -------------------------------------------------------------------------
   // Internal protocol methods (already inside the FIFO queue)
   // -------------------------------------------------------------------------
+
+  private createOperationScope(): GovernorOperationScopeHandle {
+    let active = true
+    const pending = new Set<Promise<void>>()
+    const inactiveRefusal = (): QuicksilverRefusal =>
+      new QuicksilverRefusal(
+        'conflict',
+        'The governor operation scope has ended; scope operations are refused after the enclosing task settles.',
+      )
+    const requireActive = (): void => {
+      if (!active) throw inactiveRefusal()
+    }
+    const track = <R>(operation: () => Promise<R>): Promise<R> => {
+      if (!active) return Promise.reject(inactiveRefusal())
+      let result: Promise<R>
+      try {
+        result = Promise.resolve(operation())
+      } catch (error) {
+        return Promise.reject(error)
+      }
+      const done = result.then(
+        () => {
+          pending.delete(done)
+        },
+        () => {
+          pending.delete(done)
+        },
+      )
+      pending.add(done)
+      return result
+    }
+    const scope: GovernorOperationScope = {
+      now: () => {
+        requireActive()
+        return this.now()
+      },
+      appendAuditEvidence: (input) => {
+        requireActive()
+        return this.appendAuditEvidenceInternal(input)
+      },
+      verifyAudit: () => {
+        requireActive()
+        return this.verifyAuditInternal()
+      },
+      auditEntries: () => {
+        requireActive()
+        return this.auditEntriesInternal()
+      },
+      get: (type, id) => track(() => this.getInternal(type, id)),
+      list: (type) => track(() => this.listInternal(type)),
+      readRecordForRecovery: (type, id) => track(() => this.readRecordForRecoveryInternal(type, id)),
+      beginAttempt: (input) => track(() => this.beginAttemptInternal(input)),
+      writeRecord: (attemptId, index, record) => track(() => this.writeRecordInternal(attemptId, index, record)),
+      recordWritesApplied: (attemptId) => track(() => this.recordWritesAppliedInternal(attemptId)),
+      recordBusinessCommit: (attemptId, businessEvent) =>
+        track(() => this.recordBusinessCommitInternal(attemptId, businessEvent)),
+      completeAttempt: (attemptId) => track(() => this.completeAttemptInternal(attemptId)),
+      performOperation: (input) => track(() => this.performOperationInternal(input)),
+      beginAuditOnlyAttempt: (input) => track(() => this.beginAuditOnlyAttemptInternal(input)),
+      completeAuditOnlyAttempt: (attemptId, input) =>
+        track(() => this.completeAuditOnlyAttemptInternal(attemptId, input)),
+    }
+    return {
+      scope: Object.freeze(scope),
+      async deactivate(): Promise<void> {
+        active = false
+        while (pending.size > 0) {
+          await Promise.all([...pending])
+        }
+      },
+    }
+  }
+
+  private auditIntegrityFailureMessage(errors: readonly string[]): string {
+    return `Governor audit integrity check failed (audit-integrity-invalid): ${errors.join(' ')}`
+  }
+
+  /**
+   * Storage-internal audit check. It does not call `ensureReady()`: callers
+   * first pass the gated readiness check. An invalid audit set makes storage
+   * fail closed as `audit-integrity-invalid` before the failure record is
+   * written through the narrow integrity scope.
+   */
+  private withAuditIntegrityFailure(): GovernorAuditVerification {
+    const verification = this.audit.inspect()
+    if (verification.valid) return verification
+    this.failClosed = true
+    this.failClosedReason = `audit-integrity-invalid: ${verification.errors.join(' ')}`
+    try {
+      this.auditIntegrityScope.recordIntegrityFailure(verification.errors)
+    } catch (error) {
+      this.report.integrityFailures.push(`Audit integrity failure record could not be written: ${errorMessage(error)}`)
+    }
+    return verification
+  }
+
+  private appendAuditEvidenceInternal(input: GovernorAuditEventInput): GovernorAuditEntry {
+    this.ensureReady()
+    if (!isPlainObject(input)) refuse('invalid-input', 'Audit evidence needs an event and actor.')
+    if (typeof input.event !== 'string' || input.event.trim() === '') {
+      refuse('invalid-input', 'A governor audit event name is required.')
+    }
+    if (typeof input.actor !== 'string' || input.actor.trim() === '') {
+      refuse('invalid-input', 'A governor audit actor is required.')
+    }
+    if (input.details !== undefined) {
+      if (!isPlainObject(input.details)) refuse('invalid-input', 'Audit evidence details must be an object.')
+      if (Object.prototype.hasOwnProperty.call(input.details, 'attemptId')) {
+        refuse('invalid-input', 'Audit evidence details must not include attemptId; only a business commit audit entry may carry it.')
+      }
+    }
+    const verification = this.withAuditIntegrityFailure()
+    if (!verification.valid) refuse('conflict', this.auditIntegrityFailureMessage(verification.errors))
+    try {
+      return this.audit.append({
+        event: input.event,
+        actor: input.actor,
+        ...(input.details === undefined ? {} : { details: { ...input.details } }),
+      })
+    } catch (error) {
+      this.failClosed = true
+      this.failClosedReason = `audit evidence append failed: ${errorMessage(error)}`
+      throw error
+    }
+  }
+
+  private verifyAuditInternal(): GovernorAuditVerification {
+    this.ensureReady()
+    return this.withAuditIntegrityFailure()
+  }
+
+  private auditEntriesInternal(): StoredAuditEnvelope[] {
+    this.ensureReady()
+    const verification = this.withAuditIntegrityFailure()
+    if (!verification.valid) refuse('conflict', this.auditIntegrityFailureMessage(verification.errors))
+    return verification.entries
+  }
+
+  private getInternal(type: NewOntologyRecord['type'], id: string): Promise<OntologyRecord | undefined> {
+    this.ensureReady()
+    return this.repository.get(this.scope, type, id)
+  }
+
+  private listInternal(type: NewOntologyRecord['type']): Promise<OntologyRecord[]> {
+    this.ensureReady()
+    return this.repository.list(this.scope, type)
+  }
+
+  private readRecordForRecoveryInternal(type: NewOntologyRecord['type'], id: string): Promise<OntologyRecord | undefined> {
+    this.ensureReady()
+    return this.repository.readForRecovery(this.scope, type, id)
+  }
+
+  private async performOperationInternal(input: PerformOperationInput): Promise<OperationResult> {
+    this.ensureReady()
+    if (!Array.isArray(input.writes)) refuse('invalid-input', 'Operation writes must be a list.')
+    const attempt = await this.beginAttemptInternal({
+      ...(input.attemptId === undefined ? {} : { attemptId: input.attemptId }),
+      actor: input.actor,
+      ...(input.action === undefined ? {} : { action: input.action }),
+      plannedWrites: input.writes,
+    })
+    const records: OntologyRecord[] = []
+    try {
+      for (const [index, write] of input.writes.entries()) {
+        records.push(
+          await this.writeRecordInternal(attempt.attemptId, index, {
+            id: write.id,
+            type: write.type,
+            fields: write.fields,
+            ...(write.expectedRev === undefined ? {} : { expectedRev: write.expectedRev }),
+          }),
+        )
+      }
+    } catch (error) {
+      if (error instanceof DurableWriteError && error.durabilityUncertain) {
+        this.recordDurabilityUncertain(attempt.attemptId, error)
+        throw error
+      }
+      // A non-directory-fsync failure never produces a receipt or commit.
+      // Leave the attempt for recovery classification; do not retry.
+      if (this.latest(attempt.attemptId) === undefined) {
+        this.tryClassify(attempt.attemptId, records.length === 0 ? 'operation-abandoned' : 'operation-partial', {
+          reason: `live write failure: ${errorMessage(error)}`,
+        })
+      }
+      throw error
+    }
+    if (this.blocked.has(attempt.attemptId)) {
+      refuse('store-failure', `Attempt ${attempt.attemptId} is blocked and requires explicit resolution.`)
+    }
+    const receipt = await this.recordWritesAppliedInternal(attempt.attemptId)
+    let committedBusinessEvent: OperationResult['businessEvent']
+    if (input.businessEvent !== undefined) {
+      const committed = await this.recordBusinessCommitInternal(attempt.attemptId, input.businessEvent)
+      committedBusinessEvent = { ...committed.businessEvent, auditSeq: committed.auditSeq }
+    }
+    await this.completeAttemptInternal(attempt.attemptId)
+    return {
+      attemptId: attempt.attemptId,
+      records,
+      receipt,
+      ...(committedBusinessEvent === undefined ? {} : { businessEvent: committedBusinessEvent }),
+    }
+  }
+
+  private async beginAuditOnlyAttemptInternal(input: AuditOnlyAttemptInput): Promise<AttemptState> {
+    this.ensureReady()
+    if (!isPlainObject(input) || typeof input.actor !== 'string' || input.actor.trim() === '') {
+      refuse('invalid-input', 'An audit-only attempt needs an actor.')
+    }
+    if (typeof input.purpose !== 'string' || input.purpose.trim() === '') {
+      refuse('invalid-input', 'An audit-only attempt needs a purpose.')
+    }
+    const attemptId = input.attemptId === undefined ? `attempt-${randomUUID()}` : this.attemptIdOf(input.attemptId)
+    if (this.attempts.has(attemptId)) refuse('conflict', `Governor operation attempt ${attemptId} already exists.`)
+    this.recoveryLog.append({
+      kind: 'audit-only',
+      attemptId,
+      details: {
+        actor: input.actor,
+        ...(input.action === undefined ? {} : { action: input.action }),
+        purpose: input.purpose,
+        plannedWrites: [],
+      },
+    })
+    const attempt: AttemptState = {
+      attemptId,
+      actor: input.actor,
+      ...(input.action === undefined ? {} : { action: input.action }),
+      auditOnly: true,
+      purpose: input.purpose,
+      plannedWrites: [],
+      completed: false,
+      classifications: [],
+    }
+    this.attempts.set(attemptId, attempt)
+    return { ...attempt, plannedWrites: [], classifications: [] }
+  }
+
+  private async completeAuditOnlyAttemptInternal(attemptIdInput: string, input: AuditOnlyCompletionInput): Promise<void> {
+    this.ensureReady()
+    const attemptId = this.attemptIdOf(attemptIdInput)
+    const attempt = this.assertAttempt(attemptId)
+    if (attempt.auditOnly !== true) refuse('invalid-input', `Attempt ${attemptId} is not an audit-only attempt.`)
+    if (attempt.completed) refuse('conflict', `Attempt ${attemptId} already has a completion event.`)
+    if (!isPlainObject(input) || (input.outcome !== 'completed' && input.outcome !== 'failed')) {
+      refuse('invalid-input', 'An audit-only completion outcome must be completed or failed.')
+    }
+    if (typeof input.sideEffect !== 'string' || input.sideEffect.trim() === '') {
+      refuse('invalid-input', 'An audit-only completion needs a side effect description.')
+    }
+    const completedAt = this.clock().toISOString()
+    try {
+      this.recoveryLog.append({
+        kind: 'operation-completed',
+        attemptId,
+        details: {
+          outcome: input.outcome,
+          sideEffect: input.sideEffect,
+          businessWrites: 0,
+          completedAt,
+        },
+      })
+    } catch (error) {
+      this.failClosed = true
+      this.failClosedReason = `completion event append failed for attempt ${attemptId}: ${errorMessage(error)}`
+      throw error
+    }
+    attempt.completed = true
+    attempt.outcome = input.outcome
+    attempt.sideEffect = input.sideEffect
+    attempt.businessWrites = 0
+    attempt.completedAt = completedAt
+  }
 
   private latest(attemptId: string): string | undefined {
     const attempt = this.attempts.get(attemptId)
@@ -1026,12 +1429,7 @@ export class GovernorStorage {
     return value.trim()
   }
 
-  private async beginAttemptInternal(input: {
-    attemptId?: string
-    actor: string
-    action?: string
-    plannedWrites: Array<OperationWriteInput>
-  }): Promise<AttemptState> {
+  private async beginAttemptInternal(input: BeginAttemptInput): Promise<AttemptState> {
     this.ensureReady()
     if (!isPlainObject(input) || typeof input.actor !== 'string' || input.actor.trim() === '') {
       refuse('invalid-input', 'A storage attempt needs an actor.')
@@ -1174,6 +1572,7 @@ export class GovernorStorage {
     this.ensureReady()
     const attemptId = this.attemptIdOf(attemptIdInput)
     const attempt = this.assertAttempt(attemptId)
+    if (attempt.auditOnly === true) refuse('invalid-input', `Attempt ${attemptId} is audit-only and cannot have a writes-applied receipt.`)
     if (attempt.receipt !== undefined) refuse('conflict', `Attempt ${attemptId} already has a writes-applied receipt.`)
     const writes: ReceiptWrite[] = attempt.plannedWrites.map((write) => ({
       type: write.type,
@@ -1197,6 +1596,7 @@ export class GovernorStorage {
     this.ensureReady()
     const attemptId = this.attemptIdOf(attemptIdInput)
     const attempt = this.assertAttempt(attemptId)
+    if (attempt.auditOnly === true) refuse('invalid-input', `Attempt ${attemptId} is audit-only and cannot have a commit event.`)
     if (attempt.receipt === undefined) {
       refuse('conflict', `Attempt ${attemptId} needs a writes-applied receipt before a business commit event.`)
     }
@@ -1205,6 +1605,8 @@ export class GovernorStorage {
       refuse('invalid-input', 'A business commit event needs an event name.')
     }
     const actor = businessEvent.actor ?? attempt.actor
+    const verification = this.withAuditIntegrityFailure()
+    if (!verification.valid) refuse('conflict', this.auditIntegrityFailureMessage(verification.errors))
     let auditEntry: ReturnType<GovernorAuditLog['append']>
     try {
       auditEntry = this.audit.append({
@@ -1253,6 +1655,8 @@ export class GovernorStorage {
     this.ensureReady()
     const attemptId = this.attemptIdOf(attemptIdInput)
     const attempt = this.assertAttempt(attemptId)
+    if (attempt.auditOnly === true) refuse('invalid-input', `Attempt ${attemptId} is audit-only; use completeAuditOnlyAttempt.`)
+    if (attempt.completed) refuse('conflict', `Attempt ${attemptId} already has a completion event.`)
     if (attempt.commit === undefined) refuse('conflict', `Attempt ${attemptId} cannot complete without a commit event.`)
     try {
       this.recoveryLog.append({
@@ -1448,7 +1852,9 @@ export class GovernorStorage {
     }
 
     if (planned.length === 0) {
-      this.tryClassify(attempt.attemptId, 'operation-abandoned', { reason: 'attempt has no planned writes' })
+      this.tryClassify(attempt.attemptId, 'operation-abandoned', {
+        reason: attempt.auditOnly === true ? 'audit-only attempt has no completion event' : 'attempt has no planned writes',
+      })
       return
     }
     if (matched === planned.length) {

@@ -227,6 +227,100 @@ protocol on the same lock file path:
   callers must use the `GovernorStorage` methods; direct field access is an
   internal/test path, not a protected host operation.
 
+## Gate 1 step 1: audit read-only support, integrity-failure persistence, operation scopes
+
+Step 1 only is implemented on top of `4f3a327`. Recovery integration (step 2),
+migration (step 3), lifecycle and charter integration (step 4), and host wiring
+and shutdown (step 5) are not implemented.
+
+- **Gated audit and time methods:** `GovernorStorage` and the narrow
+  `GovernorOperationScope` expose `now()`, `appendAuditEvidence(input)`,
+  `verifyAudit()`, and `auditEntries()`. `now()` reads the same injected clock
+  as the repository and does not check lock ownership because it has no durable
+  access. The audit methods run through the serialization point and
+  `ensureReady()` where they touch durable state. `appendAuditEvidence` refuses
+  `attemptId` in `details` so recovery cannot mistake evidence for a business
+  commit. Business commit audit entries from `recordBusinessCommit` may include
+  `attemptId` in `details`; historical audit entries are not rewritten.
+- **Operation scope:** `withOperationScope(task)` runs one lifecycle operation
+  inside one serialized task. It passes a frozen `GovernorOperationScope` with
+  only the gated methods (reads, attempts, writes, audit methods, audit-only
+  journal methods, and `now`). It does not expose `repository`, `audit`,
+  `recoveryLog`, `serialize`, or paths. Audit evidence access and governed
+  writes inside the task stay in one serialized operation.
+- **Operation-scope lifetime:** freezing the object is not the lifetime
+  boundary. The scope ends when the task callback settles, whether it resolves
+  or throws. In its `finally` block, `withOperationScope` marks the scope
+  inactive, then waits until every async operation already started through that
+  scope has settled before it releases the serialization slot. A retained scope
+  refuses every method call after the task settles (including `now()`) with
+  `conflict` and the message `The governor operation scope has ended; scope
+  operations are refused after the enclosing task settles.` No retained scope
+  can start new durable work after its enclosing call completes.
+- **In-flight async scope operations:** an async scope call that was started
+  before the task settled is not cancelled. It finishes inside the same
+  serialized scope slot: `withOperationScope` does not return and the next
+  queued FIFO task does not start until that operation settles. A caller does
+  not have to await it before returning from the callback, but the queue stays
+  held until it settles.
+  - **Limits:** the mechanism does not interrupt an operation that is already
+    running, and it does not impose a timeout. If a fire-and-forget scope
+    operation never settles, `withOperationScope` and the FIFO queue wait
+    indefinitely. A scope object cannot be reactivated. The lifetime check
+    protects only calls made through `GovernorOperationScope`; direct
+    `GovernorStorage` method calls remain separately serialized by the FIFO
+    queue, and direct access to the exposed `repository`, `audit`, and
+    `recoveryLog` fields remains outside this boundary (see the advisory-lock
+    boundary above). It also does not prevent a callback from copying data it
+    legitimately read during the scope.
+- **Integrity-failure persistence:** `GovernorAuditLog.inspect()` verifies
+  without writing. Evidence-only audit calls first pass `ensureReady()`, then
+  the storage-internal `withAuditIntegrityFailure()` (which does not call
+  `ensureReady()`). On an invalid audit set it sets permanent fail-closed state
+  with reason `audit-integrity-invalid` before writing the failure record
+  through `AuditIntegrityScope`. `AuditIntegrityScope` exposes only
+  `recordIntegrityFailure(errors)`, which appends one JSON line `{at, errors}`
+  to the fixed `<stateDir>/governor-audit.jsonl.integrity-failures` file with
+  append plus fsync. A failure-record write error does not hide the fail-closed
+  state. The standalone `GovernorAuditLog.verify()` still records its own
+  failure file for existing audit callers. The failure-file path is hardened on
+  Linux only, with no fallback (same platform gate as the process lock): a
+  non-Linux platform refuses with `store-failure` before any file is created.
+  The final path component is opened with `O_NOFOLLOW`, so a symlink refuses
+  with `store-failure` and its target is not written. The target must be a
+  regular file: a directory, FIFO, socket, or device refuses before writing.
+  A new file is created with `O_CREAT|O_EXCL` and mode `0600` and is then fixed
+  to `0600` with `fchmod`. An existing file must be owned by the effective user
+  and have mode `0600` (special bits are included in the check). Unexpected
+  permissions or ownership refuse with `store-failure` instead of writing
+  through the existing file. All checks are made on the opened descriptor
+  (`fstat`) before any write. If the failure-path write refuses (for example a
+  symlink, non-regular file, loose permissions, foreign ownership, or a
+  non-Linux platform), the fail-closed `audit-integrity-invalid` state stays
+  set, no failure record is appended, and the write error is recorded in
+  `recoveryReport().integrityFailures`.
+  - **Limits:** the hardening covers the final path component through the
+    opened descriptor. It does not check or lock parent directories of the
+    state directory, so replacement of an ancestor directory is outside this
+    boundary. A hard link to another file that is owned by the same effective
+    user and has mode `0600` is indistinguishable from a normal failure file
+    and would be appended to. Ownership is checked against the effective user
+    identity of the process, so a process running as another user (for example
+    root) refuses a failure file owned by a different user. The standalone
+    `GovernorAuditLog.verify()` still treats failure-record persistence as best
+    effort: it catches the refusal, returns the invalid verification result,
+    and its `verifyOrThrow()` caller refuses; it does not write through the
+    refused path.
+- **Audit-only attempt journaling:** `beginAuditOnlyAttempt` appends a recovery
+  log entry with `kind: "audit-only"`, `purpose`, actor and `plannedWrites: []`.
+  `completeAuditOnlyAttempt` appends an `operation-completed` entry with
+  `outcome: "completed" | "failed"`, `sideEffect`, `businessWrites: 0`, and
+  `completedAt`. No receipt or business commit entry is written. An open entry
+  with no completion recovers as F0 `operation-abandoned` and is not blocked.
+  A completion entry closes the attempt. Duplicate completion entries, malformed
+  audit-only completions, completion without an open entry, and write or commit
+  entries on an audit-only attempt fail closed as recovery protocol errors.
+
 ## Test coverage in this stage
 
 Executed tests are in `quicksilver/governor/storage.test.ts` and the existing
@@ -239,6 +333,18 @@ follow-up corrections add LK8 (lock file path replacement or deletion is
 detected and storage stays fail closed) and LK9 (non-Linux platform is refused
 with no fallback).
 
+Gate 1 step 1 adds AR1-AR11 and AO1-AO3: `now()` clock identity, evidence
+append and `attemptId` refusal, fail-closed `audit-integrity-invalid` with the
+fixed-path durable failure record, operation-scope serialization and narrow
+surface, `ensureReady()` on evidence-only calls after lock loss, retained-scope
+refusal after its task settles (AR6), in-flight async scope operations settling
+inside the serialized scope before the queue advances (AR7), integrity-failure
+record normal create and append path with mode `0600` (AR8), refusal of
+symlinks, directories, and FIFOs without writing through them (AR9), refusal of
+loose existing permissions and foreign ownership (AR10), refusal of non-Linux
+platforms with no fallback (AR11), audit-only open and completion entries,
+abandoned audit-only recovery, and duplicate or conflicting completion refusal.
+
 Proposed design tests not executed in this stage: the remaining NS2-NS16,
 DI6-DI12, CW4-CW13, NW8-NW10, RC8-RC12, RO9-RO13, AT6-AT8, and
 platform-specific unsupported-filesystem matrix tests. Running on a real
@@ -246,4 +352,4 @@ non-Linux platform is not tested; LK9 injects a non-Linux `process.platform`
 value. The earlier review package
 `docs/governor/STORAGE-FOUNDATION-LOCK-CORRECTION-REVIEW-86b79fe.md` is the
 unchanged snapshot for commit `86b79fe`; this document records the current
-state after the follow-up corrections.
+state after the follow-up corrections and step 1.

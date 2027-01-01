@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { closeSync, existsSync, openSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
-import { mkdtemp, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -22,12 +22,15 @@ import {
   probeDurableFilesystemSync,
 } from '../repository/index.ts'
 import { QuicksilverRefusal } from '../utils/refusal.ts'
+import { GovernorAuditLog } from './audit.ts'
 import {
   GOVERNOR_STATE_SCOPE,
   GovernorRecoveryLog,
   acquireGovernorProcessLock,
   openGovernorStorage,
+  type GovernorOperationScope,
   type GovernorStorage,
+  type OperationResult,
   type RecoveryLogEntry,
 } from './storage.ts'
 
@@ -38,6 +41,14 @@ const clock = (): Date => new Date(AT.getTime() + clockTick++ * 1000)
 
 function refusesCode(code: string) {
   return (error: unknown): boolean => error instanceof QuicksilverRefusal && error.code === code
+}
+
+function scopeEndedRefusal(error: unknown): boolean {
+  return (
+    error instanceof QuicksilverRefusal &&
+    error.code === 'conflict' &&
+    error.message.includes('operation scope has ended')
+  )
 }
 
 async function tempDir(prefix: string): Promise<string> {
@@ -1435,5 +1446,700 @@ test('CW3: failed writes leave no temp files and retry-safe new attempt ids do n
     }
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AR1: now() returns time from the storage clock used by the repository', async () => {
+  const dir = await tempDir('governor-ar1-')
+  const fixed = new Date('2026-12-23T10:00:00.000Z')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock: () => fixed })
+    try {
+      assert.equal(storage.now().toISOString(), fixed.toISOString())
+      assert.equal(storage.now().toISOString(), storage.repository.now().toISOString())
+      const changed = storage.now()
+      changed.setUTCFullYear(1999)
+      assert.equal(storage.now().toISOString(), fixed.toISOString())
+    } finally {
+      await storage.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AR2: appendAuditEvidence writes a hash-chained evidence entry and refuses attemptId in details', async () => {
+  const dir = await tempDir('governor-ar2-')
+  try {
+    await withStorage(
+      async (storage) => {
+        const first = await storage.appendAuditEvidence({
+          event: 'evidence-only',
+          actor: 'tester',
+          details: { reason: 'refused' },
+        })
+        assert.equal(first.seq, 1)
+        assert.equal(first.event, 'evidence-only')
+        assert.deepEqual(first.details, { reason: 'refused' })
+        const second = await storage.appendAuditEvidence({ event: 'second', actor: 'tester' })
+        assert.equal(second.prevHash, first.hash)
+        await assert.rejects(
+          storage.appendAuditEvidence({ event: 'bad', actor: 'tester', details: { attemptId: 'attempt-1' } }),
+          (error: unknown) =>
+            error instanceof QuicksilverRefusal && error.code === 'invalid-input' && error.message.includes('attemptId'),
+        )
+        assert.equal(storage.isFailClosed(), false, 'invalid evidence input does not poison storage')
+        const entries = await storage.auditEntries()
+        assert.equal(entries.length, 2)
+        assert.equal(entries[1]?.event, 'second')
+        assert.equal((await storage.verifyAudit()).valid, true)
+      },
+      { dir },
+    )
+    const audit = new GovernorAuditLog(join(dir, 'governor-audit.jsonl'), clock)
+    assert.equal(audit.verify().valid, true)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AR3: an invalid audit set fails closed as audit-integrity-invalid with a fixed-path durable failure record', async () => {
+  for (const call of ['verifyAudit', 'auditEntries', 'appendAuditEvidence'] as const) {
+    const dir = await tempDir(`governor-ar3-${call}-`)
+    try {
+      const storage = await openGovernorStorage({ stateDir: dir, clock })
+      await storage.appendAuditEvidence({ event: 'first', actor: 'tester', details: { n: 1 } })
+      const auditPath = join(dir, 'governor-audit.jsonl')
+      const lines = (await readFile(auditPath, 'utf8')).trim().split('\n')
+      const altered = JSON.parse(lines[0]!)
+      altered.details.n = 999
+      await writeFile(auditPath, `${JSON.stringify(altered)}\n`, 'utf8')
+      if (call === 'verifyAudit') {
+        const verification = await storage.verifyAudit()
+        assert.equal(verification.valid, false)
+        assert.ok(verification.errors.some((error) => error.includes('altered')))
+      } else if (call === 'auditEntries') {
+        await assert.rejects(
+          storage.auditEntries(),
+          (error: unknown) =>
+            error instanceof QuicksilverRefusal &&
+            error.code === 'conflict' &&
+            error.message.includes('audit-integrity-invalid'),
+        )
+      } else {
+        await assert.rejects(
+          storage.appendAuditEvidence({ event: 'second', actor: 'tester' }),
+          (error: unknown) =>
+            error instanceof QuicksilverRefusal &&
+            error.code === 'conflict' &&
+            error.message.includes('audit-integrity-invalid'),
+        )
+      }
+      assert.equal(storage.isFailClosed(), true, call)
+      assert.ok(storage.failClosedError()?.message.includes('audit-integrity-invalid'), call)
+      const failurePath = join(dir, 'governor-audit.jsonl.integrity-failures')
+      assert.equal(existsSync(failurePath), true, call)
+      const failures = (await readFile(failurePath, 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { at: string; errors: string[] })
+      assert.equal(failures.length, 1, call)
+      assert.equal(typeof failures[0]!.at, 'string')
+      assert.ok(Array.isArray(failures[0]!.errors) && failures[0]!.errors.length > 0)
+      assert.equal((await stat(failurePath)).mode & 0o777, 0o600)
+      await storage.close()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+
+  const dir = await tempDir('governor-ar3-unwritable-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.appendAuditEvidence({ event: 'first', actor: 'tester' })
+    const auditPath = join(dir, 'governor-audit.jsonl')
+    await writeFile(auditPath, `${await readFile(auditPath, 'utf8')}{"bad":true}\n`, 'utf8')
+    await mkdir(join(dir, 'governor-audit.jsonl.integrity-failures'))
+    const verification = await storage.verifyAudit()
+    assert.equal(verification.valid, false)
+    assert.equal(storage.isFailClosed(), true)
+    assert.ok(storage.failClosedError()?.message.includes('audit-integrity-invalid'))
+    assert.ok(
+      storage
+        .recoveryReport()
+        .integrityFailures.some((message) => message.includes('could not be written')),
+    )
+    await storage.close()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AR8: integrity-failure record normal path creates mode 0600 and appends to an existing mode-0600 file', { skip: process.platform !== 'linux' }, async () => {
+  const dir = await tempDir('governor-ar8-')
+  try {
+    const auditPath = join(dir, 'governor-audit.jsonl')
+    const failurePath = `${auditPath}.integrity-failures`
+    const audit = new GovernorAuditLog(auditPath, clock)
+    audit.append({ event: 'one', actor: 'tester' })
+    const lines = (await readFile(auditPath, 'utf8')).trim().split('\n')
+    const altered = JSON.parse(lines[0]!)
+    altered.details.injected = true
+    await writeFile(auditPath, `${JSON.stringify(altered)}\n`, 'utf8')
+    assert.equal(audit.verify().valid, false)
+    assert.equal((await stat(failurePath)).mode & 0o777, 0o600)
+    assert.equal(audit.verify().valid, false)
+    const failures = (await readFile(failurePath, 'utf8')).trim().split('\n')
+    assert.equal(failures.length, 2)
+    assert.equal((await stat(failurePath)).mode & 0o777, 0o600)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AR9: integrity-failure record path refuses symlinks and non-regular files without writing through', { skip: process.platform !== 'linux' }, async () => {
+  for (const variant of ['symlink', 'directory', 'fifo'] as const) {
+    const dir = await tempDir(`governor-ar9-${variant}-`)
+    try {
+      const storage = await openGovernorStorage({ stateDir: dir, clock })
+      await storage.appendAuditEvidence({ event: 'first', actor: 'tester' })
+      const auditPath = join(dir, 'governor-audit.jsonl')
+      await writeFile(auditPath, `${await readFile(auditPath, 'utf8')}{"bad":true}\n`, 'utf8')
+      const failurePath = join(dir, 'governor-audit.jsonl.integrity-failures')
+      const targetPath = join(dir, 'outside-target.txt')
+      if (variant === 'symlink') {
+        await writeFile(targetPath, 'untouched\n', 'utf8')
+        await symlink(targetPath, failurePath)
+      } else if (variant === 'directory') {
+        await mkdir(failurePath)
+      } else {
+        const made = spawnSync('mkfifo', [failurePath])
+        assert.equal(made.status, 0, 'mkfifo succeeds')
+      }
+      const verification = await storage.verifyAudit()
+      assert.equal(verification.valid, false, variant)
+      assert.equal(storage.isFailClosed(), true, variant)
+      assert.ok(storage.failClosedError()?.message.includes('audit-integrity-invalid'), variant)
+      assert.ok(
+        storage
+          .recoveryReport()
+          .integrityFailures.some((message) => message.includes('could not be written')),
+        variant,
+      )
+      if (variant === 'symlink') {
+        assert.equal(await readFile(targetPath, 'utf8'), 'untouched\n', 'symlink target is not written through')
+      } else if (variant === 'directory') {
+        assert.deepEqual(await readdir(failurePath), [], 'directory is not written into')
+      }
+      await storage.close()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('AR10: integrity-failure record path refuses loose permissions and foreign ownership', { skip: process.platform !== 'linux' }, async () => {
+  {
+    const dir = await tempDir('governor-ar10-mode-')
+    try {
+      const storage = await openGovernorStorage({ stateDir: dir, clock })
+      await storage.appendAuditEvidence({ event: 'first', actor: 'tester' })
+      const auditPath = join(dir, 'governor-audit.jsonl')
+      await writeFile(auditPath, `${await readFile(auditPath, 'utf8')}{"bad":true}\n`, 'utf8')
+      const failurePath = join(dir, 'governor-audit.jsonl.integrity-failures')
+      await writeFile(failurePath, 'existing\n', 'utf8')
+      await chmod(failurePath, 0o644)
+      const verification = await storage.verifyAudit()
+      assert.equal(verification.valid, false)
+      assert.equal(storage.isFailClosed(), true)
+      assert.ok(
+        storage
+          .recoveryReport()
+          .integrityFailures.some((message) => message.includes('unexpected permissions 0644')),
+      )
+      assert.equal(await readFile(failurePath, 'utf8'), 'existing\n', 'no record is appended to the loose file')
+      assert.equal((await stat(failurePath)).mode & 0o777, 0o644, 'existing permissions are not changed')
+      await storage.close()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+
+  {
+    const dir = await tempDir('governor-ar10-uid-')
+    const originalEuid = Object.getOwnPropertyDescriptor(process, 'geteuid')!
+    try {
+      const storage = await openGovernorStorage({ stateDir: dir, clock })
+      await storage.appendAuditEvidence({ event: 'first', actor: 'tester' })
+      const auditPath = join(dir, 'governor-audit.jsonl')
+      await writeFile(auditPath, `${await readFile(auditPath, 'utf8')}{"bad":true}\n`, 'utf8')
+      const failurePath = join(dir, 'governor-audit.jsonl.integrity-failures')
+      await writeFile(failurePath, 'existing\n', { encoding: 'utf8', mode: 0o600 })
+      await chmod(failurePath, 0o600)
+      const expected = typeof process.geteuid === 'function' ? process.geteuid() : 0
+      Object.defineProperty(process, 'geteuid', { value: () => expected + 1, configurable: true })
+      try {
+        const verification = await storage.verifyAudit()
+        assert.equal(verification.valid, false)
+        assert.equal(storage.isFailClosed(), true)
+        assert.ok(
+          storage
+            .recoveryReport()
+            .integrityFailures.some((message) => message.includes('owned by the current process user')),
+        )
+        assert.equal(await readFile(failurePath, 'utf8'), 'existing\n', 'no record is appended to the foreign file')
+      } finally {
+        Object.defineProperty(process, 'geteuid', originalEuid)
+      }
+      await storage.close()
+    } finally {
+      Object.defineProperty(process, 'geteuid', originalEuid)
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('AR11: integrity-failure record path refuses non-Linux platforms with no fallback', { skip: process.platform !== 'linux' }, async () => {
+  const dir = await tempDir('governor-ar11-')
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.appendAuditEvidence({ event: 'first', actor: 'tester' })
+    const auditPath = join(dir, 'governor-audit.jsonl')
+    await writeFile(auditPath, `${await readFile(auditPath, 'utf8')}{"bad":true}\n`, 'utf8')
+    try {
+      Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+      const verification = await storage.verifyAudit()
+      assert.equal(verification.valid, false)
+      assert.equal(storage.isFailClosed(), true)
+      assert.ok(
+        storage
+          .recoveryReport()
+          .integrityFailures.some((message) => message.includes('supported only on linux')),
+      )
+      assert.equal(
+        existsSync(join(dir, 'governor-audit.jsonl.integrity-failures')),
+        false,
+        'no failure record is created',
+      )
+    } finally {
+      Object.defineProperty(process, 'platform', originalPlatform)
+    }
+    await storage.close()
+  } finally {
+    Object.defineProperty(process, 'platform', originalPlatform)
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AR4: operation scope keeps audit evidence and governed writes serialized and hides raw storage internals', async () => {
+  const dir = await tempDir('governor-ar4-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const events: string[] = []
+      let release!: () => void
+      const gate = new Promise<void>((resolveGate) => {
+        release = resolveGate
+      })
+      const scoped = storage.withOperationScope(async (scope) => {
+        events.push('scope-start')
+        assert.equal(Object.isFrozen(scope), true)
+        assert.deepEqual(Object.keys(scope).sort(), [
+          'appendAuditEvidence',
+          'auditEntries',
+          'beginAttempt',
+          'beginAuditOnlyAttempt',
+          'completeAttempt',
+          'completeAuditOnlyAttempt',
+          'get',
+          'list',
+          'now',
+          'performOperation',
+          'readRecordForRecovery',
+          'recordBusinessCommit',
+          'recordWritesApplied',
+          'verifyAudit',
+          'writeRecord',
+        ])
+        for (const hidden of [
+          'repository',
+          'audit',
+          'recoveryLog',
+          'serialize',
+          'stateDir',
+          'recordsDir',
+          'auditPath',
+          'lockPath',
+          'close',
+        ]) {
+          assert.equal(hidden in scope, false, `scope must not expose ${hidden}`)
+        }
+        assert.ok(scope.now() instanceof Date)
+        const evidence = scope.appendAuditEvidence({
+          event: 'scope-evidence',
+          actor: 'tester',
+          details: { step: 1 },
+        })
+        assert.equal(evidence.seq, 1)
+        const attempt = await scope.beginAttempt({
+          attemptId: 'scope-attempt',
+          actor: 'tester',
+          plannedWrites: [{ type: 'governor-proposal', id: 'proposal-scope', fields: { value: 1 } }],
+        })
+        await scope.writeRecord(attempt.attemptId, 0, {
+          id: 'proposal-scope',
+          type: 'governor-proposal',
+          fields: { value: 1 },
+        })
+        await scope.recordWritesApplied(attempt.attemptId)
+        const commit = await scope.recordBusinessCommit(attempt.attemptId, {
+          event: 'proposal-scoped',
+          details: { n: 1 },
+        })
+        assert.equal(commit.businessEvent.event, 'proposal-scoped')
+        await scope.completeAttempt(attempt.attemptId)
+        await gate
+        events.push('scope-end')
+        assert.equal((await scope.get('governor-proposal', 'proposal-scope'))?.fields.value, 1)
+        return 'done'
+      })
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20))
+      const queued = storage.appendAuditEvidence({ event: 'after-scope', actor: 'tester' }).then(() => events.push('after-scope'))
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20))
+      assert.deepEqual(events, ['scope-start'], 'the operation scope holds the serialization point while open')
+      release()
+      assert.equal(await scoped, 'done')
+      await queued
+      assert.deepEqual(events, ['scope-start', 'scope-end', 'after-scope'])
+      const entries = await storage.auditEntries()
+      assert.deepEqual(
+        entries.map((entry) => entry.event),
+        ['scope-evidence', 'proposal-scoped', 'after-scope'],
+      )
+      assert.equal(entries[1]?.details.attemptId, 'scope-attempt')
+      const result = await storage.withOperationScope((scope) =>
+        scope.performOperation({
+          attemptId: 'scope-perform',
+          actor: 'tester',
+          writes: [{ type: 'governor-proposal', id: 'proposal-perform', fields: { value: 2 } }],
+          businessEvent: { event: 'performed' },
+        }),
+      )
+      assert.equal(result.records[0]?.fields.value, 2)
+    } finally {
+      await storage.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AR5: evidence-only audit calls go through ensureReady and fail closed after lock loss', { skip: process.platform !== 'linux' }, async () => {
+  const dir = await tempDir('governor-ar5-')
+  const storage = await openGovernorStorage({ stateDir: dir, clock })
+  try {
+    await storage.appendAuditEvidence({ event: 'before', actor: 'tester' })
+    const lockFd = findOpenFdForPath(storage.lockPath)
+    closeSync(lockFd)
+    assert.ok(storage.now() instanceof Date)
+    await assert.rejects(
+      storage.appendAuditEvidence({ event: 'after', actor: 'tester' }),
+      (error: unknown) =>
+        error instanceof QuicksilverRefusal &&
+        error.code === 'store-failure' &&
+        error.message.includes('lock ownership was lost'),
+    )
+    assert.equal(storage.isFailClosed(), true)
+    await assert.rejects(storage.verifyAudit(), refusesCode('store-failure'))
+    await assert.rejects(storage.auditEntries(), refusesCode('store-failure'))
+    const raw = (await readFile(join(dir, 'governor-audit.jsonl'), 'utf8')).trim().split('\n')
+    assert.equal(raw.length, 1, 'no audit entry is appended after lock loss')
+    await assert.rejects(
+      storage.beginAuditOnlyAttempt({ attemptId: 'audit-only-lost', actor: 'tester', purpose: 'refusal' }),
+      refusesCode('store-failure'),
+    )
+  } finally {
+    await storage.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AR6: a retained operation scope refuses operations after its enclosing task settles', async () => {
+  const dir = await tempDir('governor-ar6-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      let retained: GovernorOperationScope | undefined
+      const result = await storage.withOperationScope((scope) => {
+        retained = scope
+        scope.appendAuditEvidence({ event: 'inside-scope', actor: 'tester' })
+        return 'settled'
+      })
+      assert.equal(result, 'settled')
+      assert.ok(retained !== undefined)
+      const scope = retained
+      const auditBefore = await storage.auditEntries()
+      const recoveryBefore = storage.recoveryLog.readState().entries.length
+      assert.throws(() => scope.now(), scopeEndedRefusal)
+      assert.throws(() => scope.appendAuditEvidence({ event: 'after-scope', actor: 'tester' }), scopeEndedRefusal)
+      assert.throws(() => scope.verifyAudit(), scopeEndedRefusal)
+      assert.throws(() => scope.auditEntries(), scopeEndedRefusal)
+      await assert.rejects(scope.get('governor-proposal', 'proposal-1'), scopeEndedRefusal)
+      await assert.rejects(scope.list('governor-proposal'), scopeEndedRefusal)
+      await assert.rejects(scope.readRecordForRecovery('governor-proposal', 'proposal-1'), scopeEndedRefusal)
+      await assert.rejects(
+        scope.beginAttempt({ attemptId: 'retained-attempt', actor: 'tester', plannedWrites: [] }),
+        scopeEndedRefusal,
+      )
+      await assert.rejects(
+        scope.writeRecord('retained-attempt', 0, { id: 'retained-record', type: 'governor-proposal', fields: { value: 1 } }),
+        scopeEndedRefusal,
+      )
+      await assert.rejects(scope.recordWritesApplied('retained-attempt'), scopeEndedRefusal)
+      await assert.rejects(
+        scope.recordBusinessCommit('retained-attempt', { event: 'retained' }),
+        scopeEndedRefusal,
+      )
+      await assert.rejects(scope.completeAttempt('retained-attempt'), scopeEndedRefusal)
+      await assert.rejects(
+        scope.performOperation({
+          attemptId: 'retained-perform',
+          actor: 'tester',
+          writes: [{ type: 'governor-proposal', id: 'retained-record', fields: { value: 1 } }],
+          businessEvent: { event: 'retained' },
+        }),
+        scopeEndedRefusal,
+      )
+      await assert.rejects(
+        scope.beginAuditOnlyAttempt({ attemptId: 'retained-audit-only', actor: 'tester', purpose: 'after' }),
+        scopeEndedRefusal,
+      )
+      await assert.rejects(
+        scope.completeAuditOnlyAttempt('retained-audit-only', { outcome: 'completed', sideEffect: 'none' }),
+        scopeEndedRefusal,
+      )
+      assert.deepEqual(await storage.auditEntries(), auditBefore)
+      assert.equal(storage.recoveryLog.readState().entries.length, recoveryBefore)
+      assert.equal(existsSync(recordPath(dir, 'governor-proposal', 'retained-record')), false)
+      assert.equal(storage.isFailClosed(), false)
+      assert.deepEqual(storage.blockedAttempts(), [])
+    } finally {
+      await storage.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AR7: async scope operations started before the task settles finish inside the serialized scope boundary', async () => {
+  const dir = await tempDir('governor-ar7-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const events: string[] = []
+      let retained: GovernorOperationScope | undefined
+      let inFlight: Promise<OperationResult> | undefined
+      const scopeDone = storage.withOperationScope((scope) => {
+        retained = scope
+        inFlight = scope.performOperation({
+          attemptId: 'in-flight',
+          actor: 'tester',
+          writes: [{ type: 'governor-proposal', id: 'proposal-in-flight', fields: { value: 7 } }],
+          businessEvent: { event: 'in-flight-commit' },
+        })
+        void inFlight.then(() => events.push('in-flight-settled'))
+        events.push('task-returning')
+        return 'task-settled'
+      })
+      const queued = storage
+        .appendAuditEvidence({ event: 'queued-after-scope', actor: 'tester' })
+        .then(() => events.push('queued-ran'))
+      assert.equal(await scopeDone, 'task-settled')
+      assert.equal((await inFlight)?.records[0]?.fields.value, 7)
+      await queued
+      assert.deepEqual(events, ['task-returning', 'in-flight-settled', 'queued-ran'])
+      await assert.rejects(
+        retained!.performOperation({
+          attemptId: 'after-in-flight',
+          actor: 'tester',
+          writes: [{ type: 'governor-proposal', id: 'proposal-after', fields: { value: 8 } }],
+        }),
+        scopeEndedRefusal,
+      )
+      const entries = await storage.auditEntries()
+      assert.deepEqual(
+        entries.map((entry) => entry.event),
+        ['in-flight-commit', 'queued-after-scope'],
+      )
+      assert.equal(existsSync(recordPath(dir, 'governor-proposal', 'proposal-after')), false)
+    } finally {
+      await storage.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AO1: audit-only attempt journaling records an open entry and a completion entry with zero business writes', async () => {
+  const dir = await tempDir('governor-ao1-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    const open = await storage.beginAuditOnlyAttempt({
+      attemptId: 'audit-only-1',
+      actor: 'tester',
+      purpose: 'refusal-evidence',
+    })
+    assert.equal(open.auditOnly, true)
+    assert.equal(open.purpose, 'refusal-evidence')
+    assert.deepEqual(open.plannedWrites, [])
+    const evidence = await storage.appendAuditEvidence({
+      event: 'evaluation-refused',
+      actor: 'tester',
+      details: { reason: 'status' },
+    })
+    assert.equal(evidence.seq, 1)
+    await storage.completeAuditOnlyAttempt('audit-only-1', {
+      outcome: 'completed',
+      sideEffect: 'audit-evidence-appended',
+    })
+    await storage.beginAuditOnlyAttempt({ attemptId: 'audit-only-2', actor: 'tester', purpose: 'append-failed' })
+    await storage.completeAuditOnlyAttempt('audit-only-2', { outcome: 'failed', sideEffect: 'none' })
+    const log = new GovernorRecoveryLog(join(dir, 'recovery-log.jsonl'), clock)
+    const entries = log.readState().entries
+    const opened = entries.find((entry) => entry.kind === 'audit-only' && entry.attemptId === 'audit-only-1')
+    assert.deepEqual(opened?.details, { actor: 'tester', purpose: 'refusal-evidence', plannedWrites: [] })
+    const completed = entries.find((entry) => entry.kind === 'operation-completed' && entry.attemptId === 'audit-only-1')
+    assert.equal(completed?.details.outcome, 'completed')
+    assert.equal(completed?.details.sideEffect, 'audit-evidence-appended')
+    assert.equal(completed?.details.businessWrites, 0)
+    assert.equal(typeof completed?.details.completedAt, 'string')
+    const failed = entries.find((entry) => entry.kind === 'operation-completed' && entry.attemptId === 'audit-only-2')
+    assert.equal(failed?.details.outcome, 'failed')
+    assert.equal(
+      entries.some((entry) => entry.kind === 'operation-writes-applied' || entry.kind === 'operation-commit'),
+      false,
+    )
+    await storage.close()
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const report = recovered.recoveryReport()
+      assert.deepEqual(report.blocked, [])
+      const attempt = report.attempts.find((entry) => entry.attemptId === 'audit-only-1')
+      assert.equal(attempt?.auditOnly, true)
+      assert.equal(attempt?.completed, true)
+      assert.equal(attempt?.outcome, 'completed')
+      assert.equal(attempt?.sideEffect, 'audit-evidence-appended')
+      assert.equal(attempt?.businessWrites, 0)
+      assert.equal(attempt?.classifications.length, 0)
+      const failedAttempt = report.attempts.find((entry) => entry.attemptId === 'audit-only-2')
+      assert.equal(failedAttempt?.outcome, 'failed')
+      assert.equal(recovered.isFailClosed(), false)
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AO2: an open audit-only attempt with no completion recovers as operation-abandoned and is not blocked', async () => {
+  const dir = await tempDir('governor-ao2-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.beginAuditOnlyAttempt({
+      attemptId: 'audit-only-open',
+      actor: 'tester',
+      purpose: 'refusal-evidence',
+    })
+    await storage.close()
+    const recovered = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const report = recovered.recoveryReport()
+      assert.deepEqual(report.blocked, [])
+      const attempt = report.attempts.find((entry) => entry.attemptId === 'audit-only-open')
+      assert.equal(attempt?.auditOnly, true)
+      assert.equal(attempt?.completed, false)
+      const latest = attempt?.classifications.at(-1)
+      assert.equal(latest?.event, 'operation-abandoned')
+      assert.equal(latest?.details.reason, 'audit-only attempt has no completion event')
+      assert.equal(recovered.isFailClosed(), false)
+      const evidence = await recovered.appendAuditEvidence({ event: 'after-recovery', actor: 'tester' })
+      assert.equal(evidence.seq, 1)
+    } finally {
+      await recovered.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AO3: duplicate or conflicting audit-only completions fail closed', async () => {
+  const liveDir = await tempDir('governor-ao3-live-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: liveDir, clock })
+    try {
+      await storage.beginAuditOnlyAttempt({ attemptId: 'audit-only-live', actor: 'tester', purpose: 'refusal-evidence' })
+      await storage.completeAuditOnlyAttempt('audit-only-live', { outcome: 'completed', sideEffect: 'none' })
+      await assert.rejects(
+        storage.completeAuditOnlyAttempt('audit-only-live', { outcome: 'failed', sideEffect: 'none' }),
+        refusesCode('conflict'),
+      )
+      await storage.beginAttempt({ attemptId: 'normal-attempt', actor: 'tester', plannedWrites: [] })
+      await assert.rejects(
+        storage.completeAuditOnlyAttempt('normal-attempt', { outcome: 'completed', sideEffect: 'none' }),
+        refusesCode('invalid-input'),
+      )
+    } finally {
+      await storage.close()
+    }
+  } finally {
+    await rm(liveDir, { recursive: true, force: true })
+  }
+
+  for (const variant of ['duplicate-completion', 'malformed-completion', 'conflicting-writes', 'completion-without-open'] as const) {
+    const dir = await tempDir(`governor-ao3-${variant}-`)
+    try {
+      const storage = await openGovernorStorage({ stateDir: dir, clock })
+      if (variant !== 'completion-without-open') {
+        await storage.beginAuditOnlyAttempt({ attemptId: 'audit-only-1', actor: 'tester', purpose: 'refusal-evidence' })
+      }
+      await storage.close()
+      const log = new GovernorRecoveryLog(join(dir, 'recovery-log.jsonl'), clock)
+      const completion = {
+        outcome: 'completed',
+        sideEffect: 'none',
+        businessWrites: 0,
+        completedAt: AT.toISOString(),
+      }
+      if (variant === 'duplicate-completion') {
+        log.append({ kind: 'operation-completed', attemptId: 'audit-only-1', details: completion })
+        log.append({ kind: 'operation-completed', attemptId: 'audit-only-1', details: { ...completion, outcome: 'failed' } })
+      } else if (variant === 'malformed-completion') {
+        log.append({
+          kind: 'operation-completed',
+          attemptId: 'audit-only-1',
+          details: { outcome: 'completed', sideEffect: 'none', businessWrites: 1, completedAt: AT.toISOString() },
+        })
+      } else if (variant === 'conflicting-writes') {
+        log.append({ kind: 'operation-writes-applied', attemptId: 'audit-only-1', details: { writes: [] } })
+      } else {
+        log.append({ kind: 'operation-completed', attemptId: 'audit-only-1', details: completion })
+      }
+      const recovered = await openGovernorStorage({ stateDir: dir, clock })
+      try {
+        assert.equal(recovered.isFailClosed(), true, variant)
+        const failures = recovered.recoveryReport().integrityFailures.join(' ')
+        if (variant === 'duplicate-completion') assert.ok(failures.includes('more than one completion'))
+        else if (variant === 'malformed-completion') assert.ok(failures.includes('malformed audit-only completion'))
+        else if (variant === 'conflicting-writes') assert.ok(failures.includes('cannot have a writes-applied receipt'))
+        else assert.ok(failures.includes('unknown attempt'))
+        await assert.rejects(recovered.auditEntries(), refusesCode('store-failure'))
+      } finally {
+        await recovered.close()
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   }
 })
