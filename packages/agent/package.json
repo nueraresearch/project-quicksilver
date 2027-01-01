@@ -31,19 +31,19 @@
     "capture:kb": "tsx src/capture-kb.ts"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.91",
+    "@ai-sdk/anthropic": "^4.0.129",
     "@ai-sdk/azure": "^3.0.0",
     "@ai-sdk/google": "^3.0.0",
     "@ai-sdk/mcp": "^1.0.0",
     "@ai-sdk/openai": "^3.0.0",
-    "@ai-sdk/openai-compatible": "^3.0.80",
+    "@ai-sdk/openai-compatible": "^3.0.112",
     "@quicksilver/kernel": "*",
-    "ai": "7.0.177",
+    "ai": "7.1.22",
     "zod": "^4.6.7",
     "@quicksilver/aura": "*"
   },
   "devDependencies": {
-    "tsx": "^4.19.2",
-    "typescript": "^7.0.2"
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
   }
 }

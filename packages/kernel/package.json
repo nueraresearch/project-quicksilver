@@ -55,7 +55,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "typescript": "^7.0.2",
-    "@electric-sql/pglite": "^0.5.13"
+    "typescript": "^7.1.2",
+    "@electric-sql/pglite": "^0.6.4"
   }
 }
