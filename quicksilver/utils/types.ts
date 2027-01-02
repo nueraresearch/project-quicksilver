@@ -20,9 +20,25 @@ export const ONTOLOGY_TYPES = [
   'evidence',
   'decision',
   'metric',
+  // Phase 2 governor record types (spec Section 13). They live only in the
+  // dedicated `governor` tenant and do not change existing tenant behavior.
+  'charter',
+  'quarantine',
+  'intent-refusal',
+  'governor-proposal',
+  'governor-approval',
+  'execution',
+  'verification',
 ] as const
 
 export type OntologyType = (typeof ONTOLOGY_TYPES)[number]
+
+/** Internal per-write recovery token stored at the top level of a governed record file. */
+export interface AppliedWriteToken {
+  attemptId: string
+  index: number
+  fieldsDigest: string
+}
 
 /** A stored record. `fields` holds the schema attributes, with relation fields as id strings. */
 export interface OntologyRecord {
@@ -32,6 +48,10 @@ export interface OntologyRecord {
   fields: Record<string, unknown>
   createdAt: string
   updatedAt: string
+  /** Native write revision. Omitted on legacy in-memory records until written through the repository. */
+  recordRev?: number
+  /** Internal recovery token. Stripped from `get` and `list`; never returned to API callers. */
+  appliedWrite?: AppliedWriteToken
 }
 
 /** A record a caller asks to write. It cannot name a tenant; the scope does. */
@@ -39,6 +59,8 @@ export interface NewOntologyRecord {
   id: string
   type: OntologyType
   fields: Record<string, unknown>
+  /** Optional conditional write revision; must equal the stored revision or 0 for a new record. */
+  expectedRev?: number
 }
 
 /**

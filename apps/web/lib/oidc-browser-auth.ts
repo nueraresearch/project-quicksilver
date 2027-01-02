@@ -342,9 +342,13 @@ export interface BrowserSessionPrincipal {
   displayName?: string
 }
 
-export async function readBrowserSession(request: Request, env: OidcBrowserEnv, deps: Pick<OidcAuthDependencies, 'store' | 'now'> = {}): Promise<BrowserSessionPrincipal | null> {
+async function readOidcCookieSession(
+  request: Request,
+  env: OidcBrowserEnv,
+  deps: Pick<OidcAuthDependencies, 'store' | 'now'> = {},
+): Promise<BrowserSessionPrincipal | null> {
   const token = cookieValue(request, OIDC_SESSION_COOKIE)
-  if (!token) return readLocalSession(request, env as Readonly<Record<string, string | undefined>>, deps)
+  if (!token) return null
   const now = deps.now?.() ?? new Date()
   const session = await (deps.store ?? await oidcSessionStore()).getSession(digestAuthSecret(token), now)
   if (!session || session.revokedAt || Date.parse(session.expiresAt) <= now.getTime()) return null
@@ -359,6 +363,27 @@ export async function readBrowserSession(request: Request, env: OidcBrowserEnv, 
     roles: [...identity.principal.roles],
     ...(identity.principal.displayName ? { displayName: identity.principal.displayName } : {}),
   }
+}
+
+export async function readBrowserSession(request: Request, env: OidcBrowserEnv, deps: Pick<OidcAuthDependencies, 'store' | 'now'> = {}): Promise<BrowserSessionPrincipal | null> {
+  const token = cookieValue(request, OIDC_SESSION_COOKIE)
+  if (!token) return readLocalSession(request, env as Readonly<Record<string, string | undefined>>, deps)
+  return readOidcCookieSession(request, env, deps)
+}
+
+/**
+ * Read only an OIDC browser session. Unlike `readBrowserSession`, this never
+ * falls back to local sign-in and refuses when OIDC is not configured. The
+ * governor authority route uses this so local sign-in can never stand in for
+ * OIDC-authenticated human authority.
+ */
+export async function readOidcBrowserSession(
+  request: Request,
+  env: OidcBrowserEnv,
+  deps: Pick<OidcAuthDependencies, 'store' | 'now'> = {},
+): Promise<BrowserSessionPrincipal | null> {
+  if (oidcConfigProblems(env).length > 0) return null
+  return readOidcCookieSession(request, env, deps)
 }
 
 export async function revokeBrowserSession(request: Request, env: OidcBrowserEnv, deps: Pick<OidcAuthDependencies, 'store' | 'now'> = {}): Promise<boolean> {

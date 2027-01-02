@@ -1024,6 +1024,26 @@
         }
       }
     },
+    "/api/governor/authority": {
+      "post": {
+        "operationId": "performGovernorAuthorityAction",
+        "tags": [
+          "Identity"
+        ],
+        "summary": "Perform a governor human authority action through the OIDC-only route",
+        "description": "Requires a configured OIDC sign-in and an OIDC browser session mapped to the governor authority principal. Pasted static tokens, the shared supervisor token, local sign-in, and body-supplied principal or role fields are refused. Charter bootstrap uses the same OIDC authority path as every other authority action.",
+        "requestBody": { "$ref": "#/components/requestBodies/GovernorAuthorityRequest" },
+        "responses": {
+          "200": { "$ref": "#/components/responses/GovernorAuthorityResponse" },
+          "400": { "$ref": "#/components/responses/ErrorResponse" },
+          "401": { "$ref": "#/components/responses/ErrorResponse" },
+          "403": { "$ref": "#/components/responses/ErrorResponse" },
+          "409": { "$ref": "#/components/responses/ErrorResponse" },
+          "413": { "$ref": "#/components/responses/ErrorResponse" },
+          "503": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
     "/api/workflows/diff": {
       "get": {
         "operationId": "diffWorkflowVersions",
@@ -2682,6 +2702,14 @@
         },
         "additionalProperties": false
       },
+      "GovernorAuthorityResult": {
+        "type": "object",
+        "required": ["result"],
+        "additionalProperties": false,
+        "properties": {
+          "result": { "type": "object", "additionalProperties": true }
+        }
+      },
       "Whoami": {
         "type": "object",
         "properties": {
@@ -3431,6 +3459,28 @@
       "RollbackDecisionRequest": { "required": false, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RollbackDecisionRequest" } } } },
       "PlanRequest": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlanRequest" } } } },
       "QueryRequest": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/QueryRequest" } } } },
+      "GovernorAuthorityRequest": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["action"],
+              "additionalProperties": false,
+              "properties": {
+                "action": { "type": "string", "enum": ["bootstrap-charter", "amend-charter", "approve", "accept", "reject", "resolve-quarantine"] },
+                "charter": { "type": "object", "additionalProperties": true },
+                "justification": { "type": "string" },
+                "proposalId": { "type": "string" },
+                "approval": { "type": "object", "additionalProperties": true },
+                "reason": { "type": "string" },
+                "quarantineId": { "type": "string" },
+                "resolution": { "type": "object", "additionalProperties": true }
+              }
+            }
+          }
+        }
+      },
       "EmptyRequest": { "required": false, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EmptyRequest" } } } },
       "CreateWorkflowDraftRequest": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateWorkflowDraftRequest" } } } },
       "WorkflowVersionAction": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkflowVersionAction" } } } },
@@ -3587,6 +3637,16 @@
           }
         },
         "description": "Recorded ledger totals; requires the finance:read permission."
+      },
+      "GovernorAuthorityResponse": {
+        "description": "The governor lifecycle result returned by the protected gateway.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/GovernorAuthorityResult"
+            }
+          }
+        }
       },
       "ErrorResponse": {
         "content": {
