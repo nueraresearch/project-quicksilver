@@ -38,12 +38,12 @@
     "@ai-sdk/openai": "^3.0.0",
     "@ai-sdk/openai-compatible": "^3.0.112",
     "@quicksilver/kernel": "*",
-    "ai": "7.1.22",
+    "ai": "7.1.23",
     "zod": "^4.6.7",
     "@quicksilver/aura": "*"
   },
   "devDependencies": {
-    "tsx": "^4.23.16",
+    "tsx": "^4.23.18",
     "typescript": "^7.1.2"
   }
 }
