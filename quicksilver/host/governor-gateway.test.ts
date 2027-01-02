@@ -3,12 +3,14 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { generateKeyPairSync } from 'node:crypto'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createNativeHost } from './server.ts'
 import { digestToken, parseNativeHostConfig } from './config.ts'
+import { mintAuthorityAssertion } from './authority-assertion.ts'
 import { mintAssertion } from './assertion.ts'
 import { MemoryStore, TenantRepository } from '../repository/index.ts'
 import { QuicksilverRefusal } from '../utils/refusal.ts'
@@ -28,6 +30,11 @@ const EXECUTOR_TOKEN = `governor-executor-token-${'e'.repeat(24)}`
 const VERIFIER_TOKEN = `governor-verifier-token-${'v'.repeat(24)}`
 const OTHER_TOKEN = `ordinary-tenant-token-${'o'.repeat(24)}`
 const ASSERTION_KEY = `governor-host-assertion-key-${'k'.repeat(32)}`
+const REPLAY_HMAC_KEY = `governor-host-replay-hmac-key-${'r'.repeat(40)}`
+const AUTHORITY_KEY_ID = 'governor-host-key-1'
+const AUTHORITY_PAIR = generateKeyPairSync('ed25519')
+const AUTHORITY_PRIVATE_KEY = AUTHORITY_PAIR.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+const AUTHORITY_PUBLIC_KEY = AUTHORITY_PAIR.publicKey.export({ type: 'spki', format: 'pem' }).toString()
 const bearer = (token: string): Record<string, string> => ({ authorization: `Bearer ${token}` })
 
 function refusesCode(code: string) {
@@ -43,7 +50,12 @@ function baseConfig() {
       { digest: digestToken(OTHER_TOKEN), tenantId: 'default', principalId: 'entity-ordinary', human: true },
     ],
     assertionKey: ASSERTION_KEY,
-    governor: { roleAssignments: ROLE_ASSIGNMENTS },
+    governor: {
+      roleAssignments: ROLE_ASSIGNMENTS,
+      authorityAssertionKeys: [{ keyId: AUTHORITY_KEY_ID, publicKey: AUTHORITY_PUBLIC_KEY, status: 'active' }],
+      replayKeyId: 'governor-host-replay-key-1',
+      replayHmacKey: REPLAY_HMAC_KEY,
+    },
   }
 }
 
@@ -70,14 +82,21 @@ async function makeHost() {
   return { host, url, repository }
 }
 
-function authorityAssertion(overrides: { principalId?: string; human?: boolean; tenantId?: string } = {}): string {
-  return mintAssertion({
-    key: ASSERTION_KEY,
+function authorityAssertion(
+  body: string,
+  overrides: { principalId?: string; human?: boolean; tenantId?: string; jti?: string; now?: Date } = {},
+): string {
+  return mintAuthorityAssertion({
+    privateKey: AUTHORITY_PRIVATE_KEY,
+    keyId: AUTHORITY_KEY_ID,
     tenantId: overrides.tenantId ?? GOVERNOR_TENANT_ID,
     principalId: overrides.principalId ?? GOVERNOR_PRINCIPALS.authority,
     human: overrides.human ?? true,
     method: 'POST',
     path: '/api/governor/actions',
+    body,
+    ...(overrides.jti === undefined ? {} : { jti: overrides.jti }),
+    ...(overrides.now === undefined ? {} : { now: overrides.now }),
   })
 }
 
@@ -125,7 +144,7 @@ test('governor host: OIDC assertion authority bootstraps, while static tokens, w
     })
     const bootstrapped = await fetch(`${url}/api/governor/actions`, {
       method: 'POST',
-      headers: { ...bearer(authorityAssertion()), 'content-type': 'application/json' },
+      headers: { ...bearer(authorityAssertion(bootstrapBody)), 'content-type': 'application/json' },
       body: bootstrapBody,
     })
     assert.equal(bootstrapped.status, 200)
@@ -133,14 +152,15 @@ test('governor host: OIDC assertion authority bootstraps, while static tokens, w
     assert.equal(bootBody.result.version, 1)
     assert.equal(bootBody.result.approvedBy, 'jeremy-bebe')
 
+    const amendedBody = JSON.stringify({
+      action: 'amend-charter',
+      charter: charterInput({ authorizedObjective: 'A narrowed objective after the authentication boundary' }),
+      justification: 'Amend charter through the same OIDC assertion authority chain.',
+    })
     const amended = await fetch(`${url}/api/governor/actions`, {
       method: 'POST',
-      headers: { ...bearer(authorityAssertion()), 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'amend-charter',
-        charter: charterInput({ authorizedObjective: 'A narrowed objective after the authentication boundary' }),
-        justification: 'Amend charter through the same OIDC assertion authority chain.',
-      }),
+      headers: { ...bearer(authorityAssertion(amendedBody)), 'content-type': 'application/json' },
+      body: amendedBody,
     })
     assert.equal(amended.status, 200)
     assert.equal(((await amended.json()) as { result: { version: number } }).result.version, 2)
@@ -163,30 +183,37 @@ test('governor host: OIDC assertion authority bootstraps, while static tokens, w
       })
       assert.equal(refused.status, 403)
     }
+    const nonHumanBody = JSON.stringify({
+      action: 'amend-charter',
+      charter: charterInput({ authorizedObjective: 'Non-human assertion must not amend.' }),
+      justification: 'A non-human flag cannot obtain human authority.',
+    })
     const nonHuman = await fetch(`${url}/api/governor/actions`, {
       method: 'POST',
-      headers: { ...bearer(authorityAssertion({ human: false })), 'content-type': 'application/json' },
-      body: bootstrapBody,
+      headers: { ...bearer(authorityAssertion(nonHumanBody, { human: false })), 'content-type': 'application/json' },
+      body: nonHumanBody,
     })
     assert.equal(nonHuman.status, 403)
+    const unmappedBody = JSON.stringify({ action: 'status' })
     const unmapped = await fetch(`${url}/api/governor/actions`, {
       method: 'POST',
-      headers: { ...bearer(authorityAssertion({ principalId: 'someone-else', human: true })), 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'status' }),
+      headers: { ...bearer(authorityAssertion(unmappedBody, { principalId: 'someone-else', human: true })), 'content-type': 'application/json' },
+      body: unmappedBody,
     })
     assert.equal(unmapped.status, 403)
 
     // Forged principal/role fields in the body are refused before any action runs.
+    const forgedBody = JSON.stringify({
+      action: 'amend-charter',
+      charter: charterInput(),
+      justification: JUSTIFICATION,
+      principal: { principalId: 'jeremy-bebe', human: true },
+      role: 'authority',
+    })
     const forged = await fetch(`${url}/api/governor/actions`, {
       method: 'POST',
-      headers: { ...bearer(authorityAssertion()), 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'amend-charter',
-        charter: charterInput(),
-        justification: JUSTIFICATION,
-        principal: { principalId: 'jeremy-bebe', human: true },
-        role: 'authority',
-      }),
+      headers: { ...bearer(authorityAssertion(forgedBody)), 'content-type': 'application/json' },
+      body: forgedBody,
     })
     assert.equal(forged.status, 400)
     assert.equal(((await forged.json()) as { code: string }).code, 'invalid-input')
@@ -199,6 +226,86 @@ test('governor host: OIDC assertion authority bootstraps, while static tokens, w
     })
     assert.equal(status.status, 200)
     assert.equal(((await status.json()) as { result: { charter: { version: number } } }).result.charter.version, 2)
+  } finally {
+    await host.close()
+  }
+})
+
+test('governor host Gate 2: body-bound qsa2 authority is single-use and replay-tombstoned, while a fresh valid action succeeds', async () => {
+  const { host, url } = await makeHost()
+  try {
+    const bootstrapBody = JSON.stringify({
+      action: 'bootstrap-charter',
+      charter: charterInput(),
+      justification: JUSTIFICATION,
+    })
+    const bootstrapToken = authorityAssertion(bootstrapBody)
+    const bootstrapped = await fetch(`${url}/api/governor/actions`, {
+      method: 'POST',
+      headers: { ...bearer(bootstrapToken), 'content-type': 'application/json' },
+      body: bootstrapBody,
+    })
+    assert.equal(bootstrapped.status, 200)
+
+    // Replaying the same assertion is refused as single-use.
+    const replayToken = await fetch(`${url}/api/governor/actions`, {
+      method: 'POST',
+      headers: { ...bearer(bootstrapToken), 'content-type': 'application/json' },
+      body: bootstrapBody,
+    })
+    assert.equal(replayToken.status, 409)
+
+    // A fresh assertion for the same body is refused by the body tombstone.
+    const replayBody = await fetch(`${url}/api/governor/actions`, {
+      method: 'POST',
+      headers: { ...bearer(authorityAssertion(bootstrapBody)), 'content-type': 'application/json' },
+      body: bootstrapBody,
+    })
+    assert.equal(replayBody.status, 409)
+
+    // A token minted for one body cannot authorize a different body.
+    const amendedBody = JSON.stringify({
+      action: 'amend-charter',
+      charter: charterInput({ authorizedObjective: 'Gate 2 amended objective' }),
+      justification: 'Fresh authority body after replay refusal.',
+    })
+    const wrongBody = await fetch(`${url}/api/governor/actions`, {
+      method: 'POST',
+      headers: { ...bearer(authorityAssertion(bootstrapBody)), 'content-type': 'application/json' },
+      body: amendedBody,
+    })
+    assert.equal(wrongBody.status, 401)
+
+    // Shared-secret qsa1 and static service credentials cannot perform authority actions.
+    const qsa1 = mintAssertion({
+      key: ASSERTION_KEY,
+      tenantId: GOVERNOR_TENANT_ID,
+      principalId: GOVERNOR_PRINCIPALS.authority,
+      human: true,
+      method: 'POST',
+      path: '/api/governor/actions',
+    })
+    const qsa1Refused = await fetch(`${url}/api/governor/actions`, {
+      method: 'POST',
+      headers: { ...bearer(qsa1), 'content-type': 'application/json' },
+      body: amendedBody,
+    })
+    assert.equal(qsa1Refused.status, 403)
+    const staticRefused = await fetch(`${url}/api/governor/actions`, {
+      method: 'POST',
+      headers: { ...bearer(EXECUTOR_TOKEN), 'content-type': 'application/json' },
+      body: amendedBody,
+    })
+    assert.equal(staticRefused.status, 403)
+
+    // False-positive partner: a fresh valid qsa2 assertion for a new body is accepted.
+    const amended = await fetch(`${url}/api/governor/actions`, {
+      method: 'POST',
+      headers: { ...bearer(authorityAssertion(amendedBody)), 'content-type': 'application/json' },
+      body: amendedBody,
+    })
+    assert.equal(amended.status, 200)
+    assert.equal(((await amended.json()) as { result: { version: number } }).result.version, 2)
   } finally {
     await host.close()
   }
@@ -276,7 +383,42 @@ test('governor host config: static authority tokens, bootstrap tokens, lifecycle
     refusesCode('invalid-input'),
   )
 
+  // Gate 2 fail-closed config: authority verification keys, an active key, and the replay HMAC key are required.
+  const valid = baseConfig()
+  assert.throws(
+    () => parseNativeHostConfig({ ...valid, governor: { ...valid.governor, authorityAssertionKeys: [] } }),
+    refusesCode('invalid-input'),
+  )
+  assert.throws(
+    () =>
+      parseNativeHostConfig({
+        ...valid,
+        governor: {
+          ...valid.governor,
+          authorityAssertionKeys: [{ keyId: AUTHORITY_KEY_ID, publicKey: AUTHORITY_PUBLIC_KEY, status: 'revoked' }],
+        },
+      }),
+    refusesCode('invalid-input'),
+  )
+  assert.throws(
+    () =>
+      parseNativeHostConfig({
+        ...valid,
+        governor: {
+          ...valid.governor,
+          authorityAssertionKeys: [{ keyId: AUTHORITY_KEY_ID, publicKey: AUTHORITY_PRIVATE_KEY, status: 'active' }],
+        },
+      }),
+    refusesCode('invalid-input'),
+  )
+  assert.throws(
+    () => parseNativeHostConfig({ ...valid, governor: { ...valid.governor, replayHmacKey: 'too-short' } }),
+    refusesCode('invalid-input'),
+  )
+
   // The valid configuration parses.
-  const parsed = parseNativeHostConfig(baseConfig())
+  const parsed = parseNativeHostConfig(valid)
   assert.equal(parsed.governor?.roleAssignments.length, 3)
+  assert.equal(parsed.governor?.authorityAssertionKeys[0]?.keyId, AUTHORITY_KEY_ID)
+  assert.equal(parsed.governor?.replayHmacKey, REPLAY_HMAC_KEY)
 })

@@ -33,7 +33,7 @@ export interface GovernorAuthenticatedCaller {
     readonly tenantId: string
     readonly human: boolean
   }
-  readonly credential: 'static-token' | 'assertion'
+  readonly credential: 'static-token' | 'assertion' | 'authority-assertion'
   readonly staticRole?: GovernorServiceRole
 }
 
@@ -114,7 +114,7 @@ function assertCallerShape(caller: unknown): asserts caller is GovernorAuthentic
     refuse('unauthorized', 'An authenticated governor caller is required.')
   }
   if (typeof principal.human !== 'boolean') refuse('unauthorized', 'An authenticated governor caller is required.')
-  if (caller.credential !== 'static-token' && caller.credential !== 'assertion') {
+  if (caller.credential !== 'static-token' && caller.credential !== 'assertion' && caller.credential !== 'authority-assertion') {
     refuse('unauthorized', 'An authenticated governor caller is required.')
   }
   if (caller.staticRole !== undefined && caller.staticRole !== 'executor' && caller.staticRole !== 'verifier') {
@@ -156,8 +156,8 @@ export class GovernorGateway {
       if (this.mapping.authority !== this.identity.authorityPrincipalId) {
         refuse('unauthorized', 'Governor role mapping does not match the configured authority principal.')
       }
-      if (caller.credential !== 'assertion') {
-        refuse('unauthorized', 'Governor authority actions require an authenticated console assertion; static tokens are refused.')
+      if (caller.credential !== 'authority-assertion') {
+        refuse('unauthorized', 'Governor authority actions require an Ed25519 authority assertion; static tokens and shared-secret assertions are refused.')
       }
       if (caller.principal.human !== true) {
         refuse('unauthorized', 'Governor authority actions require a verified human principal.')
@@ -165,6 +165,9 @@ export class GovernorGateway {
     } else {
       if (caller.principal.human !== false) {
         refuse('unauthorized', 'Governor service roles require a non-human service principal.')
+      }
+      if (caller.credential === 'authority-assertion') {
+        refuse('unauthorized', 'An Ed25519 authority assertion cannot perform a non-authority service action.')
       }
       if (caller.principal.principalId === this.identity.verifierPrincipalId
         && caller.principal.principalId === this.identity.executorPrincipalId) {

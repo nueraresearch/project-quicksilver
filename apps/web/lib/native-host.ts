@@ -20,6 +20,7 @@
  */
 import { legacySanitySelection } from '@quicksilver/strapi-plugin-quicksilver/engine/entityDirectory.ts'
 import { ASSERTION_MIN_KEY_LENGTH, mintAssertion } from '@quicksilver/strapi-plugin-quicksilver/host/assertion.ts'
+import { mintAuthorityAssertion } from '@quicksilver/strapi-plugin-quicksilver/host/authority-assertion.ts'
 
 const NATIVE_HOST_URL_ENV = 'QUICKSILVER_NATIVE_API_URL'
 const NATIVE_HOST_ASSERTION_KEY_ENV = 'QUICKSILVER_NATIVE_ASSERTION_KEY'
@@ -39,6 +40,11 @@ export interface NativeHostSettings {
     tenantId: string
     principalId: string
     human: boolean
+    /** When set, mint a body-bound Ed25519 authority assertion instead of qsa1. */
+    authority?: {
+      keyId: string
+      privateKey: string
+    }
   }
 }
 
@@ -151,7 +157,8 @@ async function nativeRequest<T>(
   fetcher: typeof fetch,
 ): Promise<T> {
   const target = `${host.url}${path}`
-  const token = host.token ?? mintForRequest(host, target, method)
+  const rawBody = form === undefined ? '' : JSON.stringify(form)
+  const token = host.token ?? mintForRequest(host, target, method, rawBody)
   if (token === '') {
     throw new NativeHostError('The native Quicksilver host request has no credential: set a token or an assertion.', null)
   }
@@ -165,7 +172,7 @@ async function nativeRequest<T>(
         accept: 'application/json',
         ...(form === undefined ? {} : { 'content-type': 'application/json' }),
       },
-      ...(form === undefined ? {} : { body: JSON.stringify(form) }),
+      ...(form === undefined ? {} : { body: rawBody }),
       cache: 'no-store',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })
@@ -213,13 +220,25 @@ export async function nativePost<T>(
   return nativeRequest<T>(host, 'POST', path, form, fetcher)
 }
 
-function mintForRequest(host: NativeHostSettings, target: string, method: 'GET' | 'POST' = 'GET'): string {
+function mintForRequest(host: NativeHostSettings, target: string, method: 'GET' | 'POST' = 'GET', body = ''): string {
   if (host.assertion === undefined) return ''
   let pathname: string
   try {
     pathname = new URL(target).pathname
   } catch {
     return ''
+  }
+  if (host.assertion.authority !== undefined) {
+    return mintAuthorityAssertion({
+      privateKey: host.assertion.authority.privateKey,
+      keyId: host.assertion.authority.keyId,
+      tenantId: host.assertion.tenantId,
+      principalId: host.assertion.principalId,
+      human: host.assertion.human,
+      method,
+      path: pathname,
+      body,
+    })
   }
   return mintAssertion({
     key: host.assertion.key,

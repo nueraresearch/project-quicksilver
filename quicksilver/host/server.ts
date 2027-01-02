@@ -16,7 +16,7 @@
 
 import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { isPlainObject, QuicksilverRefusal, refuse, type RefusalCode } from '../utils/refusal.ts'
 import type { OntologyRecord, OntologyType, TenantScope } from '../utils/types.ts'
@@ -52,6 +52,8 @@ import { authenticate, type AuthenticatedPrincipal } from './auth.ts'
 import { registerPluginContentTypes, type RegisteredContentType } from './plugin.ts'
 import { GovernorLifecycle } from '../governor/lifecycle.ts'
 import { createGovernorGateway } from '../governor/gateway.ts'
+import { GovernorReplayGuard, AUTHORITY_ACTIONS, type AuthorityAction } from '../governor/replay.ts'
+import { verifyAuthorityAssertion } from './authority-assertion.ts'
 import { inspectGovernorMigrationState, resolveGovernorStoragePaths } from '../governor/migration.ts'
 import { createGovernorOperationPort, openGovernorStorage, type GovernorStorage } from '../governor/storage.ts'
 import { GOVERNOR_TENANT_ID } from '../governor/types.ts'
@@ -174,6 +176,14 @@ function headerValue(request: IncomingMessage, name: string): string | undefined
   return Array.isArray(raw) ? raw[0] : raw
 }
 
+function bearerValue(request: IncomingMessage): string | undefined {
+  const authorization = headerValue(request, 'authorization')
+  if (authorization === undefined) return undefined
+  const match = /^Bearer\s+(.+)$/i.exec(authorization.trim())
+  const presented = match?.[1]?.trim()
+  return presented === undefined || presented === '' ? undefined : presented
+}
+
 /** An idempotency key is scoped to one decision and kept with it. */
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/
 const IDEMPOTENCY_KEYS_KEPT = 20
@@ -222,6 +232,7 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
   ])]
   const soleOperatorId = config.soleOperatorId
   let governorGateway: ReturnType<typeof createGovernorGateway> | undefined
+  let governorReplay: GovernorReplayGuard | undefined
   let governorStorage: GovernorStorage | undefined
   let startupPromise: Promise<void> | undefined
   let closePromise: Promise<void> | undefined
@@ -233,6 +244,7 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
     const storage = governorStorage
     governorStorage = undefined
     governorGateway = undefined
+    governorReplay = undefined
     if (storage === undefined) return
     await storage.close()
   }
@@ -271,7 +283,16 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
         `Governor host startup refused: governor storage did not pass recovery and audit validation: ${reason}${closeFailure}`,
       )
     }
+    const replay = new GovernorReplayGuard({
+      path: config.governor.replayTombstonePath ?? join(paths.stateDir, 'authority-replay-tombstones.json'),
+      keys: [
+        { keyId: config.governor.replayKeyId ?? 'active', key: config.governor.replayHmacKey, active: true },
+        ...(config.governor.replayVerifyHmacKeys ?? []).map((key) => ({ ...key, active: false })),
+      ],
+    })
+    await replay.ready()
     governorStorage = storage
+    governorReplay = replay
     governorGateway = createGovernorGateway({
       lifecycle: new GovernorLifecycle({
         port: createGovernorOperationPort(storage),
@@ -356,6 +377,43 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
     }
 
     if (segments[0] !== 'api') return fail(response, 404, 'not-found', 'Unknown route.')
+
+    // Gate 2: human-authority actions require an Ed25519 assertion bound to the
+    // exact body, a single-use assertion id, and a replay tombstone for the
+    // request body. qsa1 HMAC assertions have no authority path here.
+    const isGovernorActions = segments[1] === 'governor' && segments.length === 3 && segments[2] === 'actions'
+    const presentedAuthority = bearerValue(request)
+    if (isGovernorActions && request.method === 'POST' && presentedAuthority?.startsWith('qsa2.')) {
+      if (governorGateway === undefined || governorReplay === undefined || config.governor === undefined) {
+        return fail(response, 503, 'governor-not-configured', 'The governor gateway is not configured on this host.')
+      }
+      const rawBody = await readBody(request, maxBodyBytes)
+      const verified = verifyAuthorityAssertion(presentedAuthority, {
+        keys: config.governor.authorityAssertionKeys,
+        method: request.method,
+        path: url.pathname,
+        body: rawBody,
+        allowedTenants,
+      })
+      if (!verified.ok) {
+        return fail(response, 401, 'unauthenticated', `The authority assertion was refused: ${verified.reason}.`)
+      }
+      await governorReplay.consumeAssertion(verified.claims.jti, verified.claims.expiresAtMs)
+      let body: unknown
+      try {
+        body = JSON.parse(rawBody)
+      } catch {
+        return fail(response, 400, 'invalid-input', 'The request body is not valid JSON.')
+      }
+      if (isPlainObject(body) && typeof body.action === 'string' && (AUTHORITY_ACTIONS as readonly string[]).includes(body.action)) {
+        await governorReplay.consumeAuthorityRequest(rawBody, body.action as AuthorityAction)
+      }
+      const result = await governorGateway.dispatch(
+        { principal: verified.principal, credential: 'authority-assertion' },
+        body,
+      )
+      return send(response, 200, { result })
+    }
 
     const assertionContext =
       config.assertionKey === undefined

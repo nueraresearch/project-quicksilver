@@ -8,6 +8,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { generateKeyPairSync } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
@@ -19,7 +20,7 @@ import { QuicksilverRefusal } from '../utils/refusal.ts'
 import { MemoryStore, TenantRepository } from '../repository/index.ts'
 import { createNativeHost } from '../host/server.ts'
 import { digestToken } from '../host/config.ts'
-import { mintAssertion } from '../host/assertion.ts'
+import { mintAuthorityAssertion } from '../host/authority-assertion.ts'
 import { GovernorAuditLog } from './audit.ts'
 import { JUSTIFICATION, charterInput } from './fixtures.ts'
 import {
@@ -40,6 +41,11 @@ const EXECUTOR_TOKEN = `step5-executor-${'e'.repeat(24)}`
 const VERIFIER_TOKEN = `step5-verifier-${'v'.repeat(24)}`
 const OTHER_TOKEN = `step5-other-${'o'.repeat(24)}`
 const ASSERTION_KEY = `step5-host-assertion-key-${'k'.repeat(32)}`
+const REPLAY_HMAC_KEY = `step5-replay-hmac-key-${'r'.repeat(40)}`
+const AUTHORITY_KEY_ID = 'step5-authority-key-1'
+const AUTHORITY_PAIR = generateKeyPairSync('ed25519')
+const AUTHORITY_PRIVATE_KEY = AUTHORITY_PAIR.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+const AUTHORITY_PUBLIC_KEY = AUTHORITY_PAIR.publicKey.export({ type: 'spki', format: 'pem' }).toString()
 
 const bearer = (token: string): Record<string, string> => ({ authorization: `Bearer ${token}` })
 
@@ -67,7 +73,12 @@ function hostConfig(dataDir: string, operatorDataDir?: string) {
       { digest: digestToken(OTHER_TOKEN), tenantId: 'default', principalId: 'entity-ordinary', human: true },
     ],
     assertionKey: ASSERTION_KEY,
-    governor: { roleAssignments: ROLE_ASSIGNMENTS },
+    governor: {
+      roleAssignments: ROLE_ASSIGNMENTS,
+      authorityAssertionKeys: [{ keyId: AUTHORITY_KEY_ID, publicKey: AUTHORITY_PUBLIC_KEY, status: 'active' }],
+      replayKeyId: 'step5-replay-key-1',
+      replayHmacKey: REPLAY_HMAC_KEY,
+    },
   }
 }
 
@@ -147,26 +158,30 @@ async function snapshotTree(root: string): Promise<Record<string, string>> {
   return out
 }
 
-function authorityAssertion(): string {
-  return mintAssertion({
-    key: ASSERTION_KEY,
+const BOOTSTRAP_BODY = JSON.stringify({
+  action: 'bootstrap-charter',
+  charter: charterInput(),
+  justification: JUSTIFICATION,
+})
+
+function authorityAssertion(body: string): string {
+  return mintAuthorityAssertion({
+    privateKey: AUTHORITY_PRIVATE_KEY,
+    keyId: AUTHORITY_KEY_ID,
     tenantId: GOVERNOR_TENANT_ID,
     principalId: GOVERNOR_PRINCIPALS.authority,
     human: true,
     method: 'POST',
     path: '/api/governor/actions',
+    body,
   })
 }
 
 async function bootstrapThroughHost(url: string): Promise<Response> {
   return fetch(`${url}/api/governor/actions`, {
     method: 'POST',
-    headers: { ...bearer(authorityAssertion()), 'content-type': 'application/json' },
-    body: JSON.stringify({
-      action: 'bootstrap-charter',
-      charter: charterInput(),
-      justification: JUSTIFICATION,
-    }),
+    headers: { ...bearer(authorityAssertion(BOOTSTRAP_BODY)), 'content-type': 'application/json' },
+    body: BOOTSTRAP_BODY,
   })
 }
 
