@@ -209,6 +209,85 @@ function parseEnvelope(line: string, lineNumber: number, errors: string[]): Stor
   }
 }
 
+/**
+ * Verify an audit log and its checkpoint from disk with no filesystem side
+ * effects. Unlike constructing `GovernorAuditLog`, this creates no directory,
+ * and unlike `verify()` it writes no `.integrity-failures` record. It opens the
+ * two files read-only and returns the result from the bytes it read.
+ */
+export function verifyAuditReadOnly(auditPath: string): GovernorAuditVerification {
+  if (typeof auditPath !== 'string' || auditPath.trim() === '') {
+    throw new QuicksilverRefusal('invalid-input', 'A governor audit log path is required.')
+  }
+  const headPath = `${auditPath}.head`
+  const errors: string[] = []
+  const entries: StoredAuditEnvelope[] = []
+
+  if (existsSync(auditPath)) {
+    let raw: string
+    try {
+      raw = readFileSync(auditPath, 'utf8')
+    } catch (error) {
+      errors.push(`The audit log could not be read: ${errorMessage(error)}`)
+      raw = ''
+    }
+    const lines = raw.split('\n').filter((line) => line !== '')
+    let previousHash = GOVERNOR_AUDIT_GENESIS
+    let expectedSeq = 1
+    for (const [index, line] of lines.entries()) {
+      const entry = parseEnvelope(line, index + 1, errors)
+      if (entry === undefined) continue
+      if (entry.seq !== expectedSeq) {
+        errors.push(`Audit entry ${index + 1} has sequence ${entry.seq}; expected ${expectedSeq}.`)
+      }
+      if (entry.prevHash !== previousHash) {
+        errors.push(`Audit entry ${index + 1} does not chain to the previous entry.`)
+      }
+      if (
+        entry.hash !==
+        entryHash({
+          seq: entry.seq,
+          at: entry.at,
+          event: entry.event,
+          actor: entry.actor,
+          details: entry.details,
+          prevHash: entry.prevHash,
+        })
+      ) {
+        errors.push(`Audit entry ${index + 1} does not match its hash; it was altered.`)
+      }
+      previousHash = entry.hash
+      expectedSeq += 1
+      entries.push(entry)
+    }
+
+    if (!existsSync(headPath)) {
+      errors.push('The audit head checkpoint is missing.')
+    } else {
+      let head: unknown
+      try {
+        head = JSON.parse(readFileSync(headPath, 'utf8'))
+      } catch {
+        errors.push('The audit head checkpoint is corrupt.')
+      }
+      if (isPlainObject(head)) {
+        const last = entries.at(-1)
+        const expectedHeadSeq = last?.seq ?? 0
+        const expectedHeadHash = last?.hash ?? GOVERNOR_AUDIT_GENESIS
+        if (head.sequence !== expectedHeadSeq || head.hash !== expectedHeadHash) {
+          errors.push('The audit log tail does not match its head checkpoint.')
+        }
+      } else if (head !== undefined) {
+        errors.push('The audit head checkpoint is not an object.')
+      }
+    }
+  } else if (existsSync(headPath)) {
+    errors.push('The audit head checkpoint exists but the audit log is missing.')
+  }
+
+  return { valid: errors.length === 0, entries, errors }
+}
+
 export class GovernorAuditLog {
   readonly path: string
   readonly headPath: string
@@ -232,72 +311,7 @@ export class GovernorAuditLog {
    * integrity-failure scope.
    */
   inspect(): GovernorAuditVerification {
-    const errors: string[] = []
-    const entries: StoredAuditEnvelope[] = []
-
-    if (existsSync(this.path)) {
-      let raw: string
-      try {
-        raw = readFileSync(this.path, 'utf8')
-      } catch (error) {
-        errors.push(`The audit log could not be read: ${errorMessage(error)}`)
-        raw = ''
-      }
-      const lines = raw.split('\n').filter((line) => line !== '')
-      let previousHash = GOVERNOR_AUDIT_GENESIS
-      let expectedSeq = 1
-      for (const [index, line] of lines.entries()) {
-        const entry = parseEnvelope(line, index + 1, errors)
-        if (entry === undefined) continue
-        if (entry.seq !== expectedSeq) {
-          errors.push(`Audit entry ${index + 1} has sequence ${entry.seq}; expected ${expectedSeq}.`)
-        }
-        if (entry.prevHash !== previousHash) {
-          errors.push(`Audit entry ${index + 1} does not chain to the previous entry.`)
-        }
-        if (
-          entry.hash !==
-          entryHash({
-            seq: entry.seq,
-            at: entry.at,
-            event: entry.event,
-            actor: entry.actor,
-            details: entry.details,
-            prevHash: entry.prevHash,
-          })
-        ) {
-          errors.push(`Audit entry ${index + 1} does not match its hash; it was altered.`)
-        }
-        previousHash = entry.hash
-        expectedSeq += 1
-        entries.push(entry)
-      }
-
-      if (!existsSync(this.headPath)) {
-        errors.push('The audit head checkpoint is missing.')
-      } else {
-        let head: unknown
-        try {
-          head = JSON.parse(readFileSync(this.headPath, 'utf8'))
-        } catch {
-          errors.push('The audit head checkpoint is corrupt.')
-        }
-        if (isPlainObject(head)) {
-          const last = entries.at(-1)
-          const expectedHeadSeq = last?.seq ?? 0
-          const expectedHeadHash = last?.hash ?? GOVERNOR_AUDIT_GENESIS
-          if (head.sequence !== expectedHeadSeq || head.hash !== expectedHeadHash) {
-            errors.push('The audit log tail does not match its head checkpoint.')
-          }
-        } else if (head !== undefined) {
-          errors.push('The audit head checkpoint is not an object.')
-        }
-      }
-    } else if (existsSync(this.headPath)) {
-      errors.push('The audit head checkpoint exists but the audit log is missing.')
-    }
-
-    return { valid: errors.length === 0, entries, errors }
+    return verifyAuditReadOnly(this.path)
   }
 
   /**
