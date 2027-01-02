@@ -3,7 +3,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -15,6 +15,7 @@ import { QuicksilverRefusal } from '../utils/refusal.ts'
 import { GOVERNOR_TENANT_ID } from '../governor/types.ts'
 import { GOVERNOR_PRINCIPALS } from '../governor/types.ts'
 import { JUSTIFICATION, charterInput, rawProposal, seedGovernor } from '../governor/fixtures.ts'
+import { migrateGovernorState, resolveGovernorStoragePaths } from '../governor/migration.ts'
 
 const at = new Date('2026-12-21T12:00:00.000Z')
 const ROLE_ASSIGNMENTS = [
@@ -48,9 +49,23 @@ function baseConfig() {
 
 async function makeHost() {
   const dataDir = await mkdtemp(join(tmpdir(), 'qs-governor-host-'))
+  const config = { ...baseConfig(), dataDir }
+  const migrationConfig = { dataDir }
+  const paths = resolveGovernorStoragePaths(migrationConfig)
+  await mkdir(paths.stateDir, { recursive: true })
+  await writeFile(
+    paths.inputPath,
+    `${JSON.stringify({
+      schema: 'gate1-migration-input-v1',
+      sourceAudit: { kind: 'default', path: null },
+      quiescence: { mode: 'stopped-writer', stoppedAt: at.toISOString() },
+    })}\n`,
+    'utf8',
+  )
+  await migrateGovernorState({ config: migrationConfig })
   const repository = new TenantRepository(new MemoryStore(), { now: () => at })
   await seedGovernor(repository)
-  const host = createNativeHost({ config: { ...baseConfig(), dataDir }, repository })
+  const host = createNativeHost({ config, repository })
   const { url } = await host.listen(0)
   return { host, url, repository }
 }
