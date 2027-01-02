@@ -2074,6 +2074,282 @@ test('AO2: an open audit-only attempt with no completion recovers as operation-a
   }
 })
 
+test('RC8: an audit-only attempt crashed before its completion entry recovers as F0 operation-abandoned with no commit evidence', async () => {
+  for (const variant of ['close-before-completion', 'completion-append-failure'] as const) {
+    const dir = await tempDir(`governor-rc8-${variant}-`)
+    try {
+      let failCompletion = variant === 'completion-append-failure'
+      const storage = await openGovernorStorage({
+        stateDir: dir,
+        clock,
+        recoveryAppendFault: (input) => {
+          if (failCompletion && input.kind === 'operation-completed') {
+            failCompletion = false
+            return new Error('injected completion append failure')
+          }
+          return undefined
+        },
+      })
+      try {
+        await storage.beginAuditOnlyAttempt({
+          attemptId: 'audit-only-crash',
+          actor: 'tester',
+          purpose: 'refusal-evidence',
+        })
+        await storage.appendAuditEvidence({
+          event: 'refusal-evidence',
+          actor: 'tester',
+          details: { reason: 'not-authorized' },
+        })
+        if (variant === 'completion-append-failure') {
+          await assert.rejects(
+            storage.completeAuditOnlyAttempt('audit-only-crash', {
+              outcome: 'completed',
+              sideEffect: 'audit-evidence-appended',
+            }),
+            (error: unknown) => error instanceof Error && error.message.includes('injected completion append failure'),
+          )
+          assert.equal(storage.isFailClosed(), true, 'completion append failure fails closed in-process')
+        }
+      } finally {
+        await storage.close()
+      }
+      const recovered = await openGovernorStorage({ stateDir: dir, clock })
+      try {
+        const report = recovered.recoveryReport()
+        assert.deepEqual(report.blocked, [], variant)
+        const attempt = report.attempts.find((entry) => entry.attemptId === 'audit-only-crash')
+        assert.equal(attempt?.auditOnly, true, variant)
+        assert.equal(attempt?.completed, false, variant)
+        assert.equal(attempt?.classifications.at(-1)?.event, 'operation-abandoned', variant)
+        assert.equal(
+          attempt?.classifications.at(-1)?.details.reason,
+          'audit-only attempt has no completion event',
+          variant,
+        )
+        assert.equal(recovered.isFailClosed(), false, variant)
+        const log = new GovernorRecoveryLog(join(dir, 'recovery-log.jsonl'), clock)
+        const entries = log.readState().entries
+        assert.equal(
+          entries.some((entry) => entry.kind === 'operation-writes-applied' || entry.kind === 'operation-commit'),
+          false,
+          variant,
+        )
+        const businessAudit = new GovernorAuditLog(join(dir, 'governor-audit.jsonl'), clock).verify()
+        assert.equal(businessAudit.valid, true, variant)
+        assert.equal(businessAudit.entries.length, 1, variant)
+        assert.equal(businessAudit.entries[0]?.event, 'refusal-evidence', variant)
+        assert.equal('attemptId' in businessAudit.entries[0]!.details, false, variant)
+      } finally {
+        await recovered.close()
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('RC9: a valid audit-only completion is terminal during recovery and does not expect a receipt or commit marker', async () => {
+  const dir = await tempDir('governor-rc9-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.beginAuditOnlyAttempt({
+      attemptId: 'audit-only-terminal',
+      actor: 'tester',
+      purpose: 'refusal-evidence',
+    })
+    await storage.appendAuditEvidence({ event: 'refusal-evidence', actor: 'tester' })
+    await storage.completeAuditOnlyAttempt('audit-only-terminal', {
+      outcome: 'completed',
+      sideEffect: 'audit-evidence-appended',
+    })
+    await storage.close()
+    const logPath = join(dir, 'recovery-log.jsonl')
+    const entriesBefore = new GovernorRecoveryLog(logPath, clock).readState().entries
+    const first = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      const report = first.recoveryReport()
+      assert.equal(first.isFailClosed(), false)
+      assert.deepEqual(report.blocked, [])
+      const attempt = report.attempts.find((entry) => entry.attemptId === 'audit-only-terminal')
+      assert.equal(attempt?.auditOnly, true)
+      assert.equal(attempt?.completed, true)
+      assert.equal(attempt?.outcome, 'completed')
+      assert.equal(attempt?.sideEffect, 'audit-evidence-appended')
+      assert.equal(attempt?.businessWrites, 0)
+      assert.deepEqual(attempt?.classifications, [])
+      assert.equal(attempt?.receipt, undefined)
+      assert.equal(attempt?.commit, undefined)
+      const entries = new GovernorRecoveryLog(logPath, clock).readState().entries
+      assert.equal(entries.length, entriesBefore.length, 'recovery adds no classification or completion for a terminal audit-only attempt')
+      assert.equal(
+        entries.some((entry) => entry.kind === 'operation-writes-applied' || entry.kind === 'operation-commit'),
+        false,
+      )
+    } finally {
+      await first.close()
+    }
+    const second = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      assert.equal(second.isFailClosed(), false)
+      assert.equal(new GovernorRecoveryLog(logPath, clock).readState().entries.length, entriesBefore.length)
+    } finally {
+      await second.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('RC10: open with invalid audit fails closed before recording, records one failure, and a repeat open stays fail-closed', async () => {
+  const dir = await tempDir('governor-rc10-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.appendAuditEvidence({ event: 'first', actor: 'tester', details: { n: 1 } })
+    await storage.close()
+    const auditPath = join(dir, 'governor-audit.jsonl')
+    const entry = JSON.parse((await readFile(auditPath, 'utf8')).trim())
+    entry.details.n = 999
+    await writeFile(auditPath, `${JSON.stringify(entry)}\n`, 'utf8')
+    const failurePath = join(dir, 'governor-audit.jsonl.integrity-failures')
+
+    const first = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      assert.equal(first.isFailClosed(), true)
+      assert.ok(first.failClosedError()?.message.includes('audit-integrity-invalid'))
+      const report = first.recoveryReport()
+      assert.equal(report.auditValid, false)
+      assert.equal(report.failClosed, true)
+      assert.ok(report.integrityFailures.some((message) => message.includes('altered')))
+      assert.deepEqual(report.blocked, [])
+      const failures = (await readFile(failurePath, 'utf8')).trim().split('\n')
+      assert.equal(failures.length, 1)
+      assert.equal((await stat(failurePath)).mode & 0o777, 0o600)
+      const auditOnly = report.attempts.filter((attempt) => attempt.auditOnly === true)
+      assert.equal(auditOnly.length, 1)
+      assert.equal(auditOnly[0]?.completed, true)
+      assert.equal(auditOnly[0]?.outcome, 'failed')
+      assert.equal(auditOnly[0]?.sideEffect, 'audit-integrity-failure-recorded')
+      assert.equal(auditOnly[0]?.businessWrites, 0)
+      assert.equal(typeof auditOnly[0]?.completedAt, 'string')
+      await assert.rejects(first.list('governor-proposal'), refusesCode('store-failure'))
+      await assert.rejects(first.verifyAudit(), refusesCode('store-failure'))
+      await assert.rejects(first.auditEntries(), refusesCode('store-failure'))
+    } finally {
+      await first.close()
+    }
+
+    const second = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      assert.equal(second.isFailClosed(), true)
+      assert.ok(second.failClosedError()?.message.includes('audit-integrity-invalid'))
+      const report = second.recoveryReport()
+      assert.equal(report.auditValid, false)
+      assert.equal(report.failClosed, true)
+      assert.deepEqual(report.blocked, [])
+      const failures = (await readFile(failurePath, 'utf8')).trim().split('\n')
+      assert.equal(failures.length, 2, 'the repeat open verifies again and records one more failure')
+      const auditOnly = report.attempts.filter((attempt) => attempt.auditOnly === true)
+      assert.equal(auditOnly.length, 2)
+      assert.equal(auditOnly.every((attempt) => attempt.completed === true && attempt.outcome === 'failed'), true)
+      assert.equal(auditOnly.every((attempt) => attempt.classifications.length === 0), true)
+      const entries = new GovernorRecoveryLog(join(dir, 'recovery-log.jsonl'), clock).readState().entries
+      assert.equal(entries.filter((entry) => entry.kind === 'audit-only').length, 2)
+      assert.equal(entries.filter((entry) => entry.kind === 'operation-completed').length, 2)
+      assert.equal(entries.some((entry) => entry.kind === 'classification'), false)
+      await assert.rejects(second.auditEntries(), refusesCode('store-failure'))
+    } finally {
+      await second.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('RC11: a failed open failure-record write keeps storage fail-closed; the next open classifies the old attempt abandoned and retries under a new attempt', async () => {
+  const dir = await tempDir('governor-rc11-')
+  try {
+    const storage = await openGovernorStorage({ stateDir: dir, clock })
+    await storage.beginAuditOnlyAttempt({
+      attemptId: 'audit-only-old',
+      actor: 'tester',
+      purpose: 'refusal-evidence',
+    })
+    await storage.close()
+    const auditPath = join(dir, 'governor-audit.jsonl')
+    const failurePath = join(dir, 'governor-audit.jsonl.integrity-failures')
+    // No business entry exists, so tamper by adding a corrupt line.
+    await writeFile(auditPath, '{"bad":true}\n', 'utf8')
+    await mkdir(failurePath)
+
+    const first = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      assert.equal(first.isFailClosed(), true)
+      assert.ok(first.failClosedError()?.message.includes('audit-integrity-invalid'))
+      const report = first.recoveryReport()
+      assert.equal(report.auditValid, false)
+      assert.equal(report.failClosed, true)
+      assert.deepEqual(report.blocked, [])
+      assert.ok(
+        report.integrityFailures.some((message) => message.includes('could not be written')),
+        'the failure-record write failure is reported',
+      )
+      const old = report.attempts.find((attempt) => attempt.attemptId === 'audit-only-old')
+      assert.equal(old?.classifications.at(-1)?.event, 'operation-abandoned')
+      assert.equal(old?.classifications.at(-1)?.details.reason, 'audit-only attempt has no completion event')
+      const auditOnly = report.attempts.filter((attempt) => attempt.auditOnly === true)
+      assert.equal(auditOnly.length, 2, 'the old attempt plus the failed open attempt')
+      const failedOpenAttempt = auditOnly.find((attempt) => attempt.attemptId !== 'audit-only-old')
+      assert.equal(failedOpenAttempt?.completed, false, 'a failed failure-record write leaves the open attempt uncompleted')
+      assert.deepEqual(await readdir(failurePath), [], 'the refused failure path is not written')
+      await assert.rejects(first.list('governor-proposal'), refusesCode('store-failure'))
+      await assert.rejects(first.verifyAudit(), refusesCode('store-failure'))
+      assert.equal(first.isFailClosed(), true)
+    } finally {
+      await first.close()
+    }
+
+    await rm(failurePath, { recursive: true, force: true })
+    const second = await openGovernorStorage({ stateDir: dir, clock })
+    try {
+      assert.equal(second.isFailClosed(), true, 'fail-closed state is not cleared by reopening')
+      assert.ok(second.failClosedError()?.message.includes('audit-integrity-invalid'))
+      const report = second.recoveryReport()
+      assert.equal(report.auditValid, false)
+      assert.equal(report.failClosed, true)
+      assert.deepEqual(report.blocked, [])
+      const auditOnly = report.attempts.filter((attempt) => attempt.auditOnly === true)
+      assert.equal(auditOnly.length, 3, 'old attempt, the abandoned failed-open attempt, and the new retry attempt')
+      const old = report.attempts.find((attempt) => attempt.attemptId === 'audit-only-old')
+      assert.equal(old?.classifications.length, 1, 'an already abandoned attempt is not classified again')
+      const abandoned = auditOnly.filter(
+        (attempt) =>
+          attempt.attemptId !== 'audit-only-old' &&
+          attempt.completed === false &&
+          attempt.classifications.at(-1)?.event === 'operation-abandoned',
+      )
+      assert.equal(abandoned.length, 1, 'the old failed-open attempt is classified abandoned on the next open')
+      const retry = auditOnly.find((attempt) => attempt.completed === true)
+      assert.equal(retry?.outcome, 'failed')
+      assert.equal(retry?.sideEffect, 'audit-integrity-failure-recorded')
+      assert.equal(retry?.businessWrites, 0)
+      const failures = (await readFile(failurePath, 'utf8')).trim().split('\n')
+      assert.equal(failures.length, 1, 'the next open retries the failure-record write')
+      assert.equal((await stat(failurePath)).mode & 0o777, 0o600)
+      await assert.rejects(second.list('governor-proposal'), refusesCode('store-failure'))
+      await assert.rejects(second.auditEntries(), refusesCode('store-failure'))
+      await assert.rejects(
+        second.beginAuditOnlyAttempt({ attemptId: 'audit-only-refused', actor: 'tester', purpose: 'after' }),
+        refusesCode('store-failure'),
+      )
+    } finally {
+      await second.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('AO3: duplicate or conflicting audit-only completions fail closed', async () => {
   const liveDir = await tempDir('governor-ao3-live-')
   try {

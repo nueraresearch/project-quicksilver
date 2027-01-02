@@ -218,10 +218,11 @@ protocol on the same lock file path:
   without taking the same `flock`. This includes manual edits, scripts, backup
   restore, and unsupported direct-write paths. Advisory locking does not
   prevent those writers and must not be described as if it does.
-- Not yet protected: the existing Gate 1 lifecycle (`quicksilver/governor/lifecycle.ts`
-  and `charter.ts`) still uses the plain repository path. This correction does
-  not wire the storage foundation into Gate 1. Gate 1 writes are not protected
-  by this lock and must not be represented as protected.
+- Earlier baseline limitation: before steps 4 and 5 the Gate 1 lifecycle
+  (`quicksilver/governor/lifecycle.ts` and `charter.ts`) used the plain
+  repository path. Steps 4 and 5 now route the governor host lifecycle and
+  charter through `GovernorStorage`; direct repository callers outside the
+  host remain outside this lock.
 - Direct access to exposed fields `GovernorStorage.repository`, `.audit`, and
   `.recoveryLog` bypasses the `GovernorStorage` operation wrapper. Supported
   callers must use the `GovernorStorage` methods; direct field access is an
@@ -229,9 +230,7 @@ protocol on the same lock file path:
 
 ## Gate 1 step 1: audit read-only support, integrity-failure persistence, operation scopes
 
-Step 1 only is implemented on top of `4f3a327`. Recovery integration (step 2),
-migration (step 3), lifecycle and charter integration (step 4), and host wiring
-and shutdown (step 5) are not implemented.
+Steps 1 through 5 are implemented on top of `4f3a327`.
 
 - **Gated audit and time methods:** `GovernorStorage` and the narrow
   `GovernorOperationScope` expose `now()`, `appendAuditEvidence(input)`,
@@ -321,6 +320,173 @@ and shutdown (step 5) are not implemented.
   audit-only completions, completion without an open entry, and write or commit
   entries on an audit-only attempt fail closed as recovery protocol errors.
 
+## Gate 1 step 2: recovery integration
+
+Step 2 is implemented on top of the step 1 commit. Migration (step 3),
+lifecycle and charter integration (step 4), and host startup wiring and
+shutdown (step 5) are recorded below.
+
+- **Invalid-audit open path:** `GovernorStorage.open()` runs the business audit
+  check during `recover()` before the storage object returns. Inspection is
+  read-only. An invalid audit set sets permanent fail-closed state with reason
+  `audit-integrity-invalid` before any failure record is written. The failure
+  record is written through the hardened `AuditIntegrityScope` path described
+  in step 1. A failed failure-record write is recorded in
+  `recoveryReport().integrityFailures`; the storage object still returns
+  fail-closed, and ordinary calls refuse with `store-failure`. Reopening runs
+  the same verification and stays fail-closed; no API clears fail-closed.
+- **Audit-only journaling during open:** when the recovery log is valid, the
+  invalid-audit open path journals its integrity check as a zero-write
+  audit-only attempt with actor `governor-storage` and purpose
+  `audit-integrity-open-check`. If the failure record is written, the attempt
+  is completed with `outcome: "failed"`, `sideEffect:
+  "audit-integrity-failure-recorded"`, `businessWrites: 0`, and `completedAt`.
+  If the failure-record write fails, the attempt is left without a completion
+  entry. The next open classifies it as F0 `operation-abandoned` (not blocked)
+  and retries the failure record under a new audit-only attempt. If the
+  recovery log or recovery protocol is invalid, no audit-only attempt is
+  written; the failure record is still attempted and storage stays
+  fail-closed.
+- **Audit-only completion recovery:** a valid audit-only completion entry is
+  terminal. Recovery adds no classification, receipt, or commit marker for it
+  and does not expect them. An open audit-only attempt with no completion entry
+  is classified F0 `operation-abandoned` and is not blocked. Duplicate,
+  malformed, conflicting, or orphan completion entries fail closed through the
+  existing recovery protocol integrity checks. A crash before the completion
+  entry write, after side-effect evidence was appended, leaves an abandoned
+  attempt and no commit evidence.
+- **Preserved behavior:** existing F0-F4, directory-fsync uncertainty (D),
+  blocked-attempt, recovery-log, and lock behavior are unchanged. LK1-LK9 are
+  unchanged.
+- **Limits:** open recovery runs after lock acquisition, before the storage
+  object returns, but without a per-operation `ensureReady()` ownership check.
+  Recovery is therefore not described as ownership-checked. The audit-only
+  open attempt is left open on a failed failure-record write by design and is
+  classified abandoned on the next open; there is no in-process retry. Crash
+  behavior in tests is simulated by close or fault injection, not by killing a
+  process during open. The lock, advisory-lock, and failure-path limits stated
+  earlier still apply.
+
+## Gate 1 step 3: migration
+
+Step 3 is implemented on top of the step 2 working tree. Lifecycle and charter
+integration (step 4) and host startup wiring and shutdown (step 5) are recorded
+below. Full details are in `docs/governor/GATE1-MIGRATION.md`.
+
+- **Non-destructive migration:** `quicksilver/governor/migration.ts` and
+  `scripts/governor-migrate.ts` copy existing Gate 1 records and audit history
+  from `<dataDir>/governor/` and `<operatorDataDir ?? dataDir>/governor-audit.jsonl`
+  (plus `.head` and `.integrity-failures`) into
+  `<operatorDataDir ?? dataDir>/governor-state`. Originals are never moved,
+  deleted, overwritten, or discarded. Copy is byte-for-byte with SHA-256,
+  parsed-record, and audit-chain verification at staging. Publish renames
+  only into absent final paths.
+- **Declaration and quiescence:** `<stateDir>/gate1-migration.input.json` is
+  read before any source read or target write. It declares `default` or
+  `external` source audit and a recorded quiescence mode (`stopped-writer` with
+  `stoppedAt`, or `exclusive-snapshot` with `snapshotId`). A configured audit
+  path that resolves anywhere except the accepted target path is refused.
+- **Manifest checkpoints:** a source manifest of every entry under the source
+  record root plus the audit files (relative path, kind, size, mtime, SHA-256)
+  is computed at initial inspection, after staging copy, and immediately before
+  publish. The final read-only source audit check runs before publish. Any
+  mismatch aborts before publish.
+- **Receipt commit point:** `<stateDir>/gate1-migration.receipt.json` is
+  written durably only after publish and target verification. It records the
+  declaration hash, quiescence, source and target paths, counts and record
+  hashes, source and target audit hashes and chain result, and read-only
+  verification results. Partial target or staging data is left intact and
+  never cleaned automatically.
+- **Startup distinction:** `inspectGovernorMigrationState(config)` classifies
+  `fresh`, `unmigrated`, `migrated`, and `ambiguous` without writing. A complete
+  receipt plus validated target is authoritative; a later governed write keeps
+  the target valid through its `appliedWrite` token and audit-chain prefix.
+- **Read-only verifier:** `verifyAuditReadOnly(auditPath)` in `audit.ts` inspects
+  an audit log and head with no directory creation, no `.integrity-failures`
+  append, and no other write. `GovernorAuditLog.inspect()` delegates to it.
+- **Command:** `npm run governor:migrate` loads `QUICKSILVER_NATIVE_CONFIG` and
+  runs the migration. Exit 0 means migrated or already migrated.
+- **Limits:** source quiescence is operator-backed because no legacy writer
+  lock exists. Migration does not acquire `governor.lock`; the step 5 host
+  startup refusal and shutdown own that lock. Empty staging directories remain
+  after success;
+  startup and rerun check the complete receipt first. The declaration
+  quiescence field names are an implementation choice because the accepted
+  proposal required a recorded mode without fixing those field names.
+
+## Gate 1 step 4: lifecycle and charter integration
+
+Step 4 is implemented on top of the step 3 working tree. Step 5 replaces the
+host construction path's transitional compatibility port with
+`createGovernorOperationPort(storage)`. The step 4 focused tests still use the
+transitional port for their isolated lifecycle fixtures; the host does not.
+
+- **Narrow gated port:** `GovernorOperationPort` exposes only
+  `withOperationScope(task)`. `GovernorLifecycle` receives only this port; it
+  does not hold the repository, raw audit log, recovery log, or storage paths.
+  Charter functions receive the frozen `GovernorOperationScope` for the current
+  serialized call.
+- **Operation mapping:** every public mutating method runs in one serialized
+  scope. Its write path opens one governed write attempt before evidence or
+  record writes, writes records in the accepted table order, takes a
+  writes-applied receipt, records the business commit audit event after the
+  receipt, and completes the attempt. Evidence-only events are appended without
+  `attemptId`; business commit audit entries carry the attempt id added by
+  storage.
+- **Refusal and integrity paths:** refusal paths (status, approval, acceptance,
+  rejection) and charter integrity failures open one zero-write audit-only
+  attempt, append their evidence, and complete it as failed with zero business
+  writes. Charter integrity failures on `currentCharter`, `requireCurrentCharter`,
+  and pre-amend checks use the same audit-only path. No-op calls (existing
+  process definition), valid reads, and successful audit queries create no
+  attempt or audit entry.
+- **Audit queries:** invalid `verifyAudit()` and `auditEntries()` calls journal
+  one audit-only attempt around the fixed-path failure record and stay
+  fail-closed. Valid calls create no attempt.
+- **Preserved behavior:** validation, authorization, state transitions, ids,
+  event names, refusal behavior, lock design, and F0-F4/D recovery
+  classifications are unchanged.
+- **Limits:** the transitional compatibility port remains a test-only fixture
+  path and is not protected governor storage. Gate 1 remains unaccepted until
+  owner review accepts the whole implementation.
+
+## Gate 1 step 5: host startup wiring and shutdown
+
+Step 5 is implemented on top of the step 4 working tree in
+`quicksilver/host/server.ts`.
+
+- **Startup classification before writes:** for a governor-enabled host,
+  `listen()` first validates that any configured `governor.auditPath` resolves
+  to the accepted target `<stateDir>/governor-audit.jsonl`, then runs the
+  Step 3 `inspectGovernorMigrationState` check without writing. Only `migrated`
+  is accepted. `fresh`, `unmigrated`, and `ambiguous` states (including staging,
+  in-progress receipts, mismatched targets, and invalid audits) refuse with a
+  clear `conflict` refusal. Startup never auto-migrates.
+- **Real storage and lock:** after the check passes, startup opens
+  `GovernorStorage` with `stateDir = <operatorDataDir ?? dataDir>/governor-state`,
+  records under `records/`, and audit at `<stateDir>/governor-audit.jsonl`. It
+  keeps the process lock for the host lifetime. A storage object that returns
+  fail-closed (including an invalid audit after the classification check) is
+  closed and refused with `store-failure`. A bind failure after open releases
+  the storage lock before the listen error is reported.
+- **Narrow port:** the host constructs `GovernorLifecycle` with
+  `createGovernorOperationPort(storage)`. It no longer imports or constructs
+  `createTransitionalGovernorOperationPort`. Lifecycle and charter code receive
+  only that narrow port and the frozen operation scope, never the raw
+  repository, audit log, recovery log, lock path, or storage paths.
+- **Shutdown:** `close()` immediately stops accepting new work. New requests
+  on existing connections receive `503 shutting-down`; new connections and new
+  `listen()` calls are refused. Already accepted in-flight requests finish
+  before storage closes. The host then closes `GovernorStorage` (releasing the
+  process lock) and reports a storage close failure by rejecting the close; a
+  failed close is never reported as a clean shutdown. `close()` is idempotent.
+- **Limits:** shutdown waits indefinitely for an accepted in-flight request
+  because no shutdown timeout was added; it does not cancel a request already
+  running. Startup still calls `listen()` explicitly, and governor storage is
+  opened only for hosts with `governor` configured. A host without `governor`
+  keeps the existing non-governor behavior. The Linux-only lock and
+  filesystem-probe limits remain.
+
 ## Test coverage in this stage
 
 Executed tests are in `quicksilver/governor/storage.test.ts` and the existing
@@ -333,6 +499,29 @@ follow-up corrections add LK8 (lock file path replacement or deletion is
 detected and storage stays fail closed) and LK9 (non-Linux platform is refused
 with no fallback).
 
+Gate 1 step 2 adds RC8-RC11: crash before audit-only completion entry write
+and after side-effect evidence (abandoned, not blocked, no commit evidence),
+terminal audit-only completion recovery across reopen, invalid-audit open with
+one durable failure record per open and repeat open staying fail-closed, and a
+failed open failure-record write where the next open classifies the old open
+attempt abandoned and retries under a new attempt. Existing AO1-AO3 already
+cover audit-only open and completion journaling, abandoned audit-only recovery,
+and duplicate, malformed, conflicting, or orphan completion refusal. LK6
+already covers a second process failing to open the same state directory with
+conflict while the owner is active.
+
+Gate 1 step 3 adds MG1-MG10 in `quicksilver/governor/migration.test.ts`:
+default source byte-identical migration, receipt, clean open and no-op rerun;
+external source distinct original/resolved paths and clean open; declaration,
+configuration, and source pre-check refusals before target writes; absent
+default source; invalid source records; faults during copy, staged
+verification, publish, and receipt write with originals intact and rerun
+refusal; source changes at manifest checkpoints; existing target and
+receipt/target mismatch refusal; fresh, unmigrated, staging, in-progress,
+migrated, and mismatched startup states; changed or missing declaration after
+migration. The focused command adds `quicksilver/governor/migration.test.ts`
+to the storage and audit tests (73 tests total).
+
 Gate 1 step 1 adds AR1-AR11 and AO1-AO3: `now()` clock identity, evidence
 append and `attemptId` refusal, fail-closed `audit-integrity-invalid` with the
 fixed-path durable failure record, operation-scope serialization and narrow
@@ -344,6 +533,25 @@ symlinks, directories, and FIFOs without writing through them (AR9), refusal of
 loose existing permissions and foreign ownership (AR10), refusal of non-Linux
 platforms with no fallback (AR11), audit-only open and completion entries,
 abandoned audit-only recovery, and duplicate or conflicting completion refusal.
+
+Gate 1 step 4 adds S4-1 to S4-6 in
+`quicksilver/governor/step4-integration.test.ts`: public write method attempt,
+write-order and commit separation; refusal audit-only attempts and evidence
+without `attemptId`; schema-invalid, quarantine resolution, evaluation
+rejection and approval-invalidation mappings; kernel-failure evidence before
+writes; charter integrity and audit query audit-only paths; narrow port,
+concurrent serialization, and lock-path replacement fail-closed behavior.
+Existing charter, lifecycle, gateway, audit, storage, migration and host
+governor gateway tests run against the updated lifecycle port.
+
+Gate 1 step 5 adds S5-1 to S5-7 in `quicksilver/governor/step5-host.test.ts`:
+clean startup against a migrated state; refusal before writes for fresh,
+unmigrated, in-progress, mismatched-target, and invalid-audit states; real
+narrow storage port replacing the transitional port; host close releasing the
+lock; a second host process refused while the first holds the lock; shutdown
+refusing new work while an in-flight request finishes; and a failed storage
+close reported as a shutdown failure. The host governor gateway tests also
+seed a migrated state.
 
 Proposed design tests not executed in this stage: the remaining NS2-NS16,
 DI6-DI12, CW4-CW13, NW8-NW10, RC8-RC12, RO9-RO13, AT6-AT8, and

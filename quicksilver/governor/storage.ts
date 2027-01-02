@@ -667,6 +667,14 @@ interface GovernorOperationScopeHandle {
   deactivate(): Promise<void>
 }
 
+/**
+ * Narrow gated port for lifecycle code. It exposes only the serialized
+ * operation-scope entry point, never raw storage internals.
+ */
+export interface GovernorOperationPort {
+  withOperationScope<T>(task: (scope: GovernorOperationScope) => Promise<T> | T): Promise<T>
+}
+
 export interface GovernorOperationScope {
   now(): Date
   appendAuditEvidence(input: GovernorAuditEventInput): GovernorAuditEntry
@@ -1217,15 +1225,77 @@ export class GovernorStorage {
    * fail closed as `audit-integrity-invalid` before the failure record is
    * written through the narrow integrity scope.
    */
-  private withAuditIntegrityFailure(): GovernorAuditVerification {
+  private withAuditIntegrityFailure(purpose?: string): GovernorAuditVerification {
     const verification = this.audit.inspect()
     if (verification.valid) return verification
     this.failClosed = true
     this.failClosedReason = `audit-integrity-invalid: ${verification.errors.join(' ')}`
+    if (purpose === undefined) {
+      try {
+        this.auditIntegrityScope.recordIntegrityFailure(verification.errors)
+      } catch (error) {
+        this.report.integrityFailures.push(`Audit integrity failure record could not be written: ${errorMessage(error)}`)
+      }
+      return verification
+    }
+    // A lifecycle audit query that detects invalid audit content journals one
+    // zero-write audit-only attempt around the failure-record side effect.
+    const actor = 'governor-storage'
+    const attemptId = `audit-only-${randomUUID()}`
+    let opened = false
+    try {
+      this.recoveryLog.append({
+        kind: 'audit-only',
+        attemptId,
+        details: { actor, action: purpose, purpose, plannedWrites: [] },
+      })
+      const attempt: AttemptState = {
+        attemptId,
+        actor,
+        action: purpose,
+        auditOnly: true,
+        purpose,
+        plannedWrites: [],
+        completed: false,
+        classifications: [],
+      }
+      this.attempts.set(attemptId, attempt)
+      opened = true
+    } catch (error) {
+      this.report.integrityFailures.push(`Audit integrity query attempt could not be opened: ${errorMessage(error)}`)
+    }
+    let recorded = false
     try {
       this.auditIntegrityScope.recordIntegrityFailure(verification.errors)
+      recorded = true
     } catch (error) {
       this.report.integrityFailures.push(`Audit integrity failure record could not be written: ${errorMessage(error)}`)
+    }
+    if (opened && recorded) {
+      const completedAt = this.clock().toISOString()
+      try {
+        this.recoveryLog.append({
+          kind: 'operation-completed',
+          attemptId,
+          details: {
+            outcome: 'failed',
+            sideEffect: 'audit-integrity-failure-recorded',
+            businessWrites: 0,
+            completedAt,
+          },
+        })
+        const attempt = this.attempts.get(attemptId)!
+        attempt.completed = true
+        attempt.outcome = 'failed'
+        attempt.sideEffect = 'audit-integrity-failure-recorded'
+        attempt.businessWrites = 0
+        attempt.completedAt = completedAt
+      } catch (error) {
+        this.failClosed = true
+        this.report.integrityFailures.push(
+          `Audit integrity query attempt completion could not be written: ${errorMessage(error)}`,
+        )
+      }
     }
     return verification
   }
@@ -1262,12 +1332,12 @@ export class GovernorStorage {
 
   private verifyAuditInternal(): GovernorAuditVerification {
     this.ensureReady()
-    return this.withAuditIntegrityFailure()
+    return this.withAuditIntegrityFailure('audit-integrity-verify')
   }
 
   private auditEntriesInternal(): StoredAuditEnvelope[] {
     this.ensureReady()
-    const verification = this.withAuditIntegrityFailure()
+    const verification = this.withAuditIntegrityFailure('audit-integrity-entries')
     if (!verification.valid) refuse('conflict', this.auditIntegrityFailureMessage(verification.errors))
     return verification.entries
   }
@@ -1680,20 +1750,25 @@ export class GovernorStorage {
     const report = this.report
     report.performed = true
 
-    // Business audit integrity is checked, never bypassed.
+    // Business audit integrity is checked, never bypassed. Inspection here is
+    // read-only: fail closed as audit-integrity-invalid before any failure
+    // record is written, then record through the hardened AuditIntegrityScope
+    // after recovery-log integrity is known.
+    let auditEntries: StoredAuditEnvelope[] = []
+    let auditErrors: string[] = []
     try {
-      const verification = this.audit.verify()
+      const verification = this.audit.inspect()
       report.auditValid = verification.valid
-      if (!verification.valid) {
-        this.failClosed = true
-        this.failClosedReason = `business audit integrity check failed: ${verification.errors.join(' ')}`
-        report.integrityFailures.push(...verification.errors)
-      }
+      auditEntries = verification.entries
+      auditErrors = [...verification.errors]
     } catch (error) {
       report.auditValid = false
+      auditErrors = [errorMessage(error)]
+    }
+    const auditInvalid = !report.auditValid
+    if (auditInvalid) {
       this.failClosed = true
-      this.failClosedReason = `business audit could not be verified: ${errorMessage(error)}`
-      report.integrityFailures.push(...[errorMessage(error)])
+      this.failClosedReason = `audit-integrity-invalid: ${auditErrors.join(' ')}`
     }
 
     let state = this.recoveryLog.recover()
@@ -1704,6 +1779,10 @@ export class GovernorStorage {
       this.failClosed = true
       this.failClosedReason = `recovery log integrity check failed: ${state.errors.join(' ')}`
       report.integrityFailures.push(...state.errors)
+      if (auditInvalid) {
+        report.integrityFailures.push(...auditErrors)
+        this.recordOpenAuditIntegrityFailure(auditErrors, false)
+      }
       report.failClosed = true
       return
     }
@@ -1717,6 +1796,10 @@ export class GovernorStorage {
       for (const attempt of attempts.values()) this.attempts.set(attempt.attemptId, attempt)
       report.blocked = blockedAttemptIds(this.attempts)
       for (const id of report.blocked) this.blocked.add(id)
+      if (auditInvalid) {
+        report.integrityFailures.push(...auditErrors)
+        this.recordOpenAuditIntegrityFailure(auditErrors, false)
+      }
       report.failClosed = true
       return
     }
@@ -1724,7 +1807,7 @@ export class GovernorStorage {
       this.attempts.set(attempt.attemptId, attempt)
     }
 
-    const businessAudit = report.auditValid ? this.audit.entries() : []
+    const businessAudit = report.auditValid ? auditEntries : []
     const auditCommitEvidence = new Set<string>()
     for (const entry of businessAudit) {
       const attemptId = entry.details.attemptId
@@ -1772,6 +1855,11 @@ export class GovernorStorage {
       await this.classifyPendingAttempt(attempt)
     }
 
+    if (auditInvalid) {
+      report.integrityFailures.push(...auditErrors)
+      this.recordOpenAuditIntegrityFailure(auditErrors, true)
+    }
+
     report.attempts = [...this.attempts.values()]
     report.pending = pending.sort()
     report.blocked = blockedAttemptIds(this.attempts)
@@ -1781,6 +1869,78 @@ export class GovernorStorage {
       this.failClosedReason = `recovered operations require explicit offline resolution: ${report.blocked.join(', ')}`
     }
     report.failClosed = this.failClosed
+  }
+
+  /**
+   * Invalid-audit open path. The fail-closed state is already set before this
+   * runs. When the recovery log is valid, the open integrity check is
+   * journaled as a zero-write audit-only attempt. The failure record is written
+   * through the hardened AuditIntegrityScope. A successful record closes the
+   * attempt as failed; a failed record leaves the attempt open so the next open
+   * classifies it as F0 operation-abandoned and retries under a new attempt.
+   * This method never throws and never clears fail-closed state.
+   */
+  private recordOpenAuditIntegrityFailure(errors: readonly string[], canJournal: boolean): void {
+    const actor = 'governor-storage'
+    const purpose = 'audit-integrity-open-check'
+    const attemptId = `audit-only-${randomUUID()}`
+    let opened = false
+    if (canJournal) {
+      try {
+        this.recoveryLog.append({
+          kind: 'audit-only',
+          attemptId,
+          details: { actor, purpose, plannedWrites: [] },
+        })
+        const attempt: AttemptState = {
+          attemptId,
+          actor,
+          auditOnly: true,
+          purpose,
+          plannedWrites: [],
+          completed: false,
+          classifications: [],
+        }
+        this.attempts.set(attemptId, attempt)
+        opened = true
+      } catch (error) {
+        this.failClosed = true
+        this.report.integrityFailures.push(`Audit integrity open attempt could not be opened: ${errorMessage(error)}`)
+      }
+    }
+    let recorded = false
+    try {
+      this.auditIntegrityScope.recordIntegrityFailure(errors)
+      recorded = true
+    } catch (error) {
+      this.report.integrityFailures.push(`Audit integrity failure record could not be written: ${errorMessage(error)}`)
+    }
+    if (opened && recorded) {
+      const completedAt = this.clock().toISOString()
+      try {
+        this.recoveryLog.append({
+          kind: 'operation-completed',
+          attemptId,
+          details: {
+            outcome: 'failed',
+            sideEffect: 'audit-integrity-failure-recorded',
+            businessWrites: 0,
+            completedAt,
+          },
+        })
+        const attempt = this.attempts.get(attemptId)!
+        attempt.completed = true
+        attempt.outcome = 'failed'
+        attempt.sideEffect = 'audit-integrity-failure-recorded'
+        attempt.businessWrites = 0
+        attempt.completedAt = completedAt
+      } catch (error) {
+        this.failClosed = true
+        this.report.integrityFailures.push(
+          `Audit integrity open attempt completion could not be written: ${errorMessage(error)}`,
+        )
+      }
+    }
   }
 
   private async classifyPendingAttempt(attempt: AttemptState): Promise<void> {
@@ -1889,6 +2049,17 @@ export class GovernorStorage {
 
 export async function openGovernorStorage(options: GovernorStorageOptions): Promise<GovernorStorage> {
   return GovernorStorage.open(options)
+}
+
+/** Build the narrow gated port lifecycle and charter code receive. */
+export function createGovernorOperationPort(storage: GovernorStorage): GovernorOperationPort {
+  if (!(storage instanceof GovernorStorage)) {
+    refuse('invalid-input', 'A governor operation port requires a governor storage instance.')
+  }
+  return Object.freeze({
+    withOperationScope: <T>(task: (scope: GovernorOperationScope) => Promise<T> | T): Promise<T> =>
+      storage.withOperationScope(task),
+  })
 }
 
 /** Map a refusal to a stable code for callers that only need the code. */
