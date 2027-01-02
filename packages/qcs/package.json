@@ -12,5 +12,5 @@
     "test": "node --experimental-strip-types --no-warnings --test tests/qcs.test.ts",
     "typecheck": "tsc --noEmit"
   },
-  "devDependencies": { "@types/node": "^22.9.0", "typescript": "^7.0.2" }
+  "devDependencies": { "@types/node": "^22.9.0", "typescript": "^7.1.2" }
 }

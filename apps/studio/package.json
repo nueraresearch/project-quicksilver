@@ -17,7 +17,7 @@
     "demo:post-check": "tsx scripts/demo-post-check.ts"
   },
   "devDependencies": {
-    "tsx": "^4.19.2",
-    "typescript": "^7.0.2"
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
   }
 }
