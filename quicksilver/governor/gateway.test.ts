@@ -3,16 +3,12 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { rm } from 'node:fs/promises'
 
-import { MemoryStore, TenantRepository } from '../repository/index.ts'
 import { QuicksilverRefusal } from '../utils/refusal.ts'
 import { createGovernorGateway, type GovernorAuthenticatedCaller } from './gateway.ts'
-import { GovernorLifecycle } from './lifecycle.ts'
 import { parseGovernorRoleMapping, resolveGovernorRole } from './roles.ts'
-import { AUTHORITY, JUSTIFICATION, charterInput, rawProposal, seedGovernor } from './fixtures.ts'
+import { AUTHORITY, JUSTIFICATION, charterInput, openGovernorTestFixture, rawProposal } from './fixtures.ts'
 import { DEFAULT_GOVERNOR_IDENTITY, GOVERNOR_PRINCIPALS } from './types.ts'
 import * as governorBarrel from './index.ts'
 
@@ -28,12 +24,9 @@ function refusesCode(code: string) {
 }
 
 async function setup() {
-  const dir = await mkdtemp(join(tmpdir(), 'governor-gateway-'))
-  const repository = new TenantRepository(new MemoryStore(), { now: () => AT })
-  await seedGovernor(repository)
-  const lifecycle = new GovernorLifecycle({ repository, auditPath: join(dir, 'governor-audit.jsonl') })
-  const gateway = createGovernorGateway({ lifecycle, roleAssignments: ROLE_ASSIGNMENTS })
-  return { dir, repository, lifecycle, gateway }
+  const fixture = await openGovernorTestFixture({ prefix: 'governor-gateway-', start: AT, bootstrap: false })
+  const gateway = createGovernorGateway({ lifecycle: fixture.governor, roleAssignments: ROLE_ASSIGNMENTS })
+  return { dir: fixture.dir, repository: fixture.repository, lifecycle: fixture.governor, gateway }
 }
 
 const authorityCaller: GovernorAuthenticatedCaller = {

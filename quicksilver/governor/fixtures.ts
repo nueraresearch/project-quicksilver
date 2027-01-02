@@ -4,9 +4,15 @@
  * a test could pass by accident.
  */
 
-import type { OntologyRepository } from '../repository/index.ts'
+import { mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { FileStore, TenantRepository, type OntologyRepository } from '../repository/index.ts'
 import type { NewOntologyRecord, OntologyRecord, TenantScope } from '../utils/types.ts'
-import { GOVERNOR_TENANT_ID, type CharterInput, type GovernorProposal } from './types.ts'
+import { GovernorLifecycle, type GovernorOptions } from './lifecycle.ts'
+import { createGovernorOperationPort, openGovernorStorage, type GovernorStorage } from './storage.ts'
+import { GOVERNOR_TENANT_ID, type CharterInput, type GovernorIdentity, type GovernorProposal } from './types.ts'
 
 export const GOVERNOR_SCOPE: TenantScope = { tenantId: GOVERNOR_TENANT_ID, principalId: 'governor-test' }
 export const OTHER_SCOPE: TenantScope = { tenantId: 'tenant-other', principalId: 'other-caller' }
@@ -157,4 +163,98 @@ export async function seedGovernor(
     written.push(await repository.put(GOVERNOR_SCOPE, record))
   }
   return written
+}
+
+/**
+ * Test-only repository view over the storage records directory. Reads use the
+ * ordinary repository; direct writes/deletes bypass governed tokens so tests
+ * can simulate tampering or rollback the way an external file writer could.
+ */
+function tamperView(base: TenantRepository, recordsDir: string, clock: () => Date): OntologyRepository {
+  const fileFor = (scope: TenantScope, type: string, id: string): string =>
+    join(recordsDir, scope.tenantId, type, `${id}.json`)
+  const view: OntologyRepository = {
+    get: (scope, type, id) => base.get(scope, type, id),
+    getOwned: (scope, type, id) => base.getOwned(scope, type, id),
+    list: (scope, type) => base.list(scope, type),
+    now: () => clock(),
+    put: async (scope, input) => {
+      const path = fileFor(scope, input.type, input.id)
+      let previous: Record<string, unknown> | undefined
+      try {
+        previous = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+      } catch {
+        previous = undefined
+      }
+      const at = clock().toISOString()
+      const record = {
+        id: input.id,
+        type: input.type,
+        tenantId: scope.tenantId,
+        fields: input.fields,
+        createdAt: typeof previous?.createdAt === 'string' ? previous.createdAt : at,
+        updatedAt: at,
+        recordRev: typeof previous?.recordRev === 'number' ? previous.recordRev + 1 : 1,
+      }
+      await writeFile(path, `${JSON.stringify(record, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+      return { ...record } as unknown as OntologyRecord
+    },
+    delete: async (scope, type, id) => {
+      try {
+        await unlink(fileFor(scope, type, id))
+        return true
+      } catch {
+        return false
+      }
+    },
+  }
+  return view
+}
+
+export interface GovernorTestFixture {
+  dir: string
+  stateDir: string
+  storage: GovernorStorage
+  repository: OntologyRepository
+  governor: GovernorLifecycle
+  advance: () => void
+  close: () => Promise<void>
+}
+
+export async function openGovernorTestFixture(options: {
+  prefix?: string
+  start?: Date
+  reviewPolicy?: boolean
+  bootstrap?: boolean
+  authorize?: GovernorOptions['authorize']
+  identity?: Partial<GovernorIdentity>
+} = {}): Promise<GovernorTestFixture> {
+  const dir = await mkdtemp(join(tmpdir(), options.prefix ?? 'governor-step4-'))
+  const stateDir = join(dir, 'state')
+  const recordsDir = join(stateDir, 'records')
+  let clock = new Date((options.start ?? new Date('2026-12-21T12:00:00.000Z')).getTime())
+  const now = (): Date => new Date(clock.getTime())
+  await mkdir(recordsDir, { recursive: true, mode: 0o700 })
+  const seedRepository = new TenantRepository(new FileStore(recordsDir), { now })
+  await seedGovernor(seedRepository, options.reviewPolicy === undefined ? {} : { reviewPolicy: options.reviewPolicy })
+  const storage = await openGovernorStorage({ stateDir, clock: now })
+  const governorOptions: GovernorOptions = { port: createGovernorOperationPort(storage) }
+  if (options.authorize !== undefined) governorOptions.authorize = options.authorize
+  if (options.identity !== undefined) governorOptions.identity = options.identity
+  const governor = new GovernorLifecycle(governorOptions)
+  if (options.bootstrap !== false) {
+    await governor.bootstrapCharter(AUTHORITY, charterInput(), JUSTIFICATION)
+  }
+  const advance = (): void => {
+    clock = new Date(clock.getTime() + 1000)
+  }
+  return {
+    dir,
+    stateDir,
+    storage,
+    repository: tamperView(seedRepository, recordsDir, now),
+    governor,
+    advance,
+    close: () => storage.close(),
+  }
 }

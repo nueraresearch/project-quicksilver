@@ -19,11 +19,10 @@
 
 import { MIN_SOLE_OPERATOR_JUSTIFICATION } from '../../packages/kernel/src/identity/separation.ts'
 import { refuse } from '../utils/refusal.ts'
-import type { OntologyRepository } from '../repository/index.ts'
 import { assertId } from '../repository/index.ts'
-import type { OntologyRecord, TenantScope } from '../utils/types.ts'
+import type { NewOntologyRecord, OntologyRecord, TenantScope } from '../utils/types.ts'
 import { canonicalJson, sha256Digest } from './canonical.ts'
-import type { GovernorAuditLog } from './audit.ts'
+import type { GovernorOperationScope } from './storage.ts'
 import type {
   CharterAuthorizationRequirements,
   CharterInput,
@@ -36,10 +35,9 @@ export const CHARTER_VERSION_PREFIX = 'charter-v'
 export const CHARTER_HEAD_ID = 'charter-head'
 
 export interface CharterContext {
-  repository: OntologyRepository
-  audit: GovernorAuditLog
   identity: GovernorIdentity
-  scope: TenantScope
+  tenant: TenantScope
+  operation: GovernorOperationScope
 }
 
 export interface CharterLoadResult {
@@ -240,7 +238,7 @@ function storedCharter(record: OntologyRecord): CharterVersion {
  * log itself is intact, then returned for the caller to refuse.
  */
 export async function loadCurrentCharter(context: CharterContext): Promise<CharterLoadResult> {
-  const records = await context.repository.list(context.scope, 'charter')
+  const records = await context.operation.list('charter')
   if (records.length === 0) return { status: 'missing', errors: [] }
 
   const errors: string[] = []
@@ -325,7 +323,7 @@ export async function loadCurrentCharter(context: CharterContext): Promise<Chart
   let auditValid = true
   let auditEntries: Array<{ event: string; details: Record<string, unknown> }> = []
   try {
-    auditEntries = context.audit.entries()
+    auditEntries = context.operation.auditEntries()
   } catch {
     auditValid = false
     errors.push('The governor audit log did not verify while checking the charter.')
@@ -360,11 +358,34 @@ export async function loadCurrentCharter(context: CharterContext): Promise<Chart
 
   if (errors.length > 0) {
     if (auditValid) {
+      let attemptId: string | undefined
       try {
-        context.audit.append({
-          event: 'integrity-failure',
+        const attempt = await context.operation.beginAuditOnlyAttempt({
           actor: context.identity.authorityPrincipalId,
-          details: { kind: 'charter', errors },
+          action: 'charter-integrity-check',
+          purpose: 'charter-integrity-failure',
+        })
+        attemptId = attempt.attemptId
+        try {
+          context.operation.appendAuditEvidence({
+            event: 'integrity-failure',
+            actor: context.identity.authorityPrincipalId,
+            details: { kind: 'charter', errors },
+          })
+        } catch (error) {
+          try {
+            await context.operation.completeAuditOnlyAttempt(attemptId, {
+              outcome: 'failed',
+              sideEffect: 'integrity-failure-evidence-failed',
+            })
+          } catch {
+            // The refusal below still fails closed.
+          }
+          throw error
+        }
+        await context.operation.completeAuditOnlyAttempt(attemptId, {
+          outcome: 'failed',
+          sideEffect: 'integrity-failure-evidence-appended',
         })
       } catch {
         // The refusal below still fails closed.
@@ -387,13 +408,14 @@ export async function bootstrapCharter(
   justification: unknown,
 ): Promise<CharterVersion> {
   const justificationText = assertCharterAuthority(context, principal, justification)
-  context.audit.verifyOrThrow()
-  const existing = await context.repository.list(context.scope, 'charter')
+  const verification = context.operation.verifyAudit()
+  if (!verification.valid) refuse('conflict', `Governor audit integrity check failed (audit-integrity-invalid): ${verification.errors.join(' ')}`)
+  const existing = await context.operation.list('charter')
   if (existing.length > 0) {
     refuse('conflict', 'A charter already exists; bootstrap runs once and cannot rewrite it.')
   }
   const parsed = parseCharterInput(input)
-  const createdAt = context.repository.now().toISOString()
+  const createdAt = context.operation.now().toISOString()
   const payload: Omit<CharterVersion, 'digest'> = {
     ...parsed,
     version: 1,
@@ -404,8 +426,30 @@ export async function bootstrapCharter(
     approvalEvidence: { justification: justificationText, soleOperatorOverride: true },
   }
   const charter: CharterVersion = { ...payload, digest: computeCharterDigest(payload) }
-
-  context.audit.append({
+  const versionWrite: NewOntologyRecord = {
+    id: versionId(1),
+    type: 'charter',
+    fields: { kind: 'charter-version', ...charter },
+  }
+  const headWrite: NewOntologyRecord = {
+    id: CHARTER_HEAD_ID,
+    type: 'charter',
+    fields: {
+      kind: 'charter-head',
+      charterId: charter.charterId,
+      currentVersion: charter.version,
+      currentDigest: charter.digest,
+    },
+  }
+  const attempt = await context.operation.beginAttempt({
+    actor: principal.principalId,
+    action: 'bootstrap-charter',
+    plannedWrites: [versionWrite, headWrite].map((write) => ({ type: write.type, id: write.id, fields: write.fields })),
+  })
+  await context.operation.writeRecord(attempt.attemptId, 0, versionWrite)
+  await context.operation.writeRecord(attempt.attemptId, 1, headWrite)
+  await context.operation.recordWritesApplied(attempt.attemptId)
+  await context.operation.recordBusinessCommit(attempt.attemptId, {
     event: 'charter-bootstrapped',
     actor: principal.principalId,
     details: {
@@ -416,21 +460,7 @@ export async function bootstrapCharter(
       soleOperatorOverride: true,
     },
   })
-  await context.repository.put(context.scope, {
-    id: versionId(1),
-    type: 'charter',
-    fields: { kind: 'charter-version', ...charter },
-  })
-  await context.repository.put(context.scope, {
-    id: CHARTER_HEAD_ID,
-    type: 'charter',
-    fields: {
-      kind: 'charter-head',
-      charterId: charter.charterId,
-      currentVersion: charter.version,
-      currentDigest: charter.digest,
-    },
-  })
+  await context.operation.completeAttempt(attempt.attemptId)
   return charter
 }
 
@@ -447,7 +477,8 @@ export async function amendCharter(
   justification: unknown,
 ): Promise<CharterVersion> {
   const justificationText = assertCharterAuthority(context, principal, justification)
-  context.audit.verifyOrThrow()
+  const verification = context.operation.verifyAudit()
+  if (!verification.valid) refuse('conflict', `Governor audit integrity check failed (audit-integrity-invalid): ${verification.errors.join(' ')}`)
   const loaded = await loadCurrentCharter(context)
   if (loaded.status === 'missing' || loaded.charter === undefined) {
     refuse('conflict', 'No valid charter exists to amend.')
@@ -461,10 +492,10 @@ export async function amendCharter(
     refuse('conflict', `Charter id ${parsed.charterId} does not match the existing charter ${current.charterId}.`)
   }
   const version = current.version + 1
-  if (await context.repository.get(context.scope, 'charter', versionId(version)) !== undefined) {
+  if (await context.operation.get('charter', versionId(version)) !== undefined) {
     refuse('conflict', `Charter version ${version} already exists.`)
   }
-  const createdAt = context.repository.now().toISOString()
+  const createdAt = context.operation.now().toISOString()
   const payload: Omit<CharterVersion, 'digest'> = {
     ...parsed,
     version,
@@ -475,8 +506,30 @@ export async function amendCharter(
     approvalEvidence: { justification: justificationText, soleOperatorOverride: true },
   }
   const charter: CharterVersion = { ...payload, digest: computeCharterDigest(payload) }
-
-  context.audit.append({
+  const versionWrite: NewOntologyRecord = {
+    id: versionId(version),
+    type: 'charter',
+    fields: { kind: 'charter-version', ...charter },
+  }
+  const headWrite: NewOntologyRecord = {
+    id: CHARTER_HEAD_ID,
+    type: 'charter',
+    fields: {
+      kind: 'charter-head',
+      charterId: charter.charterId,
+      currentVersion: charter.version,
+      currentDigest: charter.digest,
+    },
+  }
+  const attempt = await context.operation.beginAttempt({
+    actor: principal.principalId,
+    action: 'amend-charter',
+    plannedWrites: [versionWrite, headWrite].map((write) => ({ type: write.type, id: write.id, fields: write.fields })),
+  })
+  await context.operation.writeRecord(attempt.attemptId, 0, versionWrite)
+  await context.operation.writeRecord(attempt.attemptId, 1, headWrite)
+  await context.operation.recordWritesApplied(attempt.attemptId)
+  await context.operation.recordBusinessCommit(attempt.attemptId, {
     event: 'charter-amended',
     actor: principal.principalId,
     details: {
@@ -488,21 +541,7 @@ export async function amendCharter(
       soleOperatorOverride: true,
     },
   })
-  await context.repository.put(context.scope, {
-    id: versionId(version),
-    type: 'charter',
-    fields: { kind: 'charter-version', ...charter },
-  })
-  await context.repository.put(context.scope, {
-    id: CHARTER_HEAD_ID,
-    type: 'charter',
-    fields: {
-      kind: 'charter-head',
-      charterId: charter.charterId,
-      currentVersion: charter.version,
-      currentDigest: charter.digest,
-    },
-  })
+  await context.operation.completeAttempt(attempt.attemptId)
   return charter
 }
 

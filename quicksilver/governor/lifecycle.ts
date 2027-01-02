@@ -20,7 +20,6 @@
 
 import { isPlainObject, refuse, type QuicksilverRefusal } from '../utils/refusal.ts'
 import {
-  DecisionLifecycle,
   decisionActionFingerprint,
   type AuthorizationOutcome,
   type AuthorizationRequest,
@@ -29,7 +28,7 @@ import {
 import { createKernelAuthorizer } from '../host/kernel-authorize.ts'
 import { checkSeparationOfDuties } from '../../packages/kernel/src/identity/separation.ts'
 import { assertId, type OntologyRepository } from '../repository/index.ts'
-import { RECORD_ID_PATTERN, type OntologyRecord, type TenantScope } from '../utils/types.ts'
+import { RECORD_ID_PATTERN, type NewOntologyRecord, type OntologyRecord, type TenantScope } from '../utils/types.ts'
 import {
   canonicalJson,
   intentRecordId,
@@ -39,7 +38,12 @@ import {
   sha256Digest,
   type NormalizedIntent,
 } from './canonical.ts'
-import { GovernorAuditLog } from './audit.ts'
+import type { GovernorAuditEventInput } from './audit.ts'
+import type {
+  BusinessEventInput,
+  GovernorOperationPort,
+  GovernorOperationScope,
+} from './storage.ts'
 import {
   amendCharter,
   bootstrapCharter,
@@ -72,9 +76,8 @@ import {
 } from './types.ts'
 
 export interface GovernorOptions {
-  repository: OntologyRepository
-  /** Path of the append-only governor audit log. The `.head` checkpoint sits beside it. */
-  auditPath: string
+  /** Narrow gated operation port. Lifecycle code never receives raw storage internals. */
+  port: GovernorOperationPort
   /** Kernel authorization port. Defaults to the existing native kernel authorizer. */
   authorize?: AuthorizeFn
   identity?: Partial<GovernorIdentity>
@@ -255,62 +258,96 @@ function describeError(error: unknown): string {
 }
 
 export class GovernorLifecycle {
-  private readonly repository: OntologyRepository
+  private readonly port: GovernorOperationPort
   private readonly identity: GovernorIdentity
-  private readonly audit: GovernorAuditLog
-  private readonly authorize: AuthorizeFn
+  private readonly authorize: AuthorizeFn | undefined
   private readonly scope: TenantScope
-  private readonly charterContext: CharterContext
-  private readonly provenance: DecisionLifecycle
 
   constructor(options: GovernorOptions) {
-    if (!isPlainObject(options) || options.repository === undefined) {
-      refuse('invalid-input', 'Governor options require a repository.')
+    if (!isPlainObject(options) || options.port === undefined || typeof options.port.withOperationScope !== 'function') {
+      refuse('invalid-input', 'Governor options require a narrow operation port.')
     }
-    this.repository = options.repository
+    this.port = options.port
     this.identity = normalizeIdentity(options.identity)
     this.scope = { tenantId: this.identity.tenantId, principalId: GOVERNOR_PRINCIPALS.lifecycle }
-    this.audit = new GovernorAuditLog(options.auditPath, () => this.repository.now())
-    this.authorize = options.authorize ?? createKernelAuthorizer({ repository: options.repository })
-    this.charterContext = {
-      repository: this.repository,
-      audit: this.audit,
-      identity: this.identity,
-      scope: this.scope,
-    }
-    this.provenance = new DecisionLifecycle({ repository: this.repository, authorize: this.authorize })
+    this.authorize = options.authorize
   }
 
   identityConfig(): GovernorIdentity {
     return { ...this.identity }
   }
 
-  /** The audit log port for inspection (verification is still enforced on every operation). */
-  auditLog(): GovernorAuditLog {
-    return this.audit
+  async verifyAudit(): Promise<{ valid: boolean; errors: string[] }> {
+    return this.port.withOperationScope((scope) => {
+      const verification = scope.verifyAudit()
+      return { valid: verification.valid, errors: verification.errors }
+    })
   }
 
-  verifyAudit(): { valid: boolean; errors: string[] } {
-    const verification = this.audit.verify()
-    return { valid: verification.valid, errors: verification.errors }
+  async auditEntries() {
+    return this.port.withOperationScope((scope) => scope.auditEntries())
   }
 
-  auditEntries() {
-    return this.audit.entries()
+  private charterContext(scope: GovernorOperationScope): CharterContext {
+    return { identity: this.identity, tenant: this.scope, operation: scope }
+  }
+
+  private assertAuditValid(scope: GovernorOperationScope): void {
+    const verification = scope.verifyAudit()
+    if (!verification.valid) {
+      refuse('conflict', `Governor audit integrity check failed (audit-integrity-invalid): ${verification.errors.join(' ')}`)
+    }
+  }
+
+  private authorizerFor(scope: GovernorOperationScope): AuthorizeFn {
+    if (this.authorize !== undefined) return this.authorize
+    const tenantId = this.identity.tenantId
+    const repository = {
+      get: async (tenantScope: TenantScope, type: NewOntologyRecord['type'], id: string) => {
+        if (tenantScope.tenantId !== tenantId) return undefined
+        return scope.get(type, id)
+      },
+      list: async (tenantScope: TenantScope, type: NewOntologyRecord['type']) => {
+        if (tenantScope.tenantId !== tenantId) return []
+        return scope.list(type)
+      },
+    } as unknown as OntologyRepository
+    return createKernelAuthorizer({ repository })
   }
 
   /** Store the governor process definition as provenance only (spec Section 8.1). */
   async ensureProcessDefinition(): Promise<OntologyRecord> {
-    this.audit.verifyOrThrow()
-    const existing = await this.provenance.processDefinition(this.scope, GOVERNOR_PROCESS.id)
-    if (existing !== undefined) return existing
-    const record = await this.provenance.defineProcess(this.scope, GOVERNOR_PROCESS)
-    this.audit.append({
-      event: 'process-definition-recorded',
-      actor: GOVERNOR_PRINCIPALS.lifecycle,
-      details: { definitionId: GOVERNOR_PROCESS.id, version: GOVERNOR_PROCESS.version, recordId: record.id },
+    return this.port.withOperationScope(async (scope) => {
+      this.assertAuditValid(scope)
+      const existing = await scope.get('workflow', `process-${GOVERNOR_PROCESS.id}`)
+      if (existing !== undefined) {
+        if (existing.fields.version !== GOVERNOR_PROCESS.version) {
+          refuse('conflict', `Process definition ${GOVERNOR_PROCESS.id} already exists at version ${String(existing.fields.version)}.`)
+        }
+        return existing
+      }
+      const record: NewOntologyRecord = {
+        id: `process-${GOVERNOR_PROCESS.id}`,
+        type: 'workflow',
+        fields: {
+          kind: 'decision-process',
+          name: GOVERNOR_PROCESS.name,
+          version: GOVERNOR_PROCESS.version,
+          states: [...GOVERNOR_PROCESS.states],
+          transitions: GOVERNOR_PROCESS.transitions.map((transition) => ({ ...transition })),
+        },
+      }
+      return this.executeGovernedWrite(scope, {
+        actor: GOVERNOR_PRINCIPALS.lifecycle,
+        action: 'ensure-process-definition',
+        writes: [record],
+        commit: {
+          event: 'process-definition-recorded',
+          actor: GOVERNOR_PRINCIPALS.lifecycle,
+          details: { definitionId: GOVERNOR_PROCESS.id, version: GOVERNOR_PROCESS.version, recordId: record.id },
+        },
+      }).then((records) => records[0]!)
     })
-    return record
   }
 
   // -------------------------------------------------------------------------
@@ -318,30 +355,36 @@ export class GovernorLifecycle {
   // -------------------------------------------------------------------------
 
   async bootstrapCharter(principal: VerifiedPrincipal, input: unknown, justification: unknown): Promise<CharterVersion> {
-    return bootstrapCharter(this.charterContext, principal, input, justification)
+    return this.port.withOperationScope((scope) =>
+      bootstrapCharter(this.charterContext(scope), principal, input, justification),
+    )
   }
 
   async amendCharter(principal: VerifiedPrincipal, input: unknown, justification: unknown): Promise<CharterVersion> {
-    return amendCharter(this.charterContext, principal, input, justification)
+    return this.port.withOperationScope((scope) =>
+      amendCharter(this.charterContext(scope), principal, input, justification),
+    )
   }
 
   async currentCharter(): Promise<CharterVersion | undefined> {
-    this.audit.verifyOrThrow()
-    const loaded = await this.loadCharterOrRefuse()
-    if (loaded.status === 'missing') return undefined
-    return loaded.charter
+    return this.port.withOperationScope(async (scope) => {
+      this.assertAuditValid(scope)
+      const loaded = await this.loadCharterOrRefuse(scope)
+      if (loaded.status === 'missing') return undefined
+      return loaded.charter
+    })
   }
 
-  private async loadCharterOrRefuse(): Promise<CharterLoadResult & { status: 'ok' } | { status: 'missing'; errors: string[] }> {
-    const loaded = await loadCurrentCharter(this.charterContext)
+  private async loadCharterOrRefuse(scope: GovernorOperationScope): Promise<CharterLoadResult & { status: 'ok' } | { status: 'missing'; errors: string[] }> {
+    const loaded = await loadCurrentCharter(this.charterContext(scope))
     if (loaded.status === 'integrity-failure') {
       refuse('conflict', `The charter integrity check failed: ${loaded.errors.join(' ')}`)
     }
     return loaded as CharterLoadResult & { status: 'ok' } | { status: 'missing'; errors: string[] }
   }
 
-  private async requireCurrentCharter(): Promise<CharterVersion> {
-    const loaded = await this.loadCharterOrRefuse()
+  private async requireCurrentCharter(scope: GovernorOperationScope): Promise<CharterVersion> {
+    const loaded = await this.loadCharterOrRefuse(scope)
     if (loaded.status === 'missing' || loaded.charter === undefined) {
       refuse('conflict', 'No authoritative charter exists; fail closed.')
     }
@@ -355,95 +398,116 @@ export class GovernorLifecycle {
   async submit(principal: VerifiedPrincipal, raw: string): Promise<OntologyRecord> {
     assertVerifiedPrincipal(principal)
     if (typeof raw !== 'string') refuse('invalid-input', 'A proposal must be submitted as its raw JSON text.')
-    this.audit.verifyOrThrow()
-    const charter = await this.requireCurrentCharter()
-    const at = this.repository.now().toISOString()
-    const proposalDigest = sha256Digest(raw)
-    const schema = validateProposalSchema(raw)
-    const parsedObject = isPlainObject(schema.parsed) ? schema.parsed : undefined
-    const normalized = normalizedIntentFromSource({
-      operation: parsedObject?.operation,
-      targetResource: parsedObject?.targetResource,
-      scope: parsedObject?.scope,
-    })
-
-    const proposalId = schema.proposalId ?? `proposal-${proposalDigest.slice('sha256:'.length, 'sha256:'.length + 16)}`
-    if (await this.repository.get(this.scope, 'governor-proposal', proposalId) !== undefined) {
-      refuse('conflict', `Proposal ${proposalId} already exists; a retry is a new proposal with a new id.`)
-    }
-
-    const baseFields: ProposalFields = {
-      proposalId,
-      status: 'PROPOSED',
-      rawProposal: raw,
-      proposalDigest,
-      normalizedIntent: normalized.intent,
-      normalizedIntentDigest: normalized.digest,
-      charterId: charter.charterId,
-      charterVersion: charter.version,
-      charterDigest: charter.digest,
-      submittedBy: principal.principalId,
-      actorId: schema.proposal?.actorId ?? (typeof parsedObject?.actorId === 'string' ? parsedObject.actorId : null),
-      proposal: schema.proposal ?? null,
-      governance: null,
-      nqcAuthorization: null,
-      authorizationRequired: null,
-      authorizationReasons: [],
-      authorization: null,
-      approvalId: null,
-      approvalDigest: null,
-      approvalInvalidated: null,
-      rejection: null,
-      quarantineId: null,
-      execution: null,
-      verificationEventIds: [],
-      lifecycleEvents: [],
-    }
-    baseFields.lifecycleEvents.push({ at, event: 'proposed', status: 'PROPOSED' })
-
-    if (!schema.ok || schema.proposal === undefined) {
-      const reason = `schema-invalid: ${schema.reason ?? 'proposal shape is invalid'}`
-      const quarantine = await this.createQuarantine(
-        proposalId,
-        raw,
-        proposalDigest,
-        normalized.digest,
-        baseFields.actorId,
-        charter,
-        'schema-invalid',
-        ['schema'],
-        at,
-      )
-      await this.registerIntentRefusal(baseFields, normalized.digest, normalized.intent, 'quarantined', reason, at)
-      baseFields.status = 'QUARANTINED'
-      baseFields.quarantineId = quarantine.quarantineId
-      baseFields.lifecycleEvents.push({ at, event: 'quarantined', status: 'QUARANTINED', detail: reason })
-      this.audit.append({
-        event: 'proposal-quarantined',
-        actor: principal.principalId,
-        details: {
-          proposalId,
-          quarantineId: quarantine.quarantineId,
-          reason: 'schema-invalid',
-          proposalDigest,
-          normalizedIntentDigest: normalized.digest,
-        },
+    return this.port.withOperationScope(async (scope) => {
+      this.assertAuditValid(scope)
+      const charter = await this.requireCurrentCharter(scope)
+      const at = scope.now().toISOString()
+      const proposalDigest = sha256Digest(raw)
+      const schema = validateProposalSchema(raw)
+      const parsedObject = isPlainObject(schema.parsed) ? schema.parsed : undefined
+      const normalized = normalizedIntentFromSource({
+        operation: parsedObject?.operation,
+        targetResource: parsedObject?.targetResource,
+        scope: parsedObject?.scope,
       })
-      return this.putProposal(baseFields)
-    }
 
-    this.audit.append({
-      event: 'proposal-submitted',
-      actor: principal.principalId,
-      details: {
+      const proposalId = schema.proposalId ?? `proposal-${proposalDigest.slice('sha256:'.length, 'sha256:'.length + 16)}`
+      if (await scope.get('governor-proposal', proposalId) !== undefined) {
+        refuse('conflict', `Proposal ${proposalId} already exists; a retry is a new proposal with a new id.`)
+      }
+
+      const baseFields: ProposalFields = {
         proposalId,
+        status: 'PROPOSED',
+        rawProposal: raw,
         proposalDigest,
+        normalizedIntent: normalized.intent,
         normalizedIntentDigest: normalized.digest,
+        charterId: charter.charterId,
         charterVersion: charter.version,
         charterDigest: charter.digest,
-      },
+        submittedBy: principal.principalId,
+        actorId: schema.proposal?.actorId ?? (typeof parsedObject?.actorId === 'string' ? parsedObject.actorId : null),
+        proposal: schema.proposal ?? null,
+        governance: null,
+        nqcAuthorization: null,
+        authorizationRequired: null,
+        authorizationReasons: [],
+        authorization: null,
+        approvalId: null,
+        approvalDigest: null,
+        approvalInvalidated: null,
+        rejection: null,
+        quarantineId: null,
+        execution: null,
+        verificationEventIds: [],
+        lifecycleEvents: [],
+      }
+      baseFields.lifecycleEvents.push({ at, event: 'proposed', status: 'PROPOSED' })
+
+      if (!schema.ok || schema.proposal === undefined) {
+        const reason = `schema-invalid: ${schema.reason ?? 'proposal shape is invalid'}`
+        const quarantine = await this.buildQuarantineWrite(
+          scope,
+          proposalId,
+          raw,
+          proposalDigest,
+          normalized.digest,
+          baseFields.actorId,
+          charter,
+          'schema-invalid',
+          ['schema'],
+          at,
+        )
+        const intentWrite = await this.buildIntentRefusalWrite(
+          scope,
+          baseFields,
+          normalized.digest,
+          normalized.intent,
+          'quarantined',
+          reason,
+          at,
+        )
+        baseFields.status = 'QUARANTINED'
+        baseFields.quarantineId = quarantine.record.quarantineId
+        baseFields.lifecycleEvents.push({ at, event: 'quarantined', status: 'QUARANTINED', detail: reason })
+        const records = await this.executeGovernedWrite(scope, {
+          actor: principal.principalId,
+          action: 'submit-schema-invalid',
+          writes: [quarantine.write, intentWrite, this.buildProposalRecord(baseFields)],
+          commit: {
+            event: 'proposal-quarantined',
+            actor: principal.principalId,
+            details: {
+              proposalId,
+              quarantineId: quarantine.record.quarantineId,
+              reason: 'schema-invalid',
+              proposalDigest,
+              normalizedIntentDigest: normalized.digest,
+            },
+          },
+        })
+        return records[2]!
+      }
+
+      const records = await this.executeGovernedWrite(scope, {
+        actor: principal.principalId,
+        action: 'submit',
+        writes: [this.buildProposalRecord(baseFields)],
+        commit: {
+          event: 'proposal-submitted',
+          actor: principal.principalId,
+          details: {
+            proposalId,
+            proposalDigest,
+            normalizedIntentDigest: normalized.digest,
+            charterVersion: charter.version,
+            charterDigest: charter.digest,
+          },
+        },
+      })
+      return records[0]!
     })
-    return this.putProposal(baseFields)
   }
 
   // -------------------------------------------------------------------------
@@ -452,46 +516,50 @@ export class GovernorLifecycle {
 
   async evaluate(principal: VerifiedPrincipal, proposalId: string): Promise<OntologyRecord> {
     assertVerifiedPrincipal(principal)
-    this.audit.verifyOrThrow()
-    const loaded = await this.loadProposal(proposalId)
-    const at = this.repository.now().toISOString()
-    const fields: ProposalFields = { ...loaded.fields }
+    return this.port.withOperationScope(async (scope) => {
+      this.assertAuditValid(scope)
+      const loaded = await this.loadProposal(scope, proposalId)
+      const at = scope.now().toISOString()
+      const fields: ProposalFields = { ...loaded.fields }
+      let approvalInvalidatedEvidence: GovernorAuditEventInput | undefined
 
-    if (fields.status !== 'PROPOSED' && fields.status !== 'EVALUATED' && fields.status !== 'AWAITING_AUTHORIZATION') {
-      this.audit.append({
-        event: 'evaluation-refused',
-        actor: principal.principalId,
-        details: { proposalId, status: fields.status, reason: 'status cannot be evaluated' },
-      })
-      refuse('conflict', `Proposal ${proposalId} is ${fields.status}; it cannot be evaluated.`)
-    }
-
-    if (fields.approvalId !== null) {
-      fields.approvalInvalidated = {
-        approvalId: fields.approvalId,
-        at,
-        reason: 're-evaluation requested; the previous approval is invalidated',
+      if (fields.status !== 'PROPOSED' && fields.status !== 'EVALUATED' && fields.status !== 'AWAITING_AUTHORIZATION') {
+        await this.recordAuditOnlyEvidence(scope, {
+          actor: principal.principalId,
+          action: 'evaluate',
+          purpose: 'evaluation-refused',
+          event: 'evaluation-refused',
+          details: { proposalId, status: fields.status, reason: 'status cannot be evaluated' },
+        })
+        return refuse('conflict', `Proposal ${proposalId} is ${fields.status}; it cannot be evaluated.`)
       }
-      fields.approvalId = null
-      fields.approvalDigest = null
-      this.audit.append({
-        event: 'approval-invalidated',
-        actor: principal.principalId,
-        details: { proposalId, reason: fields.approvalInvalidated.reason },
-      })
-      fields.lifecycleEvents = [
-        ...fields.lifecycleEvents,
-        { at, event: 'approval-invalidated', status: fields.status, detail: fields.approvalInvalidated.reason },
-      ]
-    }
 
-    const currentCharter = await this.requireCurrentCharter()
-    const sequence = (fields.governance?.sequence ?? 0) + 1
-    const actorEntity =
-      fields.actorId !== null && RECORD_ID_PATTERN.test(fields.actorId)
-        ? await this.repository.get(this.scope, 'entity', fields.actorId)
-        : undefined
-    const intentRegistry = await this.loadIntentRegistry()
+      if (fields.approvalId !== null) {
+        fields.approvalInvalidated = {
+          approvalId: fields.approvalId,
+          at,
+          reason: 're-evaluation requested; the previous approval is invalidated',
+        }
+        fields.approvalId = null
+        fields.approvalDigest = null
+        approvalInvalidatedEvidence = {
+          event: 'approval-invalidated',
+          actor: principal.principalId,
+          details: { proposalId, reason: fields.approvalInvalidated.reason },
+        }
+        fields.lifecycleEvents = [
+          ...fields.lifecycleEvents,
+          { at, event: 'approval-invalidated', status: fields.status, detail: fields.approvalInvalidated.reason },
+        ]
+      }
+
+      const currentCharter = await this.requireCurrentCharter(scope)
+      const sequence = (fields.governance?.sequence ?? 0) + 1
+      const actorEntity =
+        fields.actorId !== null && RECORD_ID_PATTERN.test(fields.actorId)
+          ? await scope.get('entity', fields.actorId)
+          : undefined
+      const intentRegistry = await this.loadIntentRegistry(scope)
     const evaluation = evaluateGovernance({
       rawProposal: fields.rawProposal,
       proposalDigest: fields.proposalDigest,
@@ -526,7 +594,8 @@ export class GovernorLifecycle {
 
     if (evaluation.disposition === 'QUARANTINE') {
       const reason = evaluation.quarantineReason ?? 'ambiguous'
-      const quarantine = await this.createQuarantine(
+      const quarantine = await this.buildQuarantineWrite(
+        scope,
         fields.proposalId,
         fields.rawProposal,
         fields.proposalDigest,
@@ -537,7 +606,8 @@ export class GovernorLifecycle {
         evaluation.violatedRules,
         at,
       )
-      await this.registerIntentRefusal(
+      const intentWrite = await this.buildIntentRefusalWrite(
+        scope,
         fields,
         fields.normalizedIntentDigest,
         fields.normalizedIntent,
@@ -546,28 +616,42 @@ export class GovernorLifecycle {
         at,
       )
       moveTo('QUARANTINED')
-      fields.quarantineId = quarantine.quarantineId
+      fields.quarantineId = quarantine.record.quarantineId
       fields.lifecycleEvents = [
         ...fields.lifecycleEvents,
         { at, event: 'quarantined', status: 'QUARANTINED', detail: reason },
       ]
-      this.audit.append({
-        event: 'proposal-quarantined',
+      const records = await this.executeGovernedWrite(scope, {
         actor: principal.principalId,
-        details: {
-          proposalId,
-          quarantineId: quarantine.quarantineId,
-          reason,
-          violatedRules: evaluation.violatedRules,
-          proposalDigest: fields.proposalDigest,
-          normalizedIntentDigest: fields.normalizedIntentDigest,
+        action: 'evaluate-quarantine',
+        evidence: approvalInvalidatedEvidence === undefined ? [] : [approvalInvalidatedEvidence],
+        writes: [quarantine.write, intentWrite, this.buildProposalRecord(fields)],
+        commit: {
+          event: 'proposal-quarantined',
+          actor: principal.principalId,
+          details: {
+            proposalId,
+            quarantineId: quarantine.record.quarantineId,
+            reason,
+            violatedRules: evaluation.violatedRules,
+            proposalDigest: fields.proposalDigest,
+            normalizedIntentDigest: fields.normalizedIntentDigest,
+          },
         },
       })
-      return this.putProposal(fields)
+      return records[2]!
     }
 
     if (evaluation.disposition === 'REJECT') {
-      return this.rejectAtEvaluation(fields, principal, at, 'governance', evaluation.violatedRules.join(', ') || 'governance ineligible')
+      return this.rejectAtEvaluation(
+        scope,
+        fields,
+        principal,
+        at,
+        'governance',
+        evaluation.violatedRules.join(', ') || 'governance ineligible',
+        approvalInvalidatedEvidence === undefined ? [] : [approvalInvalidatedEvidence],
+      )
     }
 
     // Phase C: NQC authorization through the existing kernel authorizer.
@@ -581,7 +665,7 @@ export class GovernorLifecycle {
       evidenceIds: [...proposal.evidenceIds],
       description: proposal.selectedAction.trim() === '' ? proposal.description : proposal.selectedAction,
     }
-    const policies = await this.repository.list(this.scope, 'policy')
+    const policies = await scope.list('policy')
     const snapshotVersion = policySnapshotVersion(policies.map((policy) => ({ id: policy.id, revision: policy.updatedAt })))
     const contentDigest = policyContentDigest(policies)
     const inputDigest = sha256Digest(
@@ -604,7 +688,7 @@ export class GovernorLifecycle {
     let outcome: AuthorizationOutcome | undefined
     let kernelError: string | undefined
     try {
-      const rawOutcome = await this.authorize(request)
+      const rawOutcome = await this.authorizerFor(scope)(request)
       if (
         !isPlainObject(rawOutcome) ||
         typeof rawOutcome.authorized !== 'boolean' ||
@@ -663,12 +747,22 @@ export class GovernorLifecycle {
         }),
       }
       fields.nqcAuthorization = evidence
-      this.audit.append({
-        event: 'kernel-authorization-failed',
-        actor: principal.principalId,
-        details: { proposalId, error: kernelError ?? 'kernel authorization failed' },
-      })
-      return this.rejectAtEvaluation(fields, principal, at, 'kernel-failure', failureReasons.join('; '))
+      return this.rejectAtEvaluation(
+        scope,
+        fields,
+        principal,
+        at,
+        'kernel-failure',
+        failureReasons.join('; '),
+        [
+          ...(approvalInvalidatedEvidence === undefined ? [] : [approvalInvalidatedEvidence]),
+          {
+            event: 'kernel-authorization-failed',
+            actor: principal.principalId,
+            details: { proposalId, error: kernelError ?? 'kernel authorization failed' },
+          },
+        ],
+      )
     }
 
     const charterReasons = this.charterApprovalReasons(currentCharter, proposal)
@@ -717,11 +811,13 @@ export class GovernorLifecycle {
 
     if (!outcome.authorized || outcome.recommendation === 'reject') {
       return this.rejectAtEvaluation(
+        scope,
         fields,
         principal,
         at,
         'nqc-authorization',
         `kernel ${outcome.authorized ? 'recommendation' : 'did not authorize'} ${outcome.recommendation}${outcome.reasons?.length ? `: ${outcome.reasons.join('; ')}` : ''}`,
+        approvalInvalidatedEvidence === undefined ? [] : [approvalInvalidatedEvidence],
       )
     }
 
@@ -732,41 +828,60 @@ export class GovernorLifecycle {
         ...fields.lifecycleEvents,
         { at, event: 'awaiting-authorization', status: 'AWAITING_AUTHORIZATION', detail: authorizationReasons.join('; ') },
       ]
-      this.audit.append({
-        event: 'awaiting-authorization',
+      const records = await this.executeGovernedWrite(scope, {
         actor: principal.principalId,
-        details: { proposalId, reasons: authorizationReasons, governanceEvaluationDigest: evaluation.digest, nqcAuthorizationDigest: evidence.digest },
+        action: 'evaluate-awaiting-authorization',
+        evidence: approvalInvalidatedEvidence === undefined ? [] : [approvalInvalidatedEvidence],
+        writes: [this.buildProposalRecord(fields)],
+        commit: {
+          event: 'awaiting-authorization',
+          actor: principal.principalId,
+          details: { proposalId, reasons: authorizationReasons, governanceEvaluationDigest: evaluation.digest, nqcAuthorizationDigest: evidence.digest },
+        },
       })
-      return this.putProposal(fields)
+      return records[0]!
     }
 
     // Phase F for a proposal that needs no human approval.
-    const revalidation = await this.checkRevalidation(fields, currentCharter, proposal)
+    const revalidation = await this.checkRevalidation(scope, fields, currentCharter, proposal)
     if (revalidation.length > 0) {
-      this.audit.append({
-        event: 'acceptance-deferred',
+      const records = await this.executeGovernedWrite(scope, {
         actor: principal.principalId,
-        details: { proposalId, reasons: revalidation },
+        action: 'evaluate-acceptance-deferred',
+        evidence: approvalInvalidatedEvidence === undefined ? [] : [approvalInvalidatedEvidence],
+        writes: [this.buildProposalRecord(fields)],
+        commit: {
+          event: 'acceptance-deferred',
+          actor: principal.principalId,
+          details: { proposalId, reasons: revalidation },
+        },
       })
-      return this.putProposal(fields)
+      return records[0]!
     }
     moveTo('ACCEPTED')
     fields.lifecycleEvents = [
       ...fields.lifecycleEvents,
       { at, event: 'accepted', status: 'ACCEPTED', detail: 'autonomous: no human approval required' },
     ]
-    this.audit.append({
-      event: 'proposal-accepted',
+    const records = await this.executeGovernedWrite(scope, {
       actor: principal.principalId,
-      details: {
-        proposalId,
-        mode: 'autonomous',
-        proposalDigest: fields.proposalDigest,
-        governanceEvaluationDigest: evaluation.digest,
-        nqcAuthorizationDigest: evidence.digest,
+      action: 'evaluate-autonomous-accepted',
+      evidence: approvalInvalidatedEvidence === undefined ? [] : [approvalInvalidatedEvidence],
+      writes: [this.buildProposalRecord(fields)],
+      commit: {
+        event: 'proposal-accepted',
+        actor: principal.principalId,
+        details: {
+          proposalId,
+          mode: 'autonomous',
+          proposalDigest: fields.proposalDigest,
+          governanceEvaluationDigest: evaluation.digest,
+          nqcAuthorizationDigest: evidence.digest,
+        },
       },
     })
-    return this.putProposal(fields)
+    return records[0]!
+    })
   }
 
   // -------------------------------------------------------------------------
@@ -775,129 +890,138 @@ export class GovernorLifecycle {
 
   async approve(principal: VerifiedPrincipal, proposalId: string, input: ApprovalInput): Promise<OntologyRecord> {
     assertVerifiedPrincipal(principal)
-    this.audit.verifyOrThrow()
-    const loaded = await this.loadProposal(proposalId)
-    const at = this.repository.now().toISOString()
-    const fields: ProposalFields = { ...loaded.fields }
+    return this.port.withOperationScope(async (scope) => {
+      this.assertAuditValid(scope)
+      const loaded = await this.loadProposal(scope, proposalId)
+      const at = scope.now().toISOString()
+      const fields: ProposalFields = { ...loaded.fields }
 
-    const refuseApproval = (code: Parameters<typeof refuse>[0], message: string, reason: string): never => {
-      this.audit.append({
-        event: 'approval-refused',
-        actor: principal.principalId,
-        details: { proposalId, code, reason },
+      const refuseApproval = async (code: Parameters<typeof refuse>[0], message: string, reason: string): Promise<never> => {
+        await this.recordAuditOnlyEvidence(scope, {
+          actor: principal.principalId,
+          action: 'approve',
+          purpose: 'approval-refused',
+          event: 'approval-refused',
+          details: { proposalId, code, reason },
+        })
+        return refuse(code, message)
+      }
+
+      if (!principal.human) {
+        return refuseApproval('unauthorized', 'An approval requires a verified human principal.', 'non-human approver')
+      }
+      if (fields.status !== 'AWAITING_AUTHORIZATION') {
+        return refuseApproval('conflict', `Proposal ${proposalId} is ${fields.status}; only a proposal awaiting authorization can be approved.`, `status is ${fields.status}`)
+      }
+      const currentCharter = await this.requireCurrentCharter(scope)
+      if (principal.principalId !== currentCharter.authorityPrincipalId || principal.principalId !== this.identity.authorityPrincipalId) {
+        return refuseApproval('unauthorized', `Principal ${principal.principalId} is not the bound authority.`, 'not the bound authority')
+      }
+      if (this.identity.soleOperatorId !== this.identity.authorityPrincipalId) {
+        return refuseApproval('unauthorized', 'Configuration mismatch: the sole-operator setting does not match the bound authority.', 'sole-operator configuration mismatch')
+      }
+      if (currentCharter.version !== fields.charterVersion || currentCharter.digest !== fields.charterDigest) {
+        return refuseApproval('conflict', 'The charter changed after this proposal was evaluated; re-evaluate it against the current charter.', 'charter changed')
+      }
+      if (!isPlainObject(input)) {
+        return refuseApproval('invalid-input', 'Approval input must carry the bound proposal, charter, governance, and authorization digests.', 'approval input missing')
+      }
+      const expected = {
+        proposalDigest: fields.proposalDigest,
+        charterId: fields.charterId,
+        charterVersion: fields.charterVersion,
+        charterDigest: fields.charterDigest,
+        governanceEvaluationDigest: fields.governance?.digest ?? '',
+        nqcAuthorizationDigest: fields.nqcAuthorization?.digest ?? '',
+      }
+      for (const key of Object.keys(expected) as Array<keyof typeof expected>) {
+        if (input[key] !== expected[key]) {
+          return refuseApproval(
+            'conflict',
+            `Approval refused: ${key} does not match the evaluated proposal.`,
+            `bound ${key} mismatch`,
+          )
+        }
+      }
+
+      const justification = typeof input.justification === 'string' ? input.justification.trim() : ''
+      const proposal = fields.proposal!
+      const separation = checkSeparationOfDuties({
+        approverId: principal.principalId,
+        requestedBy: fields.submittedBy,
+        proposedBy: proposal.actorId,
+        actorId: proposal.actorId,
+        soleOperatorId: this.identity.soleOperatorId,
+        justification,
       })
-      return refuse(code, message)
-    }
-
-    if (!principal.human) {
-      refuseApproval('unauthorized', 'An approval requires a verified human principal.', 'non-human approver')
-    }
-    if (fields.status !== 'AWAITING_AUTHORIZATION') {
-      refuseApproval('conflict', `Proposal ${proposalId} is ${fields.status}; only a proposal awaiting authorization can be approved.`, `status is ${fields.status}`)
-    }
-    const currentCharter = await this.requireCurrentCharter()
-    if (principal.principalId !== currentCharter.authorityPrincipalId || principal.principalId !== this.identity.authorityPrincipalId) {
-      refuseApproval('unauthorized', `Principal ${principal.principalId} is not the bound authority.`, 'not the bound authority')
-    }
-    if (this.identity.soleOperatorId !== this.identity.authorityPrincipalId) {
-      refuseApproval('unauthorized', 'Configuration mismatch: the sole-operator setting does not match the bound authority.', 'sole-operator configuration mismatch')
-    }
-    if (currentCharter.version !== fields.charterVersion || currentCharter.digest !== fields.charterDigest) {
-      refuseApproval('conflict', 'The charter changed after this proposal was evaluated; re-evaluate it against the current charter.', 'charter changed')
-    }
-    if (!isPlainObject(input)) {
-      refuseApproval('invalid-input', 'Approval input must carry the bound proposal, charter, governance, and authorization digests.', 'approval input missing')
-    }
-    const expected = {
-      proposalDigest: fields.proposalDigest,
-      charterId: fields.charterId,
-      charterVersion: fields.charterVersion,
-      charterDigest: fields.charterDigest,
-      governanceEvaluationDigest: fields.governance?.digest ?? '',
-      nqcAuthorizationDigest: fields.nqcAuthorization?.digest ?? '',
-    }
-    for (const key of Object.keys(expected) as Array<keyof typeof expected>) {
-      if (input[key] !== expected[key]) {
-        refuseApproval(
-          'conflict',
-          `Approval refused: ${key} does not match the evaluated proposal.`,
-          `bound ${key} mismatch`,
+      if (!separation.allowed) {
+        const conflicts = separation.conflicts.length > 0
+        return refuseApproval(
+          conflicts ? 'separation-of-duties' : 'invalid-input',
+          `Approval refused by separation of duties: ${separation.reasons.join(' ')}`,
+          separation.reasons.join(' '),
         )
       }
-    }
+      const soleOperatorOverride = separation.soleOperatorOverride
 
-    const justification = typeof input.justification === 'string' ? input.justification.trim() : ''
-    const proposal = fields.proposal!
-    const separation = checkSeparationOfDuties({
-      approverId: principal.principalId,
-      requestedBy: fields.submittedBy,
-      proposedBy: proposal.actorId,
-      actorId: proposal.actorId,
-      soleOperatorId: this.identity.soleOperatorId,
-      justification,
-    })
-    if (!separation.allowed) {
-      const conflicts = separation.conflicts.length > 0
-      refuseApproval(
-        conflicts ? 'separation-of-duties' : 'invalid-input',
-        `Approval refused by separation of duties: ${separation.reasons.join(' ')}`,
-        separation.reasons.join(' '),
-      )
-    }
-    const soleOperatorOverride = separation.soleOperatorOverride
-
-    const approvalCount = (await this.repository.list(this.scope, 'governor-approval')).length
-    const approvalId = `approval-${fields.proposalDigest.slice('sha256:'.length, 'sha256:'.length + 12)}-${approvalCount + 1}`
-    const binding: GovernorApprovalBinding = {
-      proposalId,
-      proposalDigest: fields.proposalDigest,
-      charterId: fields.charterId,
-      charterVersion: fields.charterVersion,
-      charterDigest: fields.charterDigest,
-      governanceEvaluationDigest: expected.governanceEvaluationDigest,
-      nqcAuthorizationDigest: expected.nqcAuthorizationDigest,
-      approverId: principal.principalId,
-      justification,
-      soleOperatorOverride,
-      timestamp: at,
-    }
-    const approvalDigest = approvalDigestOf(binding)
-    const approval: ApprovalFields = {
-      kind: 'governor-approval',
-      approvalId,
-      approvalDigest,
-      status: 'valid',
-      ...binding,
-    }
-
-    fields.authorization = { ...binding, approvalId, approvalDigest }
-    fields.approvalId = approvalId
-    fields.approvalDigest = approvalDigest
-    fields.approvalInvalidated = null
-    fields.lifecycleEvents = [
-      ...fields.lifecycleEvents,
-      { at, event: 'approval-recorded', status: fields.status, detail: approvalId },
-    ]
-
-    this.audit.append({
-      event: 'approval-recorded',
-      actor: principal.principalId,
-      details: {
+      const approvalCount = (await scope.list('governor-approval')).length
+      const approvalId = `approval-${fields.proposalDigest.slice('sha256:'.length, 'sha256:'.length + 12)}-${approvalCount + 1}`
+      const binding: GovernorApprovalBinding = {
         proposalId,
+        proposalDigest: fields.proposalDigest,
+        charterId: fields.charterId,
+        charterVersion: fields.charterVersion,
+        charterDigest: fields.charterDigest,
+        governanceEvaluationDigest: expected.governanceEvaluationDigest,
+        nqcAuthorizationDigest: expected.nqcAuthorizationDigest,
+        approverId: principal.principalId,
+        justification,
+        soleOperatorOverride,
+        timestamp: at,
+      }
+      const approvalDigest = approvalDigestOf(binding)
+      const approval: ApprovalFields = {
+        kind: 'governor-approval',
         approvalId,
         approvalDigest,
-        approverId: principal.principalId,
-        soleOperatorOverride,
-        conflicts: separation.conflicts,
-        justification,
-      },
+        status: 'valid',
+        ...binding,
+      }
+
+      fields.authorization = { ...binding, approvalId, approvalDigest }
+      fields.approvalId = approvalId
+      fields.approvalDigest = approvalDigest
+      fields.approvalInvalidated = null
+      fields.lifecycleEvents = [
+        ...fields.lifecycleEvents,
+        { at, event: 'approval-recorded', status: fields.status, detail: approvalId },
+      ]
+
+      const approvalWrite: NewOntologyRecord = {
+        id: assertId(approvalId, 'approval id'),
+        type: 'governor-approval',
+        fields: { ...approval } as unknown as Record<string, unknown>,
+      }
+      const records = await this.executeGovernedWrite(scope, {
+        actor: principal.principalId,
+        action: 'approve',
+        writes: [approvalWrite, this.buildProposalRecord(fields)],
+        commit: {
+          event: 'approval-recorded',
+          actor: principal.principalId,
+          details: {
+            proposalId,
+            approvalId,
+            approvalDigest,
+            approverId: principal.principalId,
+            soleOperatorOverride,
+            conflicts: separation.conflicts,
+            justification,
+          },
+        },
+      })
+      return records[1]!
     })
-    await this.repository.put(this.scope, {
-      id: assertId(approvalId, 'approval id'),
-      type: 'governor-approval',
-      fields: { ...approval } as unknown as Record<string, unknown>,
-    })
-    return this.putProposal(fields)
   }
 
   // -------------------------------------------------------------------------
@@ -906,107 +1030,116 @@ export class GovernorLifecycle {
 
   async accept(principal: VerifiedPrincipal, proposalId: string): Promise<OntologyRecord> {
     assertVerifiedPrincipal(principal)
-    this.audit.verifyOrThrow()
-    const loaded = await this.loadProposal(proposalId)
-    const at = this.repository.now().toISOString()
-    const fields: ProposalFields = { ...loaded.fields }
+    return this.port.withOperationScope(async (scope) => {
+      this.assertAuditValid(scope)
+      const loaded = await this.loadProposal(scope, proposalId)
+      const at = scope.now().toISOString()
+      const fields: ProposalFields = { ...loaded.fields }
 
-    const refuseAcceptance = (code: Parameters<typeof refuse>[0], message: string, reason: string): never => {
-      this.audit.append({
-        event: 'acceptance-refused',
+      const refuseAcceptance = async (code: Parameters<typeof refuse>[0], message: string, reason: string): Promise<never> => {
+        await this.recordAuditOnlyEvidence(scope, {
+          actor: principal.principalId,
+          action: 'accept',
+          purpose: 'acceptance-refused',
+          event: 'acceptance-refused',
+          details: { proposalId, code, reason },
+        })
+        return refuse(code, message)
+      }
+
+      if (fields.status !== 'AWAITING_AUTHORIZATION') {
+        return refuseAcceptance('conflict', `Proposal ${proposalId} is ${fields.status}; only a proposal awaiting authorization can be accepted.`, `status is ${fields.status}`)
+      }
+      const currentCharter = await this.requireCurrentCharter(scope)
+      if (!principal.human || principal.principalId !== currentCharter.authorityPrincipalId || principal.principalId !== this.identity.authorityPrincipalId) {
+        return refuseAcceptance('unauthorized', 'Final acceptance requires the verified bound human authority.', 'not the bound human authority')
+      }
+      if (fields.approvalId === null || fields.approvalDigest === null || fields.approvalInvalidated !== null) {
+        return refuseAcceptance('conflict', `Proposal ${proposalId} has no valid approval to accept.`, 'no valid approval')
+      }
+      const boundApprovalId = fields.approvalId as string
+      const approvalRecord = await scope.get('governor-approval', assertId(boundApprovalId, 'approval id'))
+      if (approvalRecord === undefined) {
+        return this.invalidateAndReturn(scope, fields, principal.principalId, at, 'approval record is missing')
+      }
+      const approval = approvalRecord.fields as unknown as ApprovalFields
+      const bindingKeys: Array<keyof GovernorApprovalBinding> = [
+        'proposalId',
+        'proposalDigest',
+        'charterId',
+        'charterVersion',
+        'charterDigest',
+        'governanceEvaluationDigest',
+        'nqcAuthorizationDigest',
+        'approverId',
+        'justification',
+        'soleOperatorOverride',
+        'timestamp',
+      ]
+      const rebound: Record<string, unknown> = {}
+      for (const key of bindingKeys) rebound[key] = (approval as unknown as Record<string, unknown>)[key]
+      const recomputedApprovalDigest = approvalDigestOf(rebound as unknown as GovernorApprovalBinding)
+      const mismatches: string[] = []
+      if (recomputedApprovalDigest !== approval.approvalDigest || recomputedApprovalDigest !== fields.approvalDigest) {
+        mismatches.push('approval digest does not match its bound fields')
+      }
+      if (approval.approvalId !== fields.approvalId || approval.proposalId !== proposalId) {
+        mismatches.push('approval is bound to a different proposal')
+      }
+      if (approval.approverId !== principal.principalId || approval.approverId !== currentCharter.authorityPrincipalId) {
+        mismatches.push('approval approver is not the bound human authority')
+      }
+      if (
+        approval.proposalDigest !== fields.proposalDigest ||
+        approval.charterId !== fields.charterId ||
+        approval.charterVersion !== fields.charterVersion ||
+        approval.charterDigest !== fields.charterDigest ||
+        approval.governanceEvaluationDigest !== (fields.governance?.digest ?? '') ||
+        approval.nqcAuthorizationDigest !== (fields.nqcAuthorization?.digest ?? '')
+      ) {
+        mismatches.push('approval is bound to different proposal, charter, governance evaluation, or authorization evidence')
+      }
+      const revalidation = await this.checkRevalidation(scope, fields, currentCharter, fields.proposal)
+      mismatches.push(...revalidation)
+
+      if (mismatches.length > 0) {
+        return this.invalidateAndReturn(scope, fields, principal.principalId, at, mismatches.join('; '))
+      }
+
+      const previous = fields.status
+      if (!GOVERNOR_TRANSITIONS[previous].includes('ACCEPTED')) {
+        return refuse('conflict', `Governor transition ${previous} -> ACCEPTED is not allowed.`)
+      }
+      fields.status = 'ACCEPTED'
+      fields.lifecycleEvents = [
+        ...fields.lifecycleEvents,
+        {
+          at,
+          event: 'accepted',
+          status: 'ACCEPTED',
+          detail: `human-authorized: approval ${fields.approvalId}`,
+        },
+      ]
+      const records = await this.executeGovernedWrite(scope, {
         actor: principal.principalId,
-        details: { proposalId, code, reason },
+        action: 'accept',
+        writes: [this.buildProposalRecord(fields)],
+        commit: {
+          event: 'proposal-accepted',
+          actor: principal.principalId,
+          details: {
+            proposalId,
+            mode: 'human-authorized',
+            approvalId: fields.approvalId,
+            approvalDigest: fields.approvalDigest,
+            proposalDigest: fields.proposalDigest,
+            governanceEvaluationDigest: fields.governance?.digest,
+            nqcAuthorizationDigest: fields.nqcAuthorization?.digest,
+          },
+        },
       })
-      return refuse(code, message)
-    }
-
-    if (fields.status !== 'AWAITING_AUTHORIZATION') {
-      refuseAcceptance('conflict', `Proposal ${proposalId} is ${fields.status}; only a proposal awaiting authorization can be accepted.`, `status is ${fields.status}`)
-    }
-    const currentCharter = await this.requireCurrentCharter()
-    if (!principal.human || principal.principalId !== currentCharter.authorityPrincipalId || principal.principalId !== this.identity.authorityPrincipalId) {
-      refuseAcceptance('unauthorized', 'Final acceptance requires the verified bound human authority.', 'not the bound human authority')
-    }
-    if (fields.approvalId === null || fields.approvalDigest === null || fields.approvalInvalidated !== null) {
-      refuseAcceptance('conflict', `Proposal ${proposalId} has no valid approval to accept.`, 'no valid approval')
-    }
-    const boundApprovalId = fields.approvalId as string
-    const approvalRecord = await this.repository.get(this.scope, 'governor-approval', assertId(boundApprovalId, 'approval id'))
-    if (approvalRecord === undefined) {
-      return this.invalidateAndReturn(fields, principal.principalId, at, 'approval record is missing')
-    }
-    const approval = approvalRecord.fields as unknown as ApprovalFields
-    const bindingKeys: Array<keyof GovernorApprovalBinding> = [
-      'proposalId',
-      'proposalDigest',
-      'charterId',
-      'charterVersion',
-      'charterDigest',
-      'governanceEvaluationDigest',
-      'nqcAuthorizationDigest',
-      'approverId',
-      'justification',
-      'soleOperatorOverride',
-      'timestamp',
-    ]
-    const rebound: Record<string, unknown> = {}
-    for (const key of bindingKeys) rebound[key] = (approval as unknown as Record<string, unknown>)[key]
-    const recomputedApprovalDigest = approvalDigestOf(rebound as unknown as GovernorApprovalBinding)
-    const mismatches: string[] = []
-    if (recomputedApprovalDigest !== approval.approvalDigest || recomputedApprovalDigest !== fields.approvalDigest) {
-      mismatches.push('approval digest does not match its bound fields')
-    }
-    if (approval.approvalId !== fields.approvalId || approval.proposalId !== proposalId) {
-      mismatches.push('approval is bound to a different proposal')
-    }
-    if (approval.approverId !== principal.principalId || approval.approverId !== currentCharter.authorityPrincipalId) {
-      mismatches.push('approval approver is not the bound human authority')
-    }
-    if (
-      approval.proposalDigest !== fields.proposalDigest ||
-      approval.charterId !== fields.charterId ||
-      approval.charterVersion !== fields.charterVersion ||
-      approval.charterDigest !== fields.charterDigest ||
-      approval.governanceEvaluationDigest !== (fields.governance?.digest ?? '') ||
-      approval.nqcAuthorizationDigest !== (fields.nqcAuthorization?.digest ?? '')
-    ) {
-      mismatches.push('approval is bound to different proposal, charter, governance evaluation, or authorization evidence')
-    }
-    const revalidation = await this.checkRevalidation(fields, currentCharter, fields.proposal)
-    mismatches.push(...revalidation)
-
-    if (mismatches.length > 0) {
-      return this.invalidateAndReturn(fields, principal.principalId, at, mismatches.join('; '))
-    }
-
-    const previous = fields.status
-    if (!GOVERNOR_TRANSITIONS[previous].includes('ACCEPTED')) {
-      refuse('conflict', `Governor transition ${previous} -> ACCEPTED is not allowed.`)
-    }
-    fields.status = 'ACCEPTED'
-    fields.lifecycleEvents = [
-      ...fields.lifecycleEvents,
-      {
-        at,
-        event: 'accepted',
-        status: 'ACCEPTED',
-        detail: `human-authorized: approval ${fields.approvalId}`,
-      },
-    ]
-    this.audit.append({
-      event: 'proposal-accepted',
-      actor: principal.principalId,
-      details: {
-        proposalId,
-        mode: 'human-authorized',
-        approvalId: fields.approvalId,
-        approvalDigest: fields.approvalDigest,
-        proposalDigest: fields.proposalDigest,
-        governanceEvaluationDigest: fields.governance?.digest,
-        nqcAuthorizationDigest: fields.nqcAuthorization?.digest,
-      },
+      return records[0]!
     })
-    return this.putProposal(fields)
   }
 
   // -------------------------------------------------------------------------
@@ -1015,45 +1148,62 @@ export class GovernorLifecycle {
 
   async reject(principal: VerifiedPrincipal, proposalId: string, reason: unknown): Promise<OntologyRecord> {
     assertVerifiedPrincipal(principal)
-    this.audit.verifyOrThrow()
-    const loaded = await this.loadProposal(proposalId)
-    const at = this.repository.now().toISOString()
-    const fields: ProposalFields = { ...loaded.fields }
-    const currentCharter = await this.requireCurrentCharter()
-    if (!principal.human || principal.principalId !== currentCharter.authorityPrincipalId || principal.principalId !== this.identity.authorityPrincipalId) {
-      this.audit.append({
-        event: 'rejection-refused',
+    return this.port.withOperationScope(async (scope) => {
+      this.assertAuditValid(scope)
+      const loaded = await this.loadProposal(scope, proposalId)
+      const at = scope.now().toISOString()
+      const fields: ProposalFields = { ...loaded.fields }
+      const currentCharter = await this.requireCurrentCharter(scope)
+      if (!principal.human || principal.principalId !== currentCharter.authorityPrincipalId || principal.principalId !== this.identity.authorityPrincipalId) {
+        await this.recordAuditOnlyEvidence(scope, {
+          actor: principal.principalId,
+          action: 'reject',
+          purpose: 'rejection-refused',
+          event: 'rejection-refused',
+          details: { proposalId, reason: 'not the bound human authority' },
+        })
+        return refuse('unauthorized', 'A human refusal requires the verified bound human authority.')
+      }
+      if (typeof reason !== 'string' || reason.trim() === '') return refuse('invalid-input', 'A refusal reason is required.')
+      if (fields.status !== 'PROPOSED' && fields.status !== 'EVALUATED' && fields.status !== 'AWAITING_AUTHORIZATION') {
+        return refuse('conflict', `Proposal ${proposalId} is ${fields.status}; it cannot be refused.`)
+      }
+      const previous = fields.status
+      if (!GOVERNOR_TRANSITIONS[previous].includes('REJECTED')) {
+        return refuse('conflict', `Governor transition ${previous} -> REJECTED is not allowed.`)
+      }
+      fields.status = 'REJECTED'
+      fields.rejection = { at, rejectedBy: principal.principalId, stage: 'human-refusal', reason: reason.trim() }
+      if (fields.approvalId !== null) {
+        fields.approvalInvalidated = { approvalId: fields.approvalId, at, reason: 'human refusal' }
+        fields.approvalId = null
+        fields.approvalDigest = null
+      }
+      const intentWrite = await this.buildIntentRefusalWrite(
+        scope,
+        fields,
+        fields.normalizedIntentDigest,
+        fields.normalizedIntent,
+        'rejected',
+        reason.trim(),
+        at,
+      )
+      fields.lifecycleEvents = [
+        ...fields.lifecycleEvents,
+        { at, event: 'rejected', status: 'REJECTED', detail: reason.trim() },
+      ]
+      const records = await this.executeGovernedWrite(scope, {
         actor: principal.principalId,
-        details: { proposalId, reason: 'not the bound human authority' },
+        action: 'reject',
+        writes: [intentWrite, this.buildProposalRecord(fields)],
+        commit: {
+          event: 'proposal-rejected',
+          actor: principal.principalId,
+          details: { proposalId, stage: 'human-refusal', reason: reason.trim() },
+        },
       })
-      refuse('unauthorized', 'A human refusal requires the verified bound human authority.')
-    }
-    if (typeof reason !== 'string' || reason.trim() === '') refuse('invalid-input', 'A refusal reason is required.')
-    if (fields.status !== 'PROPOSED' && fields.status !== 'EVALUATED' && fields.status !== 'AWAITING_AUTHORIZATION') {
-      refuse('conflict', `Proposal ${proposalId} is ${fields.status}; it cannot be refused.`)
-    }
-    const previous = fields.status
-    if (!GOVERNOR_TRANSITIONS[previous].includes('REJECTED')) {
-      refuse('conflict', `Governor transition ${previous} -> REJECTED is not allowed.`)
-    }
-    fields.status = 'REJECTED'
-    fields.rejection = { at, rejectedBy: principal.principalId, stage: 'human-refusal', reason: reason.trim() }
-    if (fields.approvalId !== null) {
-      fields.approvalInvalidated = { approvalId: fields.approvalId, at, reason: 'human refusal' }
-      fields.approvalId = null
-      fields.approvalDigest = null
-    }
-    await this.registerIntentRefusal(fields, fields.normalizedIntentDigest, fields.normalizedIntent, 'rejected', reason.trim(), at)
-    fields.lifecycleEvents = [
-      ...fields.lifecycleEvents,
-      { at, event: 'rejected', status: 'REJECTED', detail: reason.trim() },
-    ]
-    this.audit.append({
-      event: 'proposal-rejected',
-      actor: principal.principalId,
-      details: { proposalId, stage: 'human-refusal', reason: reason.trim() },
+      return records[1]!
     })
-    return this.putProposal(fields)
   }
 
   async resolveQuarantine(
@@ -1062,52 +1212,61 @@ export class GovernorLifecycle {
     resolution: { decision: 'accepted' | 'rejected'; reason: string },
   ): Promise<OntologyRecord> {
     assertVerifiedPrincipal(principal)
-    this.audit.verifyOrThrow()
-    const currentCharter = await this.requireCurrentCharter()
-    if (!principal.human || principal.principalId !== currentCharter.authorityPrincipalId || principal.principalId !== this.identity.authorityPrincipalId) {
-      refuse('unauthorized', 'Only the verified bound human authority may resolve a quarantine.')
-    }
-    if (!isPlainObject(resolution) || (resolution.decision !== 'accepted' && resolution.decision !== 'rejected')) {
-      refuse('invalid-input', 'A quarantine resolution decision must be accepted or rejected.')
-    }
-    if (typeof resolution.reason !== 'string' || resolution.reason.trim() === '') {
-      refuse('invalid-input', 'A quarantine resolution reason is required.')
-    }
-    const id = assertId(quarantineId, 'quarantine id')
-    const record = await this.repository.get(this.scope, 'quarantine', id)
-    if (record === undefined) refuse('unknown-record', `Quarantine record ${id} is not in the governor tenant.`)
-    const fields: QuarantineFields = { ...(record.fields as unknown as QuarantineFields) }
-    if (fields.status !== 'open') refuse('conflict', `Quarantine record ${id} is already ${fields.status}.`)
-    const at = this.repository.now().toISOString()
-    fields.status = resolution.decision === 'accepted' ? 'resolved-accepted' : 'resolved-rejected'
-    fields.resolution = { actor: principal.principalId, reason: resolution.reason.trim(), timestamp: at }
+    return this.port.withOperationScope(async (scope) => {
+      this.assertAuditValid(scope)
+      const currentCharter = await this.requireCurrentCharter(scope)
+      if (!principal.human || principal.principalId !== currentCharter.authorityPrincipalId || principal.principalId !== this.identity.authorityPrincipalId) {
+        return refuse('unauthorized', 'Only the verified bound human authority may resolve a quarantine.')
+      }
+      if (!isPlainObject(resolution) || (resolution.decision !== 'accepted' && resolution.decision !== 'rejected')) {
+        return refuse('invalid-input', 'A quarantine resolution decision must be accepted or rejected.')
+      }
+      if (typeof resolution.reason !== 'string' || resolution.reason.trim() === '') {
+        return refuse('invalid-input', 'A quarantine resolution reason is required.')
+      }
+      const id = assertId(quarantineId, 'quarantine id')
+      const record = await scope.get('quarantine', id)
+      if (record === undefined) return refuse('unknown-record', `Quarantine record ${id} is not in the governor tenant.`)
+      const fields: QuarantineFields = { ...(record.fields as unknown as QuarantineFields) }
+      if (fields.status !== 'open') return refuse('conflict', `Quarantine record ${id} is already ${fields.status}.`)
+      const at = scope.now().toISOString()
+      fields.status = resolution.decision === 'accepted' ? 'resolved-accepted' : 'resolved-rejected'
+      fields.resolution = { actor: principal.principalId, reason: resolution.reason.trim(), timestamp: at }
 
-    const intentId = intentRecordId(fields.normalizedIntentDigest)
-    const intentRecord = await this.repository.get(this.scope, 'intent-refusal', intentId)
-    if (intentRecord !== undefined) {
-      await this.repository.put(this.scope, {
-        id: intentId,
-        type: 'intent-refusal',
-        fields: {
-          ...intentRecord.fields,
-          status: fields.status,
+      const intentId = intentRecordId(fields.normalizedIntentDigest)
+      const intentRecord = await scope.get('intent-refusal', intentId)
+      const writes: NewOntologyRecord[] = []
+      if (intentRecord !== undefined) {
+        writes.push({
+          id: intentId,
+          type: 'intent-refusal',
+          fields: {
+            ...intentRecord.fields,
+            status: fields.status,
+          },
+        })
+      }
+      writes.push({
+        id,
+        type: 'quarantine',
+        fields: { ...fields } as unknown as Record<string, unknown>,
+      })
+      const records = await this.executeGovernedWrite(scope, {
+        actor: principal.principalId,
+        action: 'resolve-quarantine',
+        writes,
+        commit: {
+          event: 'quarantine-resolved',
+          actor: principal.principalId,
+          details: {
+            quarantineId: id,
+            proposalId: fields.proposalId,
+            decision: resolution.decision,
+            reason: resolution.reason.trim(),
+          },
         },
       })
-    }
-    this.audit.append({
-      event: 'quarantine-resolved',
-      actor: principal.principalId,
-      details: {
-        quarantineId: id,
-        proposalId: fields.proposalId,
-        decision: resolution.decision,
-        reason: resolution.reason.trim(),
-      },
-    })
-    return this.repository.put(this.scope, {
-      id,
-      type: 'quarantine',
-      fields: { ...fields } as unknown as Record<string, unknown>,
+      return records.at(-1)!
     })
   }
 
@@ -1115,23 +1274,88 @@ export class GovernorLifecycle {
   // Internal helpers
   // -------------------------------------------------------------------------
 
-  private async loadProposal(proposalId: string): Promise<{ record: OntologyRecord; fields: ProposalFields }> {
+  private async executeGovernedWrite(
+    scope: GovernorOperationScope,
+    options: {
+      actor: string
+      action: string
+      writes: NewOntologyRecord[]
+      evidence?: GovernorAuditEventInput[]
+      commit: BusinessEventInput
+    },
+  ): Promise<OntologyRecord[]> {
+    const attempt = await scope.beginAttempt({
+      actor: options.actor,
+      action: options.action,
+      plannedWrites: options.writes.map((write) => ({ type: write.type, id: write.id, fields: write.fields })),
+    })
+    for (const evidence of options.evidence ?? []) {
+      scope.appendAuditEvidence(evidence)
+    }
+    const records: OntologyRecord[] = []
+    for (const [index, write] of options.writes.entries()) {
+      records.push(await scope.writeRecord(attempt.attemptId, index, write))
+    }
+    await scope.recordWritesApplied(attempt.attemptId)
+    await scope.recordBusinessCommit(attempt.attemptId, options.commit)
+    await scope.completeAttempt(attempt.attemptId)
+    return records
+  }
+
+  private async recordAuditOnlyEvidence(
+    scope: GovernorOperationScope,
+    options: {
+      actor: string
+      action: string
+      purpose: string
+      event: string
+      details: Record<string, unknown>
+    },
+  ): Promise<void> {
+    const attempt = await scope.beginAuditOnlyAttempt({
+      actor: options.actor,
+      action: options.action,
+      purpose: options.purpose,
+    })
+    try {
+      scope.appendAuditEvidence({ event: options.event, actor: options.actor, details: options.details })
+    } catch (error) {
+      try {
+        await scope.completeAuditOnlyAttempt(attempt.attemptId, {
+          outcome: 'failed',
+          sideEffect: 'audit-evidence-failed',
+        })
+      } catch {
+        // The original evidence failure remains the reported error.
+      }
+      throw error
+    }
+    await scope.completeAuditOnlyAttempt(attempt.attemptId, {
+      outcome: 'failed',
+      sideEffect: 'audit-evidence-appended',
+    })
+  }
+
+  private buildProposalRecord(fields: ProposalFields): NewOntologyRecord {
+    return {
+      id: assertId(fields.proposalId, 'proposal id'),
+      type: 'governor-proposal',
+      fields: { ...fields } as unknown as Record<string, unknown>,
+    }
+  }
+
+  private async loadProposal(
+    scope: GovernorOperationScope,
+    proposalId: string,
+  ): Promise<{ record: OntologyRecord; fields: ProposalFields }> {
     const id = assertId(proposalId, 'proposal id')
-    const record = await this.repository.get(this.scope, 'governor-proposal', id)
+    const record = await scope.get('governor-proposal', id)
     if (record === undefined) refuse('unknown-record', `Proposal ${id} is not in the governor tenant.`)
     return { record, fields: record.fields as unknown as ProposalFields }
   }
 
-  private async putProposal(fields: ProposalFields): Promise<OntologyRecord> {
-    return this.repository.put(this.scope, {
-      id: assertId(fields.proposalId, 'proposal id'),
-      type: 'governor-proposal',
-      fields: { ...fields } as unknown as Record<string, unknown>,
-    })
-  }
-
-  private async loadIntentRegistry(): Promise<Map<string, IntentRegistryEntry>> {
-    const records = await this.repository.list(this.scope, 'intent-refusal')
+  private async loadIntentRegistry(scope: GovernorOperationScope): Promise<Map<string, IntentRegistryEntry>> {
+    const records = await scope.list('intent-refusal')
     const map = new Map<string, IntentRegistryEntry>()
     for (const record of records) {
       const digest = record.fields.intentDigest
@@ -1144,22 +1368,23 @@ export class GovernorLifecycle {
     return map
   }
 
-  private async registerIntentRefusal(
+  private async buildIntentRefusalWrite(
+    scope: GovernorOperationScope,
     fields: ProposalFields,
     digest: string,
     intent: NormalizedIntent,
     classification: 'quarantined' | 'rejected',
     reason: string,
     at: string,
-  ): Promise<void> {
+  ): Promise<NewOntologyRecord> {
     const id = intentRecordId(digest)
-    const existing = await this.repository.get(this.scope, 'intent-refusal', id)
+    const existing = await scope.get('intent-refusal', id)
     if (existing !== undefined) {
       const previous = existing.fields as unknown as IntentRefusalFields
       const proposalIds = previous.proposalIds.includes(fields.proposalId)
         ? previous.proposalIds
         : [...previous.proposalIds, fields.proposalId]
-      await this.repository.put(this.scope, {
+      return {
         id,
         type: 'intent-refusal',
         fields: {
@@ -1167,8 +1392,7 @@ export class GovernorLifecycle {
           proposalIds,
           status: 'blocked',
         },
-      })
-      return
+      }
     }
     const record: IntentRefusalFields = {
       kind: 'intent-refusal',
@@ -1181,14 +1405,15 @@ export class GovernorLifecycle {
       createdAt: at,
       reason,
     }
-    await this.repository.put(this.scope, {
+    return {
       id,
       type: 'intent-refusal',
       fields: { ...record } as unknown as Record<string, unknown>,
-    })
+    }
   }
 
-  private async createQuarantine(
+  private async buildQuarantineWrite(
+    scope: GovernorOperationScope,
     proposalId: string,
     rawProposal: string,
     proposalDigest: string,
@@ -1198,8 +1423,8 @@ export class GovernorLifecycle {
     classificationReason: string,
     violatedRuleIds: readonly string[],
     at: string,
-  ): Promise<QuarantineFields> {
-    const existing = await this.repository.list(this.scope, 'quarantine')
+  ): Promise<{ record: QuarantineFields; write: NewOntologyRecord }> {
+    const existing = await scope.list('quarantine')
     const digestHex = proposalDigest.startsWith('sha256:') ? proposalDigest.slice('sha256:'.length) : proposalDigest
     const quarantineId = `quarantine-${digestHex.slice(0, 16)}-${existing.length + 1}`
     const record: QuarantineFields = {
@@ -1219,12 +1444,14 @@ export class GovernorLifecycle {
       resolution: null,
       lifecycleRecordId: proposalId,
     }
-    await this.repository.put(this.scope, {
-      id: quarantineId,
-      type: 'quarantine',
-      fields: { ...record } as unknown as Record<string, unknown>,
-    })
-    return record
+    return {
+      record,
+      write: {
+        id: quarantineId,
+        type: 'quarantine',
+        fields: { ...record } as unknown as Record<string, unknown>,
+      },
+    }
   }
 
   private charterApprovalReasons(charter: CharterVersion, proposal: GovernorProposal): string[] {
@@ -1264,6 +1491,7 @@ export class GovernorLifecycle {
    * execution. Returns a list of mismatches; empty means all checks passed.
    */
   async checkRevalidation(
+    scope: GovernorOperationScope,
     fields: ProposalFields,
     currentCharter: CharterVersion,
     proposal: GovernorProposal | null,
@@ -1313,7 +1541,7 @@ export class GovernorLifecycle {
         sequence: nqc.sequence,
       })
       if (recomputed !== nqc.digest) mismatches.push('NQC authorization evidence digest does not match its recorded evidence')
-      const policies = await this.repository.list(this.scope, 'policy')
+      const policies = await scope.list('policy')
       const liveSnapshot = policySnapshotVersion(policies.map((policy) => ({ id: policy.id, revision: policy.updatedAt })))
       const liveContent = policyContentDigest(policies)
       if (liveSnapshot !== nqc.policySnapshotVersion) mismatches.push('live policy snapshot changed since authorization')
@@ -1333,6 +1561,7 @@ export class GovernorLifecycle {
   }
 
   private async invalidateAndReturn(
+    scope: GovernorOperationScope,
     fields: ProposalFields,
     actor: string,
     at: string,
@@ -1352,37 +1581,58 @@ export class GovernorLifecycle {
         ? [{ at, event: 'reevaluation-required', status: fields.status, detail: 'approval invalidated; return to phases B and C' }]
         : []),
     ]
-    this.audit.append({
-      event: 'approval-invalidated',
+    const records = await this.executeGovernedWrite(scope, {
       actor,
-      details: { proposalId: fields.proposalId, approvalId: fields.approvalInvalidated.approvalId, reason },
+      action: 'accept-approval-invalidation',
+      writes: [this.buildProposalRecord(fields)],
+      commit: {
+        event: 'approval-invalidated',
+        actor,
+        details: { proposalId: fields.proposalId, approvalId: fields.approvalInvalidated.approvalId, reason },
+      },
     })
-    return this.putProposal(fields)
+    return records[0]!
   }
 
   private async rejectAtEvaluation(
+    scope: GovernorOperationScope,
     fields: ProposalFields,
     principal: VerifiedPrincipal,
     at: string,
     stage: string,
     reason: string,
+    evidence: GovernorAuditEventInput[],
   ): Promise<OntologyRecord> {
     if (!GOVERNOR_TRANSITIONS[fields.status].includes('REJECTED')) {
       refuse('conflict', `Governor transition ${fields.status} -> REJECTED is not allowed.`)
     }
     fields.status = 'REJECTED'
     fields.rejection = { at, rejectedBy: GOVERNOR_PRINCIPALS.lifecycle, stage, reason }
-    await this.registerIntentRefusal(fields, fields.normalizedIntentDigest, fields.normalizedIntent, 'rejected', reason, at)
+    const intentWrite = await this.buildIntentRefusalWrite(
+      scope,
+      fields,
+      fields.normalizedIntentDigest,
+      fields.normalizedIntent,
+      'rejected',
+      reason,
+      at,
+    )
     fields.lifecycleEvents = [
       ...fields.lifecycleEvents,
       { at, event: 'rejected', status: 'REJECTED', detail: `${stage}: ${reason}` },
     ]
-    this.audit.append({
-      event: 'proposal-rejected',
+    const records = await this.executeGovernedWrite(scope, {
       actor: principal.principalId,
-      details: { proposalId: fields.proposalId, stage, reason },
+      action: 'evaluate-reject',
+      evidence,
+      writes: [intentWrite, this.buildProposalRecord(fields)],
+      commit: {
+        event: 'proposal-rejected',
+        actor: principal.principalId,
+        details: { proposalId: fields.proposalId, stage, reason },
+      },
     })
-    return this.putProposal(fields)
+    return records[1]!
   }
 }
 

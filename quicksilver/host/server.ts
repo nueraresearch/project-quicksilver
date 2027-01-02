@@ -16,7 +16,7 @@
 
 import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { join } from 'node:path'
+import { resolve } from 'node:path'
 
 import { isPlainObject, QuicksilverRefusal, refuse, type RefusalCode } from '../utils/refusal.ts'
 import type { OntologyRecord, OntologyType, TenantScope } from '../utils/types.ts'
@@ -52,6 +52,8 @@ import { authenticate, type AuthenticatedPrincipal } from './auth.ts'
 import { registerPluginContentTypes, type RegisteredContentType } from './plugin.ts'
 import { GovernorLifecycle } from '../governor/lifecycle.ts'
 import { createGovernorGateway } from '../governor/gateway.ts'
+import { inspectGovernorMigrationState, resolveGovernorStoragePaths } from '../governor/migration.ts'
+import { createGovernorOperationPort, openGovernorStorage, type GovernorStorage } from '../governor/storage.ts'
 import { GOVERNOR_TENANT_ID } from '../governor/types.ts'
 
 export interface NativeHostOptions {
@@ -219,15 +221,64 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
     ...(config.governor === undefined ? [] : [GOVERNOR_TENANT_ID]),
   ])]
   const soleOperatorId = config.soleOperatorId
-  const governorGateway = config.governor === undefined
-    ? undefined
-    : createGovernorGateway({
+  let governorGateway: ReturnType<typeof createGovernorGateway> | undefined
+  let governorStorage: GovernorStorage | undefined
+  let startupPromise: Promise<void> | undefined
+  let closePromise: Promise<void> | undefined
+  let shuttingDown = false
+  let closed = false
+  const inFlight = new Set<Promise<void>>()
+
+  async function releaseGovernorStorage(): Promise<void> {
+    const storage = governorStorage
+    governorStorage = undefined
+    governorGateway = undefined
+    if (storage === undefined) return
+    await storage.close()
+  }
+
+  async function openGovernorGateway(): Promise<void> {
+    if (config.governor === undefined) return
+    const paths = resolveGovernorStoragePaths(config)
+    if (config.governor.auditPath !== undefined) {
+      const configuredAuditPath = resolve(config.governor.auditPath)
+      if (configuredAuditPath !== paths.auditPath) {
+        refuse(
+          'conflict',
+          `Governor host startup refused: the configured audit path resolves to ${configuredAuditPath}; the accepted target is ${paths.auditPath}.`,
+        )
+      }
+    }
+    const report = inspectGovernorMigrationState({ config })
+    if (report.state !== 'migrated') {
+      const detail = report.reasons.length === 0 ? '' : ` ${report.reasons.join(' ')}`
+      refuse(
+        'conflict',
+        `Governor host startup refused: migration state is ${report.state}.${detail} Startup requires a migrated governor state and does not auto-migrate.`,
+      )
+    }
+    const storage = await openGovernorStorage({ stateDir: paths.stateDir, auditPath: paths.auditPath })
+    if (storage.isFailClosed()) {
+      const reason = storage.failClosedError()?.message ?? 'governor storage is fail-closed.'
+      let closeFailure = ''
+      try {
+        await storage.close()
+      } catch (error) {
+        closeFailure = ` Also failed to release the governor storage lock: ${error instanceof Error ? error.message : String(error)}`
+      }
+      refuse(
+        'store-failure',
+        `Governor host startup refused: governor storage did not pass recovery and audit validation: ${reason}${closeFailure}`,
+      )
+    }
+    governorStorage = storage
+    governorGateway = createGovernorGateway({
       lifecycle: new GovernorLifecycle({
-        repository,
-        auditPath: config.governor.auditPath ?? join(config.operatorDataDir ?? config.dataDir, 'governor-audit.jsonl'),
+        port: createGovernorOperationPort(storage),
       }),
       roleAssignments: config.governor.roleAssignments,
     })
+  }
   const lifecycle = new DecisionLifecycle({
     repository,
     authorize:
@@ -289,6 +340,11 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'native.local'}`)
     const segments = url.pathname.split('/').filter((segment) => segment !== '')
+
+    if (shuttingDown || closed) {
+      request.resume()
+      return fail(response, 503, 'shutting-down', 'The native host is shutting down and does not accept new work.')
+    }
 
     if (url.pathname === '/healthz') {
       if (request.method !== 'GET') return methodNotAllowed(response, ['GET'])
@@ -903,7 +959,12 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
   }
 
   const server = createServer((request, response) => {
-    void handle(request, response).catch((error: unknown) => {
+    if (shuttingDown || closed) {
+      request.resume()
+      fail(response, 503, 'shutting-down', 'The native host is shutting down and does not accept new work.')
+      return
+    }
+    const task = handle(request, response).catch((error: unknown) => {
       if (response.headersSent) {
         response.end()
         return
@@ -914,16 +975,38 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
       console.error('[quicksilver-native] request failed', error instanceof Error ? error.message : 'UnknownError')
       return fail(response, 500, 'internal-error', 'The request could not be completed.')
     })
+    inFlight.add(task)
+    void task.finally(() => {
+      inFlight.delete(task)
+    })
   })
 
   return {
     server,
     contentTypes,
-    listen(port, host) {
+    async listen(port, host) {
+      if (shuttingDown || closed) {
+        refuse('conflict', 'The native host is shutting down or closed and does not accept new work.')
+      }
+      if (startupPromise === undefined) startupPromise = openGovernorGateway()
+      await startupPromise
+      if (shuttingDown || closed) {
+        await releaseGovernorStorage()
+        refuse('conflict', 'The native host is shutting down or closed and does not accept new work.')
+      }
       const bindPort = port ?? config.port ?? DEFAULT_NATIVE_PORT
       const bindHost = host ?? config.host ?? DEFAULT_NATIVE_HOST
       return new Promise((resolve, reject) => {
-        const onError = (error: Error): void => reject(error)
+        const onError = (error: Error): void => {
+          server.off('error', onError)
+          void releaseGovernorStorage().then(
+            () => {
+              startupPromise = undefined
+              reject(error)
+            },
+            (closeError: unknown) => reject(closeError),
+          )
+        }
         server.once('error', onError)
         server.listen(bindPort, bindHost, () => {
           server.off('error', onError)
@@ -934,10 +1017,40 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
       })
     },
     close() {
-      return new Promise((resolve, reject) => {
-        server.closeAllConnections()
-        server.close((error) => (error === undefined ? resolve() : reject(error)))
-      })
+      if (closePromise !== undefined) return closePromise
+      closePromise = (async () => {
+        shuttingDown = true
+        let firstError: unknown
+        const serverClosed = server.listening
+          ? new Promise<void>((resolveClose, rejectClose) => {
+            server.close((error) => (error === undefined ? resolveClose() : rejectClose(error)))
+          })
+          : Promise.resolve()
+        if (startupPromise !== undefined) {
+          try {
+            await startupPromise
+          } catch {
+            // Startup refusal leaves no open governor storage; the listen caller receives that refusal.
+          }
+        }
+        while (inFlight.size > 0) {
+          await Promise.allSettled([...inFlight])
+        }
+        try {
+          await serverClosed
+        } catch (error) {
+          firstError = error
+        }
+        try {
+          await releaseGovernorStorage()
+        } catch (error) {
+          firstError ??= error
+        }
+        governorGateway = undefined
+        closed = true
+        if (firstError !== undefined) throw firstError
+      })()
+      return closePromise
     },
   }
 }

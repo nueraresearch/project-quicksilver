@@ -1,11 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { rm } from 'node:fs/promises'
 
-import { MemoryStore, TenantRepository } from '../repository/index.ts'
 import { QuicksilverRefusal } from '../utils/refusal.ts'
+import { openGovernorTestFixture } from './fixtures.ts'
 import {
   AUTHORITY,
   GOVERNOR_SCOPE,
@@ -17,8 +15,8 @@ import {
   charterInput,
   proposalObject,
   rawProposal,
-  seedGovernor,
 } from './fixtures.ts'
+import { createGovernorOperationPort } from './storage.ts'
 import {
   GovernorLifecycle,
   approvalDigestOf,
@@ -31,18 +29,20 @@ import type { ApprovalInput } from './types.ts'
 const START = new Date('2026-12-21T12:00:00.000Z')
 
 async function setup(options: { reviewPolicy?: boolean; bootstrap?: boolean; authorize?: GovernorOptions['authorize'] } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'governor-lifecycle-'))
-  let clock = new Date(START.getTime())
-  const repository = new TenantRepository(new MemoryStore(), { now: () => clock })
-  await seedGovernor(repository, { reviewPolicy: options.reviewPolicy })
-  const governorOptions: GovernorOptions = { repository, auditPath: join(dir, 'governor-audit.jsonl') }
-  if (options.authorize !== undefined) governorOptions.authorize = options.authorize
-  const governor = new GovernorLifecycle(governorOptions)
-  if (options.bootstrap !== false) await governor.bootstrapCharter(AUTHORITY, charterInput(), JUSTIFICATION)
-  const advance = (): void => {
-    clock = new Date(clock.getTime() + 1000)
+  const context = await openGovernorTestFixture({
+    prefix: 'governor-lifecycle-',
+    start: START,
+    reviewPolicy: options.reviewPolicy,
+    bootstrap: options.bootstrap,
+    authorize: options.authorize,
+  })
+  return {
+    dir: context.dir,
+    storage: context.storage,
+    repository: context.repository,
+    governor: context.governor,
+    advance: context.advance,
   }
-  return { dir, repository, governor, advance }
 }
 
 function refusesCode(code: string) {
@@ -92,7 +92,7 @@ test('lifecycle: submit records verbatim bytes, proposal digest, charter binding
   assert.deepEqual(fields.verificationEventIds, [])
   // A duplicate id is refused: a retry is a new proposal with a new id.
   await assert.rejects(context.governor.submit(PROPOSER, raw), refusesCode('conflict'))
-  assert.ok(context.governor.auditEntries().some((entry) => entry.event === 'proposal-submitted'))
+  assert.ok((await context.governor.auditEntries()).some((entry) => entry.event === 'proposal-submitted'))
 })
 
 test('lifecycle: a proposal needs no approval when the kernel allows autonomous action and the charter does not require it', async (t) => {
@@ -110,7 +110,7 @@ test('lifecycle: a proposal needs no approval when the kernel allows autonomous 
   assert.equal(fields.approvalId, null)
   assert.equal(fields.governance?.result, 'ELIGIBLE')
   assert.deepEqual(fields.lifecycleEvents.map((event) => event.status), ['PROPOSED', 'EVALUATED', 'ACCEPTED'])
-  assert.ok(context.governor.auditEntries().some((entry) => entry.event === 'proposal-accepted' && entry.details.mode === 'autonomous'))
+  assert.ok((await context.governor.auditEntries()).some((entry) => entry.event === 'proposal-accepted' && entry.details.mode === 'autonomous'))
 })
 
 test('lifecycle: phases B, C, D, E, F stay separate: evaluation waits for human approval, approval does not accept, acceptance does', async (t) => {
@@ -219,7 +219,7 @@ test('lifecycle: separation of duties refuses agents and other humans, requires 
   assert.equal(approval.soleOperatorOverride, true)
   assert.ok(approval.justification.length >= 20)
   assert.ok(
-    selfContext.governor.auditEntries().some(
+    (await selfContext.governor.auditEntries()).some(
       (entry) => entry.event === 'approval-refused' && entry.details.reason !== undefined,
     ),
   )
@@ -253,7 +253,7 @@ test('lifecycle: approval is bound to the exact digests; a mismatch is refused a
     await assert.rejects(context.governor.approve(AUTHORITY, 'proposal-synthetic-001', tampered), refusesCode('conflict'))
   }
   assert.equal(proposalFields((await context.repository.get(GOVERNOR_SCOPE, 'governor-proposal', 'proposal-synthetic-001'))!).approvalId, null)
-  assert.ok(context.governor.auditEntries().filter((entry) => entry.event === 'approval-refused').length >= 6)
+  assert.ok((await context.governor.auditEntries()).filter((entry) => entry.event === 'approval-refused').length >= 6)
 
   // An authorization input cannot be used to approve a different proposal.
   await context.governor.submit(PROPOSER, rawProposal({ id: 'proposal-second-002' }))
@@ -483,7 +483,7 @@ test('lifecycle: fail-closed inputs — missing charter, missing actor, kernel f
     assert.equal(fields.status, 'REJECTED', label)
     assert.equal(fields.nqcAuthorization?.authorized, false, label)
     assert.equal(fields.rejection?.stage, 'kernel-failure', label)
-    assert.ok(context.governor.auditEntries().some((entry) => entry.event === 'kernel-authorization-failed'))
+    assert.ok((await context.governor.auditEntries()).some((entry) => entry.event === 'kernel-authorization-failed'))
   }
 })
 
@@ -515,7 +515,7 @@ test('lifecycle: illegal transitions are refused; human refusal records REJECTED
   )
   // The governor refuses a foreign tenant configuration.
   assert.throws(
-    () => new GovernorLifecycle({ repository: context.repository, auditPath: join(context.dir, 'x.jsonl'), identity: { tenantId: 'other' } }),
+    () => new GovernorLifecycle({ port: createGovernorOperationPort(context.storage), identity: { tenantId: 'other' } }),
     (error: unknown) => error instanceof QuicksilverRefusal && error.code === 'invalid-input',
   )
 })

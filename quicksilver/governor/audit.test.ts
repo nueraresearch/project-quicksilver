@@ -9,6 +9,7 @@ import { QuicksilverRefusal } from '../utils/refusal.ts'
 import { GOVERNOR_AUDIT_GENESIS, GovernorAuditLog } from './audit.ts'
 import { AUTHORITY, GOVERNOR_SCOPE, JUSTIFICATION, charterInput, rawProposal, seedGovernor } from './fixtures.ts'
 import { GovernorLifecycle } from './lifecycle.ts'
+import { createTransitionalGovernorOperationPort } from './transitional-port.ts'
 
 const AT = new Date('2026-12-21T12:00:00.000Z')
 
@@ -64,7 +65,7 @@ test('audit: editing an entry is detected, recorded, and blocks appends', async 
 
   // A reloaded governor refuses to operate on the tampered log.
   const repository = new TenantRepository(new MemoryStore(), { now: () => AT })
-  const reloadedGovernor = new GovernorLifecycle({ repository, auditPath: path })
+  const reloadedGovernor = new GovernorLifecycle({ port: createTransitionalGovernorOperationPort({ repository, auditPath: path }) })
   await assert.rejects(
     reloadedGovernor.currentCharter(),
     (error: unknown) => error instanceof QuicksilverRefusal && error.code === 'conflict',
@@ -105,9 +106,9 @@ test('audit: a failed audit append blocks the operation and stores nothing', asy
   t.after(() => rm(dir, { recursive: true, force: true }))
   const repository = new TenantRepository(new MemoryStore(), { now: () => AT })
   await seedGovernor(repository)
-  const governor = new GovernorLifecycle({ repository, auditPath: path })
+  const governor = new GovernorLifecycle({ port: createTransitionalGovernorOperationPort({ repository, auditPath: path }) })
   await governor.bootstrapCharter(AUTHORITY, charterInput(), JUSTIFICATION)
-  assert.ok(governor.auditEntries().some((entry) => entry.event === 'charter-bootstrapped'))
+  assert.ok((await governor.auditEntries()).some((entry) => entry.event === 'charter-bootstrapped'))
   await unlink(`${path}.head`)
 
   await assert.rejects(

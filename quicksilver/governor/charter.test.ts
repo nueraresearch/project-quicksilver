@@ -1,27 +1,23 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { rm } from 'node:fs/promises'
 
-import { MemoryStore, TenantRepository } from '../repository/index.ts'
 import { QuicksilverRefusal } from '../utils/refusal.ts'
 import { computeCharterDigest } from './charter.ts'
-import { AUTHORITY, GOVERNOR_SCOPE, HUMAN_OTHER, JUSTIFICATION, PROPOSER, charterInput, seedGovernor } from './fixtures.ts'
-import { GovernorLifecycle, type GovernorOptions } from './lifecycle.ts'
+import { AUTHORITY, GOVERNOR_SCOPE, HUMAN_OTHER, JUSTIFICATION, PROPOSER, charterInput, openGovernorTestFixture } from './fixtures.ts'
+import { GovernorLifecycle } from './lifecycle.ts'
+import { createGovernorOperationPort } from './storage.ts'
 import type { GovernorIdentity } from './types.ts'
 
 const AT = new Date('2026-12-21T12:00:00.000Z')
 
 async function setup(options: { identity?: Partial<GovernorIdentity>; seedCharter?: boolean } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'governor-charter-'))
-  const repository = new TenantRepository(new MemoryStore(), { now: () => AT })
-  await seedGovernor(repository)
-  const governorOptions: GovernorOptions = { repository, auditPath: join(dir, 'governor-audit.jsonl') }
-  if (options.identity !== undefined) governorOptions.identity = options.identity
-  const governor = new GovernorLifecycle(governorOptions)
-  if (options.seedCharter !== false) await governor.bootstrapCharter(AUTHORITY, charterInput(), JUSTIFICATION)
-  return { dir, repository, governor }
+  return openGovernorTestFixture({
+    prefix: 'governor-charter-',
+    start: AT,
+    bootstrap: options.seedCharter !== false,
+    ...(options.identity === undefined ? {} : { identity: options.identity }),
+  })
 }
 
 function refusesCode(code: string) {
@@ -46,7 +42,7 @@ test('charter: bootstrap creates version 1, records the sole-operator stamp, and
 
   const stored = await governor.currentCharter()
   assert.deepEqual(stored, charter)
-  const entries = governor.auditEntries()
+  const entries = await governor.auditEntries()
   assert.equal(entries.length, 1)
   assert.equal(entries[0]?.event, 'charter-bootstrapped')
   assert.equal(entries[0]?.details.version, 1)
@@ -71,25 +67,15 @@ test('charter: bootstrap runs once and refuses a second bootstrap, agents, other
   await assert.rejects(governor.bootstrapCharter(AUTHORITY, charterInput(), 'too short'), refusesCode('invalid-input'))
   assert.equal((await repository.list(GOVERNOR_SCOPE, 'charter')).length, 2)
 
-  const mismatchDir = await mkdtemp(join(tmpdir(), 'governor-charter-'))
-  t.after(() => rm(mismatchDir, { recursive: true, force: true }))
-  const mismatchRepository = new TenantRepository(new MemoryStore(), { now: () => AT })
-  await seedGovernor(mismatchRepository)
-  const mismatch = new GovernorLifecycle({
-    repository: mismatchRepository,
-    auditPath: join(mismatchDir, 'governor-audit.jsonl'),
-    identity: { soleOperatorId: 'someone-else' },
-  })
-  await assert.rejects(mismatch.bootstrapCharter(AUTHORITY, charterInput(), JUSTIFICATION), refusesCode('unauthorized'))
-  assert.equal((await mismatchRepository.list(GOVERNOR_SCOPE, 'charter')).length, 0)
+  const mismatch = await setup({ identity: { soleOperatorId: 'someone-else' }, seedCharter: false })
+  t.after(() => rm(mismatch.dir, { recursive: true, force: true }))
+  await assert.rejects(mismatch.governor.bootstrapCharter(AUTHORITY, charterInput(), JUSTIFICATION), refusesCode('unauthorized'))
+  assert.equal((await mismatch.repository.list(GOVERNOR_SCOPE, 'charter')).length, 0)
 
-  const verifierIsAuthority = { ...mismatchRepository }
-  assert.ok(verifierIsAuthority)
   assert.throws(
     () =>
       new GovernorLifecycle({
-        repository: mismatchRepository,
-        auditPath: join(mismatchDir, 'other-audit.jsonl'),
+        port: createGovernorOperationPort(mismatch.storage),
         identity: { verifierPrincipalId: 'jeremy-bebe' },
       }),
     (error: unknown) => error instanceof QuicksilverRefusal && error.code === 'invalid-input',
@@ -115,7 +101,7 @@ test('charter: an authorized amendment makes version 2 chained to version 1 and 
   assert.deepEqual(await repository.get(GOVERNOR_SCOPE, 'charter', 'charter-v1'), version1)
   assert.equal((await governor.currentCharter())?.version, 2)
 
-  const entries = governor.auditEntries()
+  const entries = await governor.auditEntries()
   const amendment = entries.at(-1)
   assert.equal(amendment?.event, 'charter-amended')
   assert.equal(amendment?.details.version, 2)
@@ -155,7 +141,7 @@ test('charter: a moved-back pointer, a missing version, or an altered version is
     fields: { kind: 'charter-head', charterId: 'charter-demo', currentVersion: 1, currentDigest: version1?.digest },
   })
   await assert.rejects(governor.currentCharter(), refusesCode('conflict'))
-  assert.ok(governor.auditEntries().some((entry) => entry.event === 'integrity-failure'))
+  assert.ok((await governor.auditEntries()).some((entry) => entry.event === 'integrity-failure'))
 
   // Restore the pointer, then delete version 2 from the store.
   await repository.put(GOVERNOR_SCOPE, {
