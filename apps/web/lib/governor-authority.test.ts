@@ -3,14 +3,19 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { generateKeyPairSync } from 'node:crypto'
 
 import { digestToken } from '../../../packages/kernel/src/identity/tokens.ts'
-import { verifyAssertion } from '../../../quicksilver/host/assertion.ts'
+import { verifyAuthorityAssertion } from '../../../quicksilver/host/authority-assertion.ts'
 import { GOVERNOR_AUTHORITY_PRINCIPAL, GOVERNOR_AUTHORITY_ACTIONS, handleGovernorAuthority } from './governor-authority.ts'
 import { readOidcBrowserSession, type BrowserSessionPrincipal } from './oidc-browser-auth.ts'
 
 const KEY = `governor-console-assertion-key-${'k'.repeat(32)}`
 const HOST_URL = 'http://127.0.0.1:8788'
+const AUTHORITY_KEY_ID = 'console-authority-key-1'
+const AUTHORITY_PAIR = generateKeyPairSync('ed25519')
+const AUTHORITY_PRIVATE_KEY = AUTHORITY_PAIR.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+const AUTHORITY_PUBLIC_KEY = AUTHORITY_PAIR.publicKey.export({ type: 'spki', format: 'pem' }).toString()
 
 const OIDC_ENV = {
   OIDC_ISSUER: 'https://idp.example.test',
@@ -28,6 +33,8 @@ const OIDC_ENV = {
   QUICKSILVER_TENANT_ID: 'default',
   QUICKSILVER_NATIVE_API_URL: HOST_URL,
   QUICKSILVER_NATIVE_ASSERTION_KEY: KEY,
+  QUICKSILVER_NATIVE_AUTHORITY_SIGNING_KEY: AUTHORITY_PRIVATE_KEY,
+  QUICKSILVER_NATIVE_AUTHORITY_KEY_ID: AUTHORITY_KEY_ID,
 }
 
 const STATIC_TOKEN = `console-supervisor-token-${'s'.repeat(30)}`
@@ -135,12 +142,14 @@ test('governor authority route: only an OIDC session mapped to jeremy-bebe is ac
   assert.equal(calls.length, 1)
   assert.equal(calls[0]!.url, `${HOST_URL}/api/governor/actions`)
   const headers = calls[0]!.init?.headers as Record<string, string>
-  assert.match(headers.authorization, /^Bearer qsa1\./)
+  assert.match(headers.authorization, /^Bearer qsa2\./)
   const assertion = headers.authorization.replace(/^Bearer /, '')
-  const verified = verifyAssertion(assertion, {
-    key: KEY,
+  const sentBody = String(calls[0]!.init?.body)
+  const verified = verifyAuthorityAssertion(assertion, {
+    keys: [{ keyId: AUTHORITY_KEY_ID, publicKey: AUTHORITY_PUBLIC_KEY, status: 'active' }],
     method: 'POST',
     path: '/api/governor/actions',
+    body: sentBody,
     allowedTenants: ['governor'],
   })
   assert.equal(verified.ok, true)
@@ -149,11 +158,11 @@ test('governor authority route: only an OIDC session mapped to jeremy-bebe is ac
     principalId: 'jeremy-bebe',
     human: true,
   })
-  const sentBody = JSON.parse(String(calls[0]!.init?.body)) as { action: string; justification: string }
-  assert.equal(sentBody.action, 'bootstrap-charter')
-  assert.equal(sentBody.justification, BOOTSTRAP.justification)
-  assert.equal('principal' in sentBody, false)
-  assert.equal('role' in sentBody, false)
+  const parsedBody = JSON.parse(sentBody) as { action: string; justification: string }
+  assert.equal(parsedBody.action, 'bootstrap-charter')
+  assert.equal(parsedBody.justification, BOOTSTRAP.justification)
+  assert.equal('principal' in parsedBody, false)
+  assert.equal('role' in parsedBody, false)
 })
 
 test('governor authority route: forged body identity fields and non-authority actions are refused before the host call', async () => {

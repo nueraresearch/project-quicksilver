@@ -11,7 +11,9 @@ import { createHash } from 'node:crypto'
 import { isPlainObject, refuse } from '../utils/refusal.ts'
 import { TENANT_ID_PATTERN } from '../utils/types.ts'
 import { ASSERTION_MAX_KEY_LENGTH, ASSERTION_MIN_KEY_LENGTH } from './assertion.ts'
+import { validateAuthorityPublicKey, type AuthorityAssertionKeyConfig, type AuthorityKeyStatus } from './authority-assertion.ts'
 import { parseGovernorRoleMapping, type GovernorRoleAssignmentInput, type GovernorServiceRole } from '../governor/roles.ts'
+import { REPLAY_HMAC_KEY_MAX_LENGTH, REPLAY_HMAC_KEY_MIN_LENGTH } from '../governor/replay.ts'
 import { DEFAULT_GOVERNOR_IDENTITY, GOVERNOR_PRINCIPALS } from '../governor/types.ts'
 
 export interface NativeHostToken {
@@ -33,6 +35,16 @@ export interface NativeHostGovernorConfig {
   roleAssignments: GovernorRoleAssignmentInput[]
   /** Append-only governor audit log path. Defaults beside the host data. */
   auditPath?: string
+  /** Ed25519 verification keys for human-authority assertions. */
+  authorityAssertionKeys: AuthorityAssertionKeyConfig[]
+  /** Key used to digest authority request bodies into replay tombstones. */
+  replayHmacKey: string
+  /** Stable id for the active replay digest key. */
+  replayKeyId?: string
+  /** Older replay digest keys accepted for looking up existing tombstones during rotation. */
+  replayVerifyHmacKeys?: Array<{ keyId: string; key: string }>
+  /** Path for the persistent replay tombstone store. Defaults under governor state. */
+  replayTombstonePath?: string
 }
 
 export interface NativeHostConfig {
@@ -154,8 +166,17 @@ export function parseNativeHostConfig(value: unknown): NativeHostConfig {
   let governor: NativeHostGovernorConfig | undefined
   if (value.governor !== undefined) {
     if (!isPlainObject(value.governor)) refuse('invalid-input', 'The native host governor config must be an object.')
+    const allowedGovernorKeys = new Set([
+      'roleAssignments',
+      'auditPath',
+      'authorityAssertionKeys',
+      'replayHmacKey',
+      'replayKeyId',
+      'replayVerifyHmacKeys',
+      'replayTombstonePath',
+    ])
     for (const key of Object.keys(value.governor)) {
-      if (key !== 'roleAssignments' && key !== 'auditPath') {
+      if (!allowedGovernorKeys.has(key)) {
         refuse('invalid-input', `The native host governor config has an unknown field ${key}.`)
       }
     }
@@ -164,12 +185,90 @@ export function parseNativeHostConfig(value: unknown): NativeHostConfig {
     if (auditPath !== undefined && (typeof auditPath !== 'string' || auditPath.trim() === '')) {
       refuse('invalid-input', 'The native host governor auditPath must be a file path.')
     }
+
+    const rawKeys = value.governor.authorityAssertionKeys
+    if (!Array.isArray(rawKeys) || rawKeys.length === 0) {
+      refuse('invalid-input', 'The native host governor config needs at least one Ed25519 authority verification key.')
+    }
+    const keyIds = new Set<string>()
+    let activeKeys = 0
+    const authorityAssertionKeys: AuthorityAssertionKeyConfig[] = rawKeys.map((entry, index) => {
+      if (!isPlainObject(entry)) refuse('invalid-input', `Authority key ${index} must be an object.`)
+      if (typeof entry.keyId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$/.test(entry.keyId)) {
+        refuse('invalid-input', `Authority key ${index} needs a valid keyId.`)
+      }
+      if (keyIds.has(entry.keyId)) refuse('invalid-input', `Authority key ${index} repeats keyId ${entry.keyId}.`)
+      keyIds.add(entry.keyId)
+      if (entry.status !== 'active' && entry.status !== 'verify-only' && entry.status !== 'revoked') {
+        refuse('invalid-input', `Authority key ${index} status must be active, verify-only, or revoked.`)
+      }
+      if (entry.status === 'active') activeKeys++
+      if (typeof entry.publicKey !== 'string' || entry.publicKey.includes('PRIVATE KEY')) {
+        refuse('invalid-input', `Authority key ${index} must hold only a public verification key.`)
+      }
+      try {
+        validateAuthorityPublicKey(entry.publicKey)
+      } catch {
+        refuse('invalid-input', `Authority key ${index} is not a valid Ed25519 public key.`)
+      }
+      return { keyId: entry.keyId, publicKey: entry.publicKey, status: entry.status as AuthorityKeyStatus }
+    })
+    if (activeKeys !== 1) refuse('invalid-input', 'The governor authority keyring must have exactly one active key.')
+
+    const replayHmacKey = value.governor.replayHmacKey
+    if (
+      typeof replayHmacKey !== 'string' ||
+      replayHmacKey.length < REPLAY_HMAC_KEY_MIN_LENGTH ||
+      replayHmacKey.length > REPLAY_HMAC_KEY_MAX_LENGTH
+    ) {
+      refuse(
+        'invalid-input',
+        `The native host governor replayHmacKey must be ${REPLAY_HMAC_KEY_MIN_LENGTH}-${REPLAY_HMAC_KEY_MAX_LENGTH} characters.`,
+      )
+    }
+    const replayKeyId = value.governor.replayKeyId
+    if (replayKeyId !== undefined && (typeof replayKeyId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$/.test(replayKeyId))) {
+      refuse('invalid-input', 'The native host governor replayKeyId is not valid.')
+    }
+    let replayVerifyHmacKeys: Array<{ keyId: string; key: string }> | undefined
+    if (value.governor.replayVerifyHmacKeys !== undefined) {
+      if (!Array.isArray(value.governor.replayVerifyHmacKeys)) {
+        refuse('invalid-input', 'The native host governor replayVerifyHmacKeys must be an array.')
+      }
+      const seen = new Set<string>()
+      replayVerifyHmacKeys = value.governor.replayVerifyHmacKeys.map((entry, index) => {
+        if (!isPlainObject(entry)) refuse('invalid-input', `Replay verification key ${index} must be an object.`)
+        if (typeof entry.keyId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$/.test(entry.keyId)) {
+          refuse('invalid-input', `Replay verification key ${index} needs a valid keyId.`)
+        }
+        if (seen.has(entry.keyId)) refuse('invalid-input', `Replay verification key ${index} repeats keyId ${entry.keyId}.`)
+        seen.add(entry.keyId)
+        if (
+          typeof entry.key !== 'string' ||
+          entry.key.length < REPLAY_HMAC_KEY_MIN_LENGTH ||
+          entry.key.length > REPLAY_HMAC_KEY_MAX_LENGTH
+        ) {
+          refuse('invalid-input', `Replay verification key ${index} has an invalid key length.`)
+        }
+        return { keyId: entry.keyId, key: entry.key }
+      })
+    }
+    const replayTombstonePath = value.governor.replayTombstonePath
+    if (replayTombstonePath !== undefined && (typeof replayTombstonePath !== 'string' || replayTombstonePath.trim() === '')) {
+      refuse('invalid-input', 'The native host governor replayTombstonePath must be a file path.')
+    }
+
     governor = {
       roleAssignments: [
         { principalId: mapping.authority, role: 'authority' },
         { principalId: mapping.executor, role: 'executor' },
         { principalId: mapping.verifier, role: 'verifier' },
       ],
+      authorityAssertionKeys,
+      replayHmacKey,
+      ...(replayKeyId === undefined ? {} : { replayKeyId: replayKeyId.trim() }),
+      ...(replayVerifyHmacKeys === undefined ? {} : { replayVerifyHmacKeys }),
+      ...(replayTombstonePath === undefined ? {} : { replayTombstonePath: replayTombstonePath.trim() }),
       ...(auditPath === undefined ? {} : { auditPath: auditPath.trim() }),
     }
   }

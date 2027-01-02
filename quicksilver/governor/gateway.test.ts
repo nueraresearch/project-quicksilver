@@ -31,7 +31,7 @@ async function setup() {
 
 const authorityCaller: GovernorAuthenticatedCaller = {
   principal: { principalId: GOVERNOR_PRINCIPALS.authority, tenantId: 'governor', human: true },
-  credential: 'assertion',
+  credential: 'authority-assertion',
 }
 
 const executorCaller: GovernorAuthenticatedCaller = {
@@ -141,10 +141,18 @@ test('gateway: static authority credentials, human flag alone, wrong roles, and 
     ),
     refusesCode('unauthorized'),
   )
+  // A shared-secret assertion (qsa1) cannot perform human-authority actions.
+  await assert.rejects(
+    gateway.dispatch(
+      { principal: { principalId: 'jeremy-bebe', tenantId: 'governor', human: true }, credential: 'assertion' },
+      bootstrap,
+    ),
+    refusesCode('unauthorized'),
+  )
   // The mapped authority principal without the verified human flag is refused.
   await assert.rejects(
     gateway.dispatch(
-      { principal: { principalId: 'jeremy-bebe', tenantId: 'governor', human: false }, credential: 'assertion' },
+      { principal: { principalId: 'jeremy-bebe', tenantId: 'governor', human: false }, credential: 'authority-assertion' },
       bootstrap,
     ),
     refusesCode('unauthorized'),
@@ -152,7 +160,7 @@ test('gateway: static authority credentials, human flag alone, wrong roles, and 
   // A generic human flag on an unmapped principal grants nothing.
   await assert.rejects(
     gateway.dispatch(
-      { principal: { principalId: 'someone-else', tenantId: 'governor', human: true }, credential: 'assertion' },
+      { principal: { principalId: 'someone-else', tenantId: 'governor', human: true }, credential: 'authority-assertion' },
       bootstrap,
     ),
     refusesCode('unauthorized'),
@@ -186,7 +194,7 @@ test('gateway: static authority credentials, human flag alone, wrong roles, and 
   // Authority assertions are bound to the governor tenant.
   await assert.rejects(
     gateway.dispatch(
-      { principal: { principalId: 'jeremy-bebe', tenantId: 'default', human: true }, credential: 'assertion' },
+      { principal: { principalId: 'jeremy-bebe', tenantId: 'default', human: true }, credential: 'authority-assertion' },
       bootstrap,
     ),
     refusesCode('unauthorized'),

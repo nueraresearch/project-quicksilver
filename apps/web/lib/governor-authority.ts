@@ -13,10 +13,15 @@
  * tenant `governor`, and the native host gateway maps that principal to the
  * authority role from its own trusted server-side configuration.
  */
+import { createPrivateKey } from 'node:crypto'
+
 import { GOVERNOR_PRINCIPALS, GOVERNOR_TENANT_ID } from '@quicksilver/strapi-plugin-quicksilver/governor/types.ts'
 import { checkWhoami } from './nqc-approval.ts'
 import { NativeHostError, nativePost, readSource, type NativeHostSettings } from './native-host.ts'
 import { oidcConfigProblems, readOidcBrowserSession, type BrowserSessionPrincipal, type OidcBrowserEnv } from './oidc-browser-auth.ts'
+
+export const GOVERNOR_AUTHORITY_SIGNING_KEY_ENV = 'QUICKSILVER_NATIVE_AUTHORITY_SIGNING_KEY'
+export const GOVERNOR_AUTHORITY_KEY_ID_ENV = 'QUICKSILVER_NATIVE_AUTHORITY_KEY_ID'
 
 export const GOVERNOR_AUTHORITY_PRINCIPAL = GOVERNOR_PRINCIPALS.authority
 export const GOVERNOR_AUTHORITY_ACTIONS = [
@@ -148,6 +153,26 @@ export async function handleGovernorAuthority(
       code: 'governor-host-unavailable',
     })
   }
+  const authorityPrivateKey = env[GOVERNOR_AUTHORITY_SIGNING_KEY_ENV]?.trim().replace(/\\n/g, '\n') ?? ''
+  const authorityKeyId = env[GOVERNOR_AUTHORITY_KEY_ID_ENV]?.trim() ?? ''
+  if (authorityPrivateKey === '' || authorityKeyId === '') {
+    return reply(503, {
+      error: `Governor authority actions require ${GOVERNOR_AUTHORITY_SIGNING_KEY_ENV} and ${GOVERNOR_AUTHORITY_KEY_ID_ENV}; shared-secret assertions are refused.`,
+      code: 'governor-host-unavailable',
+    })
+  }
+  let signingKey: string
+  try {
+    // Validate the Ed25519 key here so a misconfigured console fails closed before the host call.
+    const parsed = createPrivateKey(authorityPrivateKey)
+    if (parsed.asymmetricKeyType !== 'ed25519') throw new Error('not ed25519')
+    signingKey = authorityPrivateKey
+  } catch {
+    return reply(503, {
+      error: `${GOVERNOR_AUTHORITY_SIGNING_KEY_ENV} must be a PEM-encoded Ed25519 private key.`,
+      code: 'governor-host-unavailable',
+    })
+  }
   const host: NativeHostSettings = {
     url: source.config.url,
     assertion: {
@@ -155,6 +180,10 @@ export async function handleGovernorAuthority(
       tenantId: GOVERNOR_TENANT_ID,
       principalId: session.id,
       human: true,
+      authority: {
+        keyId: authorityKeyId,
+        privateKey: signingKey,
+      },
     },
   }
 
